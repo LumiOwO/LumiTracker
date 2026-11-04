@@ -55,7 +55,20 @@ This step rewrites `cards/generated/characters.csv`, appends action/token/share-
 
 If artifact cards were added, update `cards/generated/artifacts.csv` as the script's warning instructs. Review card IDs and talent/share-code mappings before proceeding.
 
-### 3. Rebuild Runtime Data
+### 3. Synchronize the Collaborative Workbook
+
+The current workflow is CSV-first: review and update CSVs, manually synchronize them back to the online Excel workbook, download a fresh workbook, and re-export it to verify zero differences. The spreadsheet-first route is historical; do not use an older workbook to overwrite reviewed CSV changes.
+
+1. Preserve all six reviewed `cards/generated/*.csv` files as a baseline under `agent/temp/` after completing artifact ordering and other manual corrections.
+2. Have a human synchronize new and changed rows to the online workbook, including existing character talent references. Resolve collaborators' concurrent edits and preserve IDs, column names, types, and row order. Share-code mappings are derived from the character/action sheets; exported localization data has a different layout from its source sheet.
+3. Download the synchronized workbook. If manual sync or download is outstanding, report that checkpoint and wait for the user's file/message; do not declare the update complete.
+4. In a fresh directory under `agent/temp/`, copy `cards/generate.py` and the downloaded workbook using its expected filename, and create an empty `generated/` directory. Run `python -B generate.py` from that isolated directory with tooling Python (`pandas`, `openpyxl`, `xlwings`). Its fallback repair path needs Excel and can resave the temporary workbook.
+5. Require all six outputs (`characters`, `actions`, `tokens`, `artifacts`, `share_code`, `language`) and compare their complete contents against the baseline. Missing files or any differences require investigation. Zero diff means no changes introduced by re-export relative to the reviewed CSV snapshot, not a clean Git diff against the previous commit. Do not silently ignore formatting differences or discard concurrent changes to force a pass.
+6. Resolve differences and repeat as needed. After a passing comparison, retain the synchronized workbook in `cards/` and review its change; investigate any fallback repair before adopting a resaved copy. Continue with runtime generation from the verified CSVs.
+
+Dataset users can read `cards/README.md` in their separately obtained checkout for the schema, image naming, and detailed procedure. That file is absent from a public application clone. This checkpoint is a supervised process; no online synchronization or automatic round-trip checker has been added.
+
+### 4. Rebuild Runtime Data
 
 For this CSV workflow, run the database generator directly. **Do not run `cards/generate.py` or `dev_assets/[2] update_database.bat` after applying the CSV update unless the spreadsheet has also been reconciled.** The batch file regenerates CSVs from the spreadsheet first and can replace the changes just applied.
 
@@ -74,9 +87,9 @@ This command changes files; it is not a read-only validation. It regenerates:
 - Runtime art under `assets/images/` because `image` was supplied.
 - `assets/config.json`, reserialized from the loaded configuration. Review its diff and restore temporary settings afterward.
 
-The separate spreadsheet workflow runs `generate.py` from inside `cards/`, using tooling Python with `pandas`, an XLSX engine, and `xlwings`; its fallback repair path needs Excel. Use it only when the spreadsheet is the intended source. It also exports localization data and asks for `.resx` updates.
+The spreadsheet exporter also produces localization data and asks for `.resx` updates; it does not apply those updates itself. Direct export from inside `cards/` overwrites tracked CSVs. Use the isolated round-trip checkpoint above for the current version-update workflow.
 
-### 4. Review and Validate
+### 5. Review and Validate
 
 ```powershell
 git status --short

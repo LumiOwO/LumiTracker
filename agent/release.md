@@ -13,6 +13,7 @@ The pipeline consists of separately invoked scripts and build targets. There is 
 | 1. Fetch new cards | Yatta API requests, name comparison, downloads, field mapping, provisional IDs, some talent/token discovery | Review completeness and API results; existing-card changes are not comprehensively detected |
 | 2. Complete inputs | Temporary CSVs and a TODO list | Confirm IDs, translations, types/costs, talent ownership, token classification, images and crop positions; supply missing art/avatars |
 | 3. Update private dataset | CSV/PNG/reference validation, ID assignment, CSV updates and image copies | Review the separate `cards/` changes; update artifact ordering when required |
+| 3a. Synchronize workbook | Existing exporter converts a downloaded workbook to CSVs | Manually sync reviewed CSV changes to online Excel, resolve collaborative edits, download again, and check an isolated export for zero differences against the reviewed CSV snapshot |
 | 4. Generate runtime data | Recognition indexes, database JSON, C#/Python enums and runtime images | Check generated results; generation success does not establish recognition accuracy |
 | 5. Prepare app release | Version, beta and patch fields are supported by build properties | Choose version/channel, prepare release notes and any necessary behavior changes |
 | 6. Build and test | MSBuild compiles C#, WPF and the native C++ launcher | Check errors, card display, deck import and live recognition; no general automated acceptance suite |
@@ -24,6 +25,7 @@ The pipeline consists of separately invoked scripts and build targets. There is 
 ### Human Review Points
 
 - Card correctness and completeness: generated share IDs can pass structural validation while being wrong for the game. Check talent/token relationships, translations, art and crop positions. Review changes to existing cards and mechanics separately.
+- Dataset synchronization: a human updates the collaborative workbook and supplies a fresh download. Compare all six re-exported tables against the reviewed CSV snapshot before proceeding; resolve concurrent edits and mismatches. An agent reports and waits at outstanding manual checkpoints.
 - User-visible behavior: exercise recognition, new-card display and share-code import. Include OB when affected. Compilation and successful generation are not substitutes for these checks.
 - Release decisions: the owner chooses the app version, stable/beta/hotfix channel, notes and readiness to distribute. The game version and app version are separate identifiers.
 - Final acceptance: inspect distribution contents and test fresh installation and an upgrade under the current tooling.
@@ -34,7 +36,9 @@ Supplying files, editing artifact ordering, invoking commands and transferring u
 
 Follow [the card workflow](scripts/README.md) through runtime generation. The `cards/` source dataset is not public for now; it may be made public in the future. Contact the author for the source inputs needed to rebuild ANN indexes or update/test feature-extraction algorithms. The maintainer's dataset is a nested Git repository with separate history, not a registered submodule; parent Git status does not cover it. Public guidance intentionally omits its remote address and access details. For frontend testing without the dataset, use [release resources](README.md#3-obtain-runtime-images).
 
-There are two data entry routes: the agent scripts update CSVs directly, while `cards/generate.py` regenerates CSVs from the spreadsheet. The legacy `dev_assets/[2] update_database.bat` invokes spreadsheet generation before runtime generation. Using it after CSV updates can overwrite them unless the spreadsheet is reconciled. The ongoing synchronization policy is unresolved.
+The agreed version-update workflow is CSV-first: update and review CSVs, manually synchronize changes to the collaborative online Excel workbook, download it again, then export in isolation and require zero CSV differences against the reviewed pre-export snapshot. This checks synchronization, not game-data correctness, and does not require the intended version changes to disappear from Git diff. Follow the [synchronization checkpoint](scripts/README.md#3-synchronize-the-collaborative-workbook); dataset users have additional schema and procedure details in their separate `cards/README.md`.
+
+`cards/generate.py` exports the local workbook; it does not synchronize online. The legacy `dev_assets/[2] update_database.bat` invokes spreadsheet generation before runtime generation and can overwrite unreconciled CSV changes. Use the explicit steps and human checkpoints in the card guide. Spreadsheet-first updating is the historical workflow; online synchronization and round-trip verification are currently supervised manual steps.
 
 [Directory.Build.props](../Directory.Build.props) defines `VersionNumber`, `BetaNumber` and `PatchNumber`. The informational version and output directory include the base version and optional beta suffix; `PatchNumber` is assembly metadata rather than part of the output directory name. [AppVersion](../src/LumiTracker.Config/Version.cs) and [Configuration](../src/LumiTracker.Config/Configuration.cs) determine the running version.
 
@@ -123,7 +127,7 @@ The exact hosting destinations for the full portable archive/installer and the c
 ## TODO: Further Discussion Only
 
 - Document the full-download destinations and current manual upload procedure; discuss upload automation separately.
-- Decide the spreadsheet/CSV synchronization policy.
+- Discuss automating workbook synchronization and round-trip comparison while preserving human review and collaborative conflict resolution; the current CSV-first policy is documented above.
 - Decide how a release records matching main-repository and private-card-repository revisions.
 - Discuss end-to-end orchestration and automated release verification while retaining the human review points above.
 
