@@ -23,6 +23,12 @@
     <AssemblyMetadata Include="PatchNumber" Value="$(PatchNumber)" />
   </ItemGroup>
 
+  <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj'">
+    <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="3.3.4"
+                      IncludeAssets="analyzers;build;buildTransitive" PrivateAssets="all" />
+    <AdditionalFiles Include="$(MSBuildThisFileDirectory)src\BannedSymbols.txt" />
+  </ItemGroup>
+
   <!-- Debug configuration for x64 -->
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <OutputPath>$(SolutionDir)bin\x64\Debug\LumiTrackerApp-$(InformationalVersion)\</OutputPath>

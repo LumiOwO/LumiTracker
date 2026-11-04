@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics;
+using System.Globalization;
 
 namespace LumiTracker.Config
 {
@@ -144,7 +145,7 @@ namespace LumiTracker.Config
 
         private static int ParseComponent(string value, string name)
         {
-            if (!int.TryParse(value, out int result) || result < 0)
+            if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int result) || result < 0)
                 throw new FormatException($"Invalid {name} value: {value}");
             return result;
         }

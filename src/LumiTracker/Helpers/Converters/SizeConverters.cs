@@ -12,8 +12,15 @@ namespace LumiTracker.Helpers
         {
             if (value is double size && parameter is string ratioStr)
             {
-                double.TryParse(ratioStr, out double ratio);
-                return Math.Max(size * ratio, 1.0);
+                // XAML constants always use a decimal point, regardless of UI culture.
+                if (!double.TryParse(ratioStr, NumberStyles.Float, CultureInfo.InvariantCulture, out double ratio)
+                    || !double.IsFinite(ratio) || ratio < 0)
+                {
+                    return DependencyProperty.UnsetValue;
+                }
+
+                double result = size * ratio;
+                return double.IsFinite(result) ? Math.Max(result, 1.0) : DependencyProperty.UnsetValue;
             }
             return 1.0;
         }

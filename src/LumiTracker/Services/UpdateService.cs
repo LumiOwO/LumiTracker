@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using System.Security.Cryptography;
 using System.Text;
 using System.Diagnostics;
+using System.Globalization;
 using Newtonsoft.Json;
 using Wpf.Ui.Controls;
 using System.Windows.Data;
@@ -332,7 +333,7 @@ namespace LumiTracker.Services
                 if (!name.StartsWith("Patch", StringComparison.OrdinalIgnoreCase) || !name.EndsWith(".md"))
                     continue;
 
-                if (int.TryParse(name[5..^3], out int patchNumber) && patchNumber > patch)
+                if (int.TryParse(name[5..^3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int patchNumber) && patchNumber > patch)
                 {
                     patch = patchNumber;
                     patchLogUrl = attachMeta.url;
@@ -486,7 +487,7 @@ namespace LumiTracker.Services
 
                 string package  = fields[1];
                 string md5      = fields[2];
-                long   size     = long.Parse(fields[3]);
+                long   size     = long.Parse(fields[3], NumberStyles.Integer, CultureInfo.InvariantCulture);
                 string checksum = fields[4];
                 if ( string.Equals(package, "Patch", StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(md5, Configuration.Ini[package], StringComparison.OrdinalIgnoreCase))

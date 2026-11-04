@@ -198,6 +198,16 @@ Keep temporary scripts, captures, and logs for agent work under `agent/temp/`. S
 
 ## Validation by Change Type
 
+### Culture-Safe Numeric Parsing
+
+Use `CultureInfo.InvariantCulture` for numeric strings in XAML, version identifiers, and update metadata. Use an explicit `CultureInfo.CurrentCulture` for localized user input. Do not change thread cultures or enable invariant globalization to fix internal parsing; UI language selection and regional formatting remain separate.
+
+The C# projects share a build-only `Microsoft.CodeAnalysis.BannedApiAnalyzers` dependency through `Directory.Build.props`. `src/BannedSymbols.txt` lists numeric `Parse`/`TryParse` overloads without a culture provider; `src/.editorconfig` makes their use a build error (`RS0030`). Choose a provider-taking overload rather than suppressing the diagnostic. Provider-taking APIs must also receive an explicit, non-null provider, including APIs with optional provider arguments. Enum, GUID, and JSON parsers are outside this rule. When upgrading the target framework, review new numeric overloads against the list.
+
+For parsing changes, exercise at least English, French, Russian, and German cultures, including mismatched UI and numeric cultures. For layout converters, check invalid parameters, finite results, initial zero dimensions, and the affected main/observer controls after resizing.
+
+### Checks by Area
+
 There is no tracked C# test project or CI workflow. `watcher/test/` contains interactive image-debugging scripts, not a general automated test suite. Choose checks that exercise the changed behavior and report any missing prerequisites.
 
 | Change | Useful validation |

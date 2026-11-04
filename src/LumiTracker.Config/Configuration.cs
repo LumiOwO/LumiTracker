@@ -6,6 +6,7 @@ using Newtonsoft.Json.Linq;
 using Microsoft.Extensions.Logging;
 using System.Reflection;
 using System.Diagnostics;
+using System.Globalization;
 
 #pragma warning disable CS8618
 
@@ -201,12 +202,12 @@ namespace LumiTracker.Config
 
             var attributes = assembly.GetCustomAttributes<AssemblyMetadataAttribute>();
             var betaAttr = attributes.FirstOrDefault(a => a.Key == "BetaNumber");
-            if (!int.TryParse(betaAttr?.Value, out int beta))
+            if (!int.TryParse(betaAttr?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int beta))
             {
                 beta = 0;
             }
             var patchAttr = attributes.FirstOrDefault(a => a.Key == "PatchNumber");
-            if (!int.TryParse(patchAttr?.Value, out int patch))
+            if (!int.TryParse(patchAttr?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int patch))
             {
                 patch = 0;
             }
