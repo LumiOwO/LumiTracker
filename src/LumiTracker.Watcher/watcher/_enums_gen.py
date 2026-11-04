@@ -485,6 +485,13 @@ class EActionCard(enum.Enum):
     RecollectionOfDaysPast = enum.auto()
     ElementalTransfigurationOverloadBlessing = enum.auto()
     ReturnOfTheThreeMoons = enum.auto()
+    OdeToAscension = enum.auto()
+    ForNoneMayTakeFromUsOurFreedomOfSong = enum.auto()
+    DawnsReturn = enum.auto()
+    SongOfDaysPast = enum.auto()
+    Zeitlind = enum.auto()
+    ElementalTransfigurationBurningBlessing = enum.auto()
+    StreamingSong = enum.auto()
     LightningStiletto = enum.auto()
     TaroumarusSavings = enum.auto()
     CalledInForCleanup = enum.auto()
@@ -543,12 +550,15 @@ class EActionCard(enum.Enum):
     Aedon = enum.auto()
     OverloadedPursuingFire = enum.auto()
     OverloadedThunderstrike = enum.auto()
+    WindboundExecution = enum.auto()
+    BurningBlessingMaximalFerocity = enum.auto()
+    BurningBlessingSupremeSymphony = enum.auto()
     
     NumActions = enum.auto()
-    NumSharables = 482
+    NumSharables = 489
     NumTokens = NumActions - NumSharables
     NumExtraGoldens = 2
-    NumArcaneLegends = 14
+    NumArcaneLegends = 15
 
 class ECharacterCard(enum.Enum):
     Ganyu = 0
@@ -698,6 +708,7 @@ class ECharacterCard(enum.Enum):
     HydroHypostasis = enum.auto()
     Columbina = enum.auto()
     Illuga = enum.auto()
+    Varka = enum.auto()
     
     NumCharacters = enum.auto()
 

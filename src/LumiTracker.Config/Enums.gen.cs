@@ -486,6 +486,13 @@ namespace LumiTracker.Config
         RecollectionOfDaysPast,
         ElementalTransfigurationOverloadBlessing,
         ReturnOfTheThreeMoons,
+        OdeToAscension,
+        ForNoneMayTakeFromUsOurFreedomOfSong,
+        DawnsReturn,
+        SongOfDaysPast,
+        Zeitlind,
+        ElementalTransfigurationBurningBlessing,
+        StreamingSong,
         LightningStiletto,
         TaroumarusSavings,
         CalledInForCleanup,
@@ -544,12 +551,15 @@ namespace LumiTracker.Config
         Aedon,
         OverloadedPursuingFire,
         OverloadedThunderstrike,
+        WindboundExecution,
+        BurningBlessingMaximalFerocity,
+        BurningBlessingSupremeSymphony,
         
         NumActions,
-        NumSharables = 482,
+        NumSharables = 489,
         NumTokens = NumActions - NumSharables,
         NumExtraGoldens = 2,
-        NumArcaneLegends = 14,
+        NumArcaneLegends = 15,
     }
     
     public enum ECharacterCard : int
@@ -701,6 +711,7 @@ namespace LumiTracker.Config
         HydroHypostasis,
         Columbina,
         Illuga,
+        Varka,
         
         NumCharacters,
     }

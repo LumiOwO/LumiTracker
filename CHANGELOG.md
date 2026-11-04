@@ -1,3 +1,8 @@
+# \[[v1.3.14](https://github.com/LumiOwO/LumiTracker/releases/tag/v1.3.14)\] - 2026.11.04
+### 新增内容
+- ${\color{#2a75e4}{\textbf{[稀有]}}}$ 添加了 7.2 版本的新卡牌
+- ${\color{#2a75e4}{\textbf{[稀有]}}}$ 修复在部分系统语言下，界面缩放异常、按钮及文字显示不全的问题
+
 # \[[v1.3.13](https://github.com/LumiOwO/LumiTracker/releases/tag/v1.3.13)\] - 2026.09.24
 ### 新增内容
 - ${\color{#2a75e4}{\textbf{[稀有]}}}$ 添加了 7.1 版本的新卡牌
