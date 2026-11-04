@@ -3,6 +3,7 @@ import csv
 import os
 import shutil
 import sys
+from PIL import Image
 
 def get_next_id(csv_path):
     if not os.path.exists(csv_path):
@@ -35,6 +36,32 @@ def validate_data(file_path, required_fields, is_token=False):
                 print("Please fix the errors and try again.")
                 sys.exit(1)
     return rows
+
+def validate_images(images_dir, characters, actions, tokens):
+    errors = []
+    for category, rows in [("Character", characters), ("Action", actions), ("Token", tokens)]:
+        for row in rows:
+            fields = ["icon_name", "avatar_name"] if category == "Character" else ["icon_name"]
+            for field in fields:
+                image_path = os.path.join(images_dir, f"{row[field]}.png")
+                item = f"{category} '{row['zh-HANS']}' ({field}): {image_path}"
+                if not os.path.isfile(image_path):
+                    errors.append(f"Missing image for {item}")
+                    continue
+                try:
+                    with Image.open(image_path) as image:
+                        if image.format != "PNG":
+                            raise ValueError("expected PNG format")
+                        image.verify()
+                    with Image.open(image_path) as image:
+                        image.load()
+                except (OSError, ValueError, SyntaxError) as error:
+                    errors.append(f"Invalid image for {item}: {error}")
+    if errors:
+        for error in errors:
+            print(f"Validation Error: {error}")
+        print("Image validation failed. No database files were changed. Please fix the images and try again.")
+        sys.exit(1)
 
 def append_to_csv(csv_path, rows, headers):
     file_exists = os.path.exists(csv_path)
@@ -75,7 +102,12 @@ def main():
     actions = validate_data(action_temp, ["share_id", "zh-HANS", "type", "icon_name"])
     tokens = validate_data(token_temp, ["zh-HANS", "type", "icon_name"], is_token=True)
 
-    print(f"Validation passed. Found {len(characters)} characters, {len(actions)} actions, {len(tokens)} tokens.")
+    for row in actions + tokens:
+        row["snapshot_top"] = str(row.get("snapshot_top") or "").strip() or "250"
+
+    validate_images(images_dir, characters, actions, tokens)
+
+    print(f"CSV and image validation passed. Found {len(characters)} characters, {len(actions)} actions, {len(tokens)} tokens.")
 
     # Validation: Check share_id sequence (added share_ids must be consecutive)
     all_added_sids = []
@@ -97,6 +129,10 @@ def main():
         print(f"Validation Error: added share_ids must be consecutive ({sorted_sids[0]}..{sorted_sids[-1]}), "
               f"found gaps or duplicates: {all_added_sids}.")
         sys.exit(1)
+
+    # Assign internal IDs and talent references in numeric share-code order.
+    characters.sort(key=lambda row: int(row["share_id"]))
+    actions.sort(key=lambda row: int(row["share_id"]))
 
     share_code_csv = os.path.join(generated_dir, "share_code.csv")
     existing_share_ids = set()
@@ -183,16 +219,14 @@ def main():
             # Migrate Image
             if icon and zh_name:
                 src_img = os.path.join(images_dir, f"{icon}.png")
-                if os.path.exists(src_img):
-                    dest_img = os.path.join(repo_root, "cards", "characters", f"character_{next_char_id}_{zh_name}.png")
-                    shutil.copy2(src_img, dest_img)
-                    print(f"  Migrated image to {dest_img}".encode('gbk', 'replace').decode('gbk'))
+                dest_img = os.path.join(repo_root, "cards", "characters", f"character_{next_char_id}_{zh_name}.png")
+                shutil.copy2(src_img, dest_img)
+                print(f"  Migrated image to {dest_img}".encode('gbk', 'replace').decode('gbk'))
                 
                 src_avatar = os.path.join(images_dir, f"{row.get('avatar_name')}.png")
-                if os.path.exists(src_avatar):
-                    dest_avatar = os.path.join(repo_root, "cards", "avatars", f"avatar_{next_char_id}_{zh_name}.png")
-                    shutil.copy2(src_avatar, dest_avatar)
-                    print(f"  Migrated avatar image to {dest_avatar}".encode('gbk', 'replace').decode('gbk'))
+                dest_avatar = os.path.join(repo_root, "cards", "avatars", f"avatar_{next_char_id}_{zh_name}.png")
+                shutil.copy2(src_avatar, dest_avatar)
+                print(f"  Migrated avatar image to {dest_avatar}".encode('gbk', 'replace').decode('gbk'))
 
             share_code_updates.append({
                 "share_id": share_id,
@@ -229,10 +263,9 @@ def main():
             # Migrate Image
             if icon and zh_name:
                 src_img = os.path.join(images_dir, f"{icon}.png")
-                if os.path.exists(src_img):
-                    dest_img = os.path.join(repo_root, "cards", "actions", f"action_{next_id}_{zh_name}.png")
-                    shutil.copy2(src_img, dest_img)
-                    print(f"  Migrated image to {dest_img}".encode('gbk', 'replace').decode('gbk'))
+                dest_img = os.path.join(repo_root, "cards", "actions", f"action_{next_id}_{zh_name}.png")
+                shutil.copy2(src_img, dest_img)
+                print(f"  Migrated image to {dest_img}".encode('gbk', 'replace').decode('gbk'))
 
             share_code_updates.append({
                 "share_id": share_id,
@@ -259,11 +292,10 @@ def main():
             # Migrate Image
             if icon and zh_name:
                 src_img = os.path.join(images_dir, f"{icon}.png")
-                if os.path.exists(src_img):
-                    dest_img = os.path.join(repo_root, "cards", "actions", "tokens", f"token_{next_id}_{zh_name}.png")
-                    os.makedirs(os.path.dirname(dest_img), exist_ok=True)
-                    shutil.copy2(src_img, dest_img)
-                    print(f"  Migrated image to {dest_img}".encode('gbk', 'replace').decode('gbk'))
+                dest_img = os.path.join(repo_root, "cards", "actions", "tokens", f"token_{next_id}_{zh_name}.png")
+                os.makedirs(os.path.dirname(dest_img), exist_ok=True)
+                shutil.copy2(src_img, dest_img)
+                print(f"  Migrated image to {dest_img}".encode('gbk', 'replace').decode('gbk'))
             next_id += 1
 
         token_headers = ["id", "zh-HANS", "ja-JP", "en-US", "type", "element", "cost", "snapshot_top"]

@@ -38,6 +38,10 @@
 - 64 位 Windows 10 或 Windows 11
 - [.NET 8.0 运行时](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0/runtime)
 
+## 开发环境
+
+从源码构建或调试，请参阅[开发环境初始化与工作指南](agent/README.md#fresh-clone-setup)。卡牌源数据暂未公开，未来可能公开；前端测试可使用最新发行包中的资源，重建 ANN 索引或更新、测试特征提取算法请联系作者。
+
 ## 截图
 
 - 牌组界面

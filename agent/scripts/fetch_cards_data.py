@@ -312,7 +312,6 @@ def main():
                 "type": parsed_type,
                 "element": parsed_cost_element,
                 "cost": parsed_cost,
-                "snapshot_top": "",
                 "share_id": "",
                 "character_share_id": "",
                 "icon_name": icon
@@ -326,7 +325,6 @@ def main():
                 "type": parsed_type,
                 "element": parsed_cost_element,
                 "cost": parsed_cost,
-                "snapshot_top": "",
                 "icon_name": icon
             })
 
@@ -475,7 +473,6 @@ def main():
                     "type": "Transfiguration" if parent_is_blessing else "Token",
                     "element": element,
                     "cost": cost_val,
-                    "snapshot_top": "",
                     "icon_name": ""
                 }
                 if candidate["zh-HANS"] and candidate["zh-HANS"] not in existing_token_names:
@@ -486,8 +483,8 @@ def main():
 
     # 6. Export to separate CSVs
     char_headers = ["id", "zh-HANS", "zh-HANS_short", "ja-JP", "ja-JP_short", "en-US", "en-US_short", "element", "is_monster", "share_id", "icon_name", "avatar_name"]
-    action_headers = ["id", "zh-HANS", "ja-JP", "en-US", "type", "element", "cost", "snapshot_top", "share_id", "character_share_id", "icon_name"]
-    token_headers = ["id", "zh-HANS", "ja-JP", "en-US", "type", "element", "cost", "snapshot_top", "icon_name"]
+    action_headers = ["id", "zh-HANS", "ja-JP", "en-US", "type", "element", "cost", "share_id", "character_share_id", "icon_name"]
+    token_headers = ["id", "zh-HANS", "ja-JP", "en-US", "type", "element", "cost", "icon_name"]
 
     with open(os.path.join(output_dir, "characters.csv"), "w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=char_headers)
@@ -516,7 +513,7 @@ def main():
         n = 2
     else:
         n = 1
-    todo_items.append(f"{n}. Fill in missing `element`, `type`, `cost`, `short_name`, and `snapshot_top` data.")
+    todo_items.append(f"{n}. Fill in missing `element`, `type`, `cost`, and `short_name` data.")
     n += 1
     todo_items.append(f"{n}. Review translations.")
     n += 1
@@ -525,7 +522,7 @@ def main():
     if token_candidates:
         todo_items.append(
             f"{n}. Sub-card tokens were auto-extracted into `tokens.csv` (names/element/cost filled). "
-            "Fill in `icon_name` and `snapshot_top`, and add token card images to the `images` folder manually.")
+            "Fill in `icon_name` and add token card images to the `images` folder manually.")
         n += 1
     if characters:
         todo_items.append(f"{n}. Add avatar images for the following characters manually into the `images` folder:")

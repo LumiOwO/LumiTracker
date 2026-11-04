@@ -2,8 +2,8 @@
 setlocal
 
 cd /d "%~dp0\.."
-python.exe dev_assets\package.py "%~dp0\..\publish" skip_full
+python.exe -B dev_assets\package.py "%~dp0\..\publish" skip_full %*
+set "PACKAGE_EXIT_CODE=%errorlevel%"
 
-endlocal
 pause
-exit /b 0
+endlocal & exit /b %PACKAGE_EXIT_CODE%

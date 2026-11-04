@@ -38,6 +38,10 @@
 - [.NET 8.0 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/8.0/runtime)
 
 
+## Development Setup
+
+For source builds and debugging, see the [environment initialization and working guide](agent/README.md#fresh-clone-setup). The card source dataset is not public for now; it may be made public in the future. Frontend testing can use resources from the latest release package. Contact the author for rebuilding ANN indexes or updating/testing feature-extraction algorithms.
+
 ## Screenshots
 
 - Deck Import Page

@@ -1,0 +1,130 @@
+# Release Pipeline: Current State
+
+This guide records the repository and maintainer-confirmed workflow reviewed on 2026-11-04. It documents existing behavior, human checks, and unresolved questions; it does not introduce new automation. Start with [the working guide](README.md) and [card-update commands](scripts/README.md).
+
+The pipeline consists of separately invoked scripts and build targets. There is no unified end-to-end release command, and the maintainer currently performs the final upload manually.
+
+## Pipeline and Responsibilities
+
+"Scripted" means implemented but still invoked and checked by an operator. Human judgment is distinct from execution work that is manual only because automation is absent.
+
+| Stage | Already scripted | Human work / current boundary |
+| --- | --- | --- |
+| 1. Fetch new cards | Yatta API requests, name comparison, downloads, field mapping, provisional IDs, some talent/token discovery | Review completeness and API results; existing-card changes are not comprehensively detected |
+| 2. Complete inputs | Temporary CSVs and a TODO list | Confirm IDs, translations, types/costs, talent ownership, token classification, images and crop positions; supply missing art/avatars |
+| 3. Update private dataset | CSV/PNG/reference validation, ID assignment, CSV updates and image copies | Review the separate `cards/` changes; update artifact ordering when required |
+| 4. Generate runtime data | Recognition indexes, database JSON, C#/Python enums and runtime images | Check generated results; generation success does not establish recognition accuracy |
+| 5. Prepare app release | Version, beta and patch fields are supported by build properties | Choose version/channel, prepare release notes and any necessary behavior changes |
+| 6. Build and test | MSBuild compiles C#, WPF and the native C++ launcher | Check errors, card display, deck import and live recognition; no general automated acceptance suite |
+| 7. Publish locally | Main app and OB publishing, dependency/asset staging, release configuration resets | Check the intended version, staging contents and configuration |
+| 8. Package | Update ZIPs and metadata; full mode also creates portable archive and installer | Check staging selection and actual output artifacts |
+| 9. Upload and announce | No upload automation found in the inspected repository | Maintainer manually uploads artifacts and release information; automation is a discussion TODO |
+| 10. Verify distribution | The client implements update discovery, download checks and installation | Check a fresh install/portable launch and upgrade from the previous version |
+
+### Human Review Points
+
+- Card correctness and completeness: generated share IDs can pass structural validation while being wrong for the game. Check talent/token relationships, translations, art and crop positions. Review changes to existing cards and mechanics separately.
+- User-visible behavior: exercise recognition, new-card display and share-code import. Include OB when affected. Compilation and successful generation are not substitutes for these checks.
+- Release decisions: the owner chooses the app version, stable/beta/hotfix channel, notes and readiness to distribute. The game version and app version are separate identifiers.
+- Final acceptance: inspect distribution contents and test fresh installation and an upgrade under the current tooling.
+
+Supplying files, editing artifact ordering, invoking commands and transferring uploads are manual execution tasks today. They are not inherently human-only decisions; further automation remains outside this documented workflow.
+
+## Data and Version Preparation
+
+Follow [the card workflow](scripts/README.md) through runtime generation. The `cards/` source dataset is not public for now; it may be made public in the future. Contact the author for the source inputs needed to rebuild ANN indexes or update/test feature-extraction algorithms. The maintainer's dataset is a nested Git repository with separate history, not a registered submodule; parent Git status does not cover it. Public guidance intentionally omits its remote address and access details. For frontend testing without the dataset, use [release resources](README.md#3-obtain-runtime-images).
+
+There are two data entry routes: the agent scripts update CSVs directly, while `cards/generate.py` regenerates CSVs from the spreadsheet. The legacy `dev_assets/[2] update_database.bat` invokes spreadsheet generation before runtime generation. Using it after CSV updates can overwrite them unless the spreadsheet is reconciled. The ongoing synchronization policy is unresolved.
+
+[Directory.Build.props](../Directory.Build.props) defines `VersionNumber`, `BetaNumber` and `PatchNumber`. The informational version and output directory include the base version and optional beta suffix; `PatchNumber` is assembly metadata rather than part of the output directory name. [AppVersion](../src/LumiTracker.Config/Version.cs) and [Configuration](../src/LumiTracker.Config/Configuration.cs) determine the running version.
+
+`CHANGELOG.md` records app changes. A local `publish/changelog.md` was also present with multilingual release text; no generator or upload automation for it was found. Release-note preparation and review remain manual.
+
+## Build and Publish Without Opening Visual Studio
+
+Use Visual Studio 2022 MSBuild after the relevant [fresh-clone setup](README.md#fresh-clone-setup). The IDE window is not required. The solution includes a C++ project, so the .NET SDK alone is not the full build toolchain. A public clone lacks installed Python packages, runtime images and card source inputs; provision the requirements for your chosen workflow and run the setup guide's checks on your own machine.
+
+The existing solution build command, using Release for distribution, is:
+
+```powershell
+msbuild .\LumiTracker.sln /restore /m /p:Configuration=Release /p:Platform=x64
+```
+
+From a shell where `msbuild` is not on PATH, use Visual Studio Developer PowerShell or the installed VS 2022 `MSBuild.exe` directly. Building the solution supplies `SolutionDir`. A direct project invocation must supply the absolute repository root with a trailing directory separator as `SolutionDir`; output paths and custom hooks depend on it.
+
+For command-line publishing, the existing main project target is `Publish`, with `Configuration=Release`, `Platform=x64` and `PublishProfile=publish-x64`. The [publish profile](../src/LumiTracker/Properties/PublishProfiles/publish-x64.pubxml) is framework-dependent (`SelfContained=false`). [The main project](../src/LumiTracker/LumiTracker.csproj) then invokes `PublishOB` and `CopyFiles` to:
+
+1. Publish OB alongside the main application in `publish/LumiTracker/LumiTrackerApp-<InformationalVersion>/`.
+2. Replace staged watcher/Python/assets directories with copies from the build output.
+3. Run [publish_reset_config.py](../dev_assets/publish_reset_config.py) on the staged main/OB configs to apply release defaults.
+4. Copy launcher, INI, utility scripts and README files into the distribution layout.
+
+Publishing here means preparing local files, not uploading. It changes staging contents. The build output has junctions to source/runtime directories; those are not independent copies.
+
+### Internet and Verification Limits
+
+Offline builds/publishing require installed SDKs/toolchains, restored packages valid for the chosen configuration, and local runtime/assets. With a valid restore, omit `/restore` to avoid invoking it. Local card generation and packaging can also run without network access. Fetching API data, obtaining missing dependencies and uploading require a network connection.
+
+The documented commands and build targets were reviewed against the project configuration. A complete fresh-environment setup, build, publish and packaging run has not yet been verified, including operation without internet access. Follow the setup guide's requirements; do not assume that dependencies or restored packages are already available on a new machine. Successful prerequisite checks establish readiness for the next step, not that the full pipeline has passed.
+
+## Packaging Contract
+
+[package.py](../dev_assets/package.py) uses tooling Python with `py7zr`, `sortedcontainers` and `tqdm`; see [tooling initialization](README.md#optional-maintenance-and-test-tools). Full packaging also needs Inno Setup at the path configured in the script; that path is machine-specific and must be checked on another machine. It reads `publish/LumiTracker/` and writes artifacts under `publish/`. The full batch wrapper invokes normal mode; `dev_assets/[3] package_patch_only.bat` passes `skip_full`.
+
+| Artifact | Contents or purpose |
+| --- | --- |
+| `Package-Assets-<id>.zip` | Runtime `assets/images/`, stored relative to `assets/` |
+| `Package-Python-<id>.zip` | Bundled interpreter and installed dependencies, relative to `python/` |
+| `Package-Patch-<id>.zip` | Remaining versioned app files, including database/indexes, watcher, configs and app binaries |
+| `Package-<type>-<id>-<size>-<checksum>.txt` | Empty attachment whose filename carries package identity, ZIP byte size and ZIP MD5 checksum |
+| `LumiTracker_v<version>.7z` | Full portable distribution |
+| `LumiTracker_v<version>_Setup.exe` | Installer produced with [setup.iss](../dev_assets/setup.iss) |
+
+Assets and Patch IDs are MD5s derived from the ordered file-content hashes; they are distinct from the ZIP checksum. New Python packages use an MD5 fingerprint of sorted relative paths and content hashes, excluding regenerable bytecode. Reusing an existing Python package preserves its original ID, including legacy IDs that counted caches. Full mode writes all three IDs into the staged `LumiTracker.ini` before making the portable archive and invoking Inno Setup. `skip_full` still processes all three update package types and metadata; it skips that INI update, the portable archive and the installer.
+
+### Python Package Reuse
+
+The packager discovers `Package-Python-*.zip` baselines in the publish directory. Each must have exactly one matching metadata `.txt`; its recorded ZIP size and checksum are verified. Missing or invalid metadata and damaged archives stop packaging before other packages are written. With no baseline ZIPs present, an initial Python package is created.
+
+The comparison reads the published Python files and streams meaningful ZIP entries in memory; it does not extract the baseline. Standard `__pycache__` bytecode and legacy `.pyc`/`.pyo` files are ignored only when their source exists in that same inventory. Bytecode-only modules and other runtime files remain significant. Added, removed, renamed, or changed meaningful files require a new package; only cache differences reuse the existing ZIP and metadata without recompression. The complete Python directory, including caches, remains excluded from Package-Patch. Full distributions retain the staged runtime files.
+
+If multiple baselines have matching contents but different IDs, select the previously released package explicitly. The explicit option also supports a baseline outside the publish directory; a reused ZIP and its metadata are copied into publish without changing their bytes:
+
+```powershell
+python -B dev_assets/package.py publish --python-baseline 'D:\releases\Package-Python-<id>.zip'
+python -B dev_assets/package.py publish skip_full --python-baseline 'D:\releases\Package-Python-<id>.zip'
+```
+
+Both batch wrappers forward these optional arguments and propagate failure exit codes. An explicitly selected baseline must exist and validate. If it differs meaningfully from the staged runtime, a new package is generated and the differences are reported. New Python ZIPs omit regenerable caches. Keep the baseline ZIP and matching metadata available for subsequent builds; no persistent fingerprint cache is used.
+
+Current limitations to check:
+
+- The packager selects the first `LumiTrackerApp*` directory encountered. Ensure staging identifies the intended version; it does not automatically select the newest.
+- Old artifacts can remain in `publish/`. Their presence alone does not show that the current run succeeded.
+- The Inno Setup path is machine-specific in `package.py`. Missing compiler/script or compiler failure may only print an error, so confirm the expected installer was produced.
+- The card updater has no transactional rollback, and the release workflow has no comprehensive automated artifact/acceptance verification.
+- Database debug modes use legacy local fixtures. Follow the card guide's debug-setting handling rather than treating generation as a read-only test.
+
+## Manual Upload and Client Expectations
+
+The maintainer confirmed upload is currently manual. The following mapping is read from [UpdateService.cs](../src/LumiTracker/Services/UpdateService.cs); it is not a verification of live hosted releases.
+
+| Channel | Latest release metadata | Update ZIP location |
+| --- | --- | --- |
+| Stable | Gitee repository `LumiOwO/LumiTracker`, latest release API | GitHub repository `LumiOwO/LumiTracker`, release tag `Packages` |
+| Beta | Gitee repository `LumiOwO/LumiTracker-Beta`, latest release API | GitHub repository `LumiOwO/LumiTracker`, release tag `Packages-Beta` |
+
+The client reads the Gitee tag, body and metadata attachment filenames, then constructs GitHub ZIP download URLs. It always downloads Patch when performing an update; Assets and Python are downloaded when their IDs differ, otherwise their existing files are copied. Keep the metadata and corresponding ZIPs consistent. The ZIPs must be available when the metadata becomes visible to clients; the current manual upload sequence has not been independently verified.
+
+For hotfixes, the client takes the highest `PatchN.md` attachment number on Gitee as the remote patch number, and reads its contents as patch notes. It must correspond to the build's `PatchNumber`. The packager does not generate this file. The client also uses a `DownloadTest` asset in the package release for download-route probing.
+
+The exact hosting destinations for the full portable archive/installer and the complete manual upload procedure are not yet documented. Final verification remains manual: check release discovery/version, package downloads, fresh launch/install, previous-version upgrade and the new card behavior.
+
+## TODO: Further Discussion Only
+
+- Document the full-download destinations and current manual upload procedure; discuss upload automation separately.
+- Decide the spreadsheet/CSV synchronization policy.
+- Decide how a release records matching main-repository and private-card-repository revisions.
+- Discuss end-to-end orchestration and automated release verification while retaining the human review points above.
+
+These are unresolved topics, not implemented capabilities or commitments to change the pipeline.
