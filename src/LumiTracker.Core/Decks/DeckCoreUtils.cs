@@ -224,7 +224,7 @@ namespace LumiTracker.Core.Decks
 
         private static float RemapEventTypeCardId(int id)
         {
-            return (EActionCard)id switch 
+            return (EActionCard)id switch
             {
                 EActionCard.CountdownToTheShow2 => (float)EActionCard.CountdownToTheShow3 + 0.1f,
                 EActionCard.CountdownToTheShow1 => (float)EActionCard.CountdownToTheShow3 + 0.2f,

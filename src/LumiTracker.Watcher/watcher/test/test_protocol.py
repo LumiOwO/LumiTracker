@@ -167,7 +167,7 @@ class ProtocolTests(unittest.TestCase):
     def TestSchemaRejectionsAndLegacy(self):
         base = command("status").ToDict()
         for changes in ({"protocol_version": True}, {"payload": None}, {"kind": []}, {"seq": -1},
-                        {"ts_ms": True}, {"ts_ms": -1}, {"request_id": ""}, {"session_id": ""},
+                        {"ts_ms": True}, {"ts_ms": -1}, {"request_id": ""}, {"session_id": ""}, {"session_id": "not-a-uuid"},
                         {"kind": "ack"}, {"payload": {"name": "status", "args": []}}, {"error": {"code": [], "message": "bad"}},
                         {"request_id": "\ud800"}):
             with self.subTest(changes=changes), self.assertRaises(ProtocolError):

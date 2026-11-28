@@ -41,7 +41,7 @@ namespace LumiTracker.Watcher
 
         public bool Init(CaptureInfo info)
         {
-            init = new InitConfig
+            return Init(new InitConfig
             {
                 SessionId = Guid.NewGuid().ToString("D"),
                 Hwnd = info.hwnd.ToInt64(),
@@ -52,6 +52,25 @@ namespace LumiTracker.Watcher
                     "Windows.Graphics.Capture.GraphicsCaptureSession", "IsBorderRequired") ? 1 : 0,
                 LogDir = Configuration.LogDir,
                 UserConfigPath = Configuration.UserConfigPath,
+            });
+        }
+
+        public bool Init(InitConfig customInit)
+        {
+            ArgumentNullException.ThrowIfNull(customInit);
+            init = new InitConfig
+            {
+                ProtocolVersion = customInit.ProtocolVersion,
+                SessionId = string.IsNullOrWhiteSpace(customInit.SessionId) ? Guid.NewGuid().ToString("D") : customInit.SessionId,
+                Hwnd = customInit.Hwnd,
+                ClientType = customInit.ClientType,
+                CaptureType = customInit.CaptureType,
+                CanHideBorder = customInit.CanHideBorder,
+                Port = customInit.Port,
+                LogDir = customInit.LogDir,
+                TestOnResize = customInit.TestOnResize,
+                UserConfigPath = customInit.UserConfigPath,
+                SessionMode = customInit.SessionMode,
             };
             initFilePath = Path.Combine(Configuration.DocumentsDir, "init-" + init.SessionId + ".json");
             return Configuration.SaveJObject(JObject.FromObject(init), initFilePath);
@@ -88,8 +107,8 @@ namespace LumiTracker.Watcher
             eventDelivery = new(TaskCreationOptions.RunContinuationsAsynchronously);
             tracker = new(init.SessionId);
             tracker.SequenceGapDetected += (expected, actual) => SequenceGapDetected?.Invoke(expected, actual);
-            Task gameplay = ConsumeAsync(dispatcher.Gameplay, lifetime.Token);
-            Task telemetry = ConsumeAsync(dispatcher.Telemetry, lifetime.Token);
+            Task gameplay = ConsumeAsync(dispatcher.Gameplay, isGameplay: true, lifetime.Token);
+            Task telemetry = ConsumeAsync(dispatcher.Telemetry, isGameplay: false, lifetime.Token);
             workers = [gameplay, telemetry];
             try
             {
@@ -170,7 +189,6 @@ namespace LumiTracker.Watcher
                     }
                     await dispatcher!.DispatchAsync(envelope!, ct).ConfigureAwait(false);
                 }
-                ready!.TrySetException(new EndOfStreamException("Backend exited before ready."));
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -183,14 +201,12 @@ namespace LumiTracker.Watcher
             }
             finally
             {
-                foreach (var request in requests.Values)
-                {
-                    request.TrySetException(new EndOfStreamException("Backend stream closed."));
-                }
+                // Complete dispatch channels so queued terminal acks drain before EOF fails unanswered requests.
+                dispatcher?.Dispose();
             }
         }
 
-        private async Task ConsumeAsync(ChannelReader<ProtocolEnvelope> reader, CancellationToken ct)
+        private async Task ConsumeAsync(ChannelReader<ProtocolEnvelope> reader, bool isGameplay, CancellationToken ct)
         {
             try
             {
@@ -198,8 +214,17 @@ namespace LumiTracker.Watcher
                 {
                     if (envelope.Kind == "lifecycle" && envelope.Payload.Value<string>("event") == "ready")
                     {
-                        var payload = envelope.Payload.ToObject<ReadyPayload>()!;
-                        if (payload.Port is < 1 or > 65535 || payload.Mode is not ("live" or "replay"))
+                        ReadyPayload? payload;
+                        try
+                        {
+                            payload = envelope.Payload.ToObject<ReadyPayload>();
+                        }
+                        catch (Exception ex) when (ex is JsonException or FormatException or InvalidCastException)
+                        {
+                            Configuration.Logger.LogWarning(ex, "Ignoring malformed ready payload.");
+                            continue;
+                        }
+                        if (payload == null || payload.Port is < 1 or > 65535 || payload.Mode is not ("live" or "replay"))
                         {
                             ready!.TrySetException(new InvalidDataException("Invalid ready payload."));
                         }
@@ -210,7 +235,20 @@ namespace LumiTracker.Watcher
                     }
                     else if (envelope.Kind == "ack")
                     {
-                        var ack = envelope.Payload.ToObject<AckPayload>()!;
+                        AckPayload? ack;
+                        try
+                        {
+                            ack = envelope.Payload.ToObject<AckPayload>();
+                        }
+                        catch (Exception ex) when (ex is JsonException or FormatException or InvalidCastException)
+                        {
+                            Configuration.Logger.LogWarning(ex, "Ignoring malformed ack payload for request {RequestId}.", envelope.RequestId);
+                            continue;
+                        }
+                        if (ack == null)
+                        {
+                            continue;
+                        }
                         ack.Error = envelope.Error;
                         if (ack.Stage is "applied" or "completed" or "rejected"
                             && requests.TryGetValue(envelope.RequestId!, out var request))
@@ -237,6 +275,17 @@ namespace LumiTracker.Watcher
                 ready!.TrySetException(ex);
                 MessageReceived?.Invoke(null, ex);
                 Kill();
+            }
+            finally
+            {
+                if (isGameplay)
+                {
+                    ready!.TrySetException(new EndOfStreamException("Backend exited before ready."));
+                    foreach (var request in requests.Values)
+                    {
+                        request.TrySetException(new EndOfStreamException("Backend stream closed."));
+                    }
+                }
             }
         }
 

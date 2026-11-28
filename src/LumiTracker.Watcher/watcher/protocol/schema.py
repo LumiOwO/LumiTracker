@@ -90,6 +90,10 @@ class Envelope:
         sid = value.get("session_id")
         if not isinstance(sid, str) or not sid.strip():
             raise ProtocolError("INVALID_FRAME", "Missing session_id")
+        try:
+            uuid.UUID(sid)
+        except ValueError as exc:
+            raise ProtocolError("INVALID_FRAME", "Invalid session_id UUID") from exc
         if session_id is not None and sid != session_id:
             raise ProtocolError("STALE_SESSION", "Session does not match active session")
         kind = value.get("kind")
@@ -182,4 +186,8 @@ class InitConfig:
                 raise ProtocolError("INVALID_FRAME", "Invalid " + name)
         if not result.session_id.strip() or not result.client_type.strip():
             raise ProtocolError("INVALID_FRAME", "Empty session or client type")
+        try:
+            uuid.UUID(result.session_id)
+        except ValueError as exc:
+            raise ProtocolError("INVALID_FRAME", "Invalid session_id UUID") from exc
         return result

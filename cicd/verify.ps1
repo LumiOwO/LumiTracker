@@ -130,13 +130,30 @@ try {
     $python = Join-Path $repoRoot 'python\python.exe'
     $pipeline = 'src\LumiTracker.Watcher\watcher\test\run_pipeline.py'
     Invoke-Checked $python @('-E', '-B', 'src\LumiTracker.Watcher\watcher\test\pipeline\test_pipeline.py')
+    foreach ($extraTest in @(
+        'src\LumiTracker.Watcher\watcher\test\test_protocol.py',
+        'src\LumiTracker.Watcher\watcher\test\test_runtime.py',
+        'src\LumiTracker.Watcher\watcher\test\test_database_builder.py'
+    )) {
+        if (Test-Path -LiteralPath (Join-Path $repoRoot $extraTest)) {
+            Invoke-Checked $python @('-E', '-B', $extraTest)
+        }
+    }
     Invoke-Checked $python @('-E', '-B', $pipeline, 'validate', '--all')
     $arguments = @('-E', '-B', $pipeline, 'run', '--suite', $Suite)
     if ($Benchmark) { $arguments += @('--benchmark', '--repeat', [string]$Repeat) }
     Write-Host ('> ' + $python + ' ' + ($arguments -join ' '))
-    # Stage 1A emits one JSON report to stdout and its human summary to stderr.
-    $reportJson = & $python @arguments
-    if ($LASTEXITCODE -notin @(0, 3)) { throw "Stage 1A run exited with code $LASTEXITCODE" }
+    # Capture UTF-8 stdout cleanly regardless of host Windows console code page.
+    $prevOutEncoding = [Console]::OutputEncoding
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+    try {
+        $reportJson = & $python @arguments
+        $stageExit = $LASTEXITCODE
+    }
+    finally {
+        [Console]::OutputEncoding = $prevOutEncoding
+    }
+    if ($stageExit -notin @(0, 3)) { throw "Stage 1A run exited with code $stageExit" }
     $report = ($reportJson -join "`n") | ConvertFrom-Json
     $results = @($report.results)
     if ($results.Count -eq 0) { throw "Stage 1A suite '$Suite' produced zero results." }
