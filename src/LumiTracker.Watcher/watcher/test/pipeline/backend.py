@@ -7,7 +7,6 @@ import time
 import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import patch
 
 import numpy as np
 
@@ -21,7 +20,7 @@ class MediaClock:
         self.seconds = 0.0
         self.epoch = datetime.fromisoformat(epoch)
 
-    def Counter(self):
+    def PerfCounter(self):
         return self.seconds
 
     def Now(self):
@@ -48,7 +47,7 @@ class LogSink:
 
 class Observer:
     def __init__(self):
-        self.frames, self.search_regions, self.patches = [], [], []
+        self.frames, self.search_regions = [], []
         self.region_indices = {}
         self.current = None
 
@@ -78,38 +77,24 @@ class Observer:
         if role != "search" or item not in target:
             target.append(item)
 
-    def Install(self):
-        from watcher.feature import CardHandler
-        from watcher.tasks.base import TaskBase
-        from watcher.tasks.card_flow import CenterCropTask
-        original_update, original_buffer, original_center = CardHandler.Update, TaskBase.SetFrameBuffer, CenterCropTask.DetectCenterCards
-        def update(handler, buffer, db, *args, **kwargs):
-            result = original_update(handler, buffer, db, *args, **kwargs)
-            identity, distance, _ = result
-            self.Box(handler.crop_box, "character" if handler.ann_type_a.name.startswith("CHARACTERS") else "action",
-                     "detected" if identity >= 0 else "rejected", buffer, identity=int(identity), distance=float(distance))
-            return result
-        def set_buffer(task, buffer):
-            result = original_buffer(task, buffer)
-            for key in ("crop_box", "history_box", "my_card_back_box", "op_card_back_box",
-                        "turn_crop_box", "center_crop", "my_deck_crop", "op_deck_crop"):
-                self.Box(getattr(task, key, None), type(task).__name__ + "." + key)
-            return result
-        def center(task):
-            result = original_center(task)
-            for box, cost in zip(*result):
-                self.Box(box, "center card", "localized", cost=int(cost))
-            return result
-        for cls, name, replacement in ((CardHandler, "Update", update), (TaskBase, "SetFrameBuffer", set_buffer),
-                                       (CenterCropTask, "DetectCenterCards", center)):
-            hook = patch.object(cls, name, replacement)
-            hook.start()
-            self.patches.append(hook)
+    def OnCardUpdated(self, handler, buffer, result):
+        identity, distance, _ = result
+        self.Box(handler.crop_box, "character" if handler.ann_type_a.name.startswith("CHARACTERS") else "action",
+                 "detected" if identity >= 0 else "rejected", buffer, identity=int(identity), distance=float(distance))
+
+    def OnTaskFrame(self, task, buffer):
+        for key in ("crop_box", "history_box", "my_card_back_box", "op_card_back_box",
+                    "turn_crop_box", "center_crop", "my_deck_crop", "op_deck_crop"):
+            self.Box(getattr(task, key, None), type(task).__name__ + "." + key)
+
+    def OnCenterCards(self, task, result):
+        for box, cost in zip(*result):
+            self.Box(box, "center card", "localized", cost=int(cost))
 
     def Close(self):
-        for hook in reversed(self.patches):
-            hook.stop()
-        self.patches.clear()
+        self.current = None
+        self.frame = None
+
 
 
 def enum_name_for(family, identity):
@@ -137,7 +122,6 @@ def extract_catalog_names(db):
 
 
 def check_geometry(frame, manager):
-    from watcher.states.base import GTasks
     from watcher.feature import CropBox
     height, width = frame.shape[:2]
     require(any(abs(width / height - ratio) < .005 for ratio in (16 / 9, 16 / 10, 64 / 27, 43 / 18, 12 / 5)),
@@ -155,7 +139,7 @@ def check_geometry(frame, manager):
         for child in getattr(task, "tasks", []):
             check_task(child)
 
-    GTasks.ForEach(check_task)
+    manager.task_registry.ForEach(check_task)
 
 
 def validate_handler(handler, width, height):
@@ -170,9 +154,8 @@ def validate_handler(handler, width, height):
 
 def observe_image(plan, manager, frame, observer, geometry_ready=False):
     from watcher import feature
-    from watcher.config import cfg
+    cfg = manager.ctx.cfg
     from watcher.enums import EAnnType, ECtrlType, EGameEvent, ETurn
-    from watcher.states.base import GTasks
     case = plan["case"]
     adapter = case["adapter"]
     context = case.get("context", {})
@@ -188,7 +171,7 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
         return observations
     if case["kind"] == "card_crop":
         event = {"my": EGameEvent.MyPlayed, "op": EGameEvent.OpPlayed}.get(context.get("side"), EGameEvent.Invalid)
-        handler = feature.CharacterCardHandler() if adapter == "character" else feature.ActionCardHandler(event)
+        handler = feature.CharacterCardHandler(ctx=manager.ctx) if adapter == "character" else feature.ActionCardHandler(event, ctx=manager.ctx)
         handler.OnResize(feature.CropBox(*context.get("crop", [0, 0, width, height])))
         validate_handler(handler, width, height)
         kwargs = {"threshold": 40, "check_next_dist": False} if context.get("call_context") == "center" else {}
@@ -203,10 +186,10 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
         check_geometry(frame, manager)
     elif crop_mode and adapter not in {"game_start", "game_over", "game_phase", "round", "control", "inline_control", "digit"}:
         require(False, "This detector requires a full frame, not a control crop")
-    tasks = {"game_start": GTasks.GameStart, "game_over": GTasks.GameOver, "game_phase": GTasks.GamePhase,
-             "round": GTasks.Round, "card_back": GTasks.CardBack, "center_cards": GTasks.CardFlow,
-             "characters": GTasks.AllCharacters,
-             "card_played": GTasks.OpPlayed if context.get("side") == "op" else GTasks.MyPlayed}
+    tasks = {"game_start": manager.task_registry.GameStart, "game_over": manager.task_registry.GameOver, "game_phase": manager.task_registry.GamePhase,
+             "round": manager.task_registry.Round, "card_back": manager.task_registry.CardBack, "center_cards": manager.task_registry.CardFlow,
+             "characters": manager.task_registry.AllCharacters,
+             "card_played": manager.task_registry.OpPlayed if context.get("side") == "op" else manager.task_registry.MyPlayed}
     task = tasks.get(adapter)
     if task:
         if crop_mode:
@@ -245,14 +228,14 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
     if adapter == "card_back":
         box = task.history_box
         buffer = frame[box.top:box.bottom, box.left:box.right]
-        distance = feature.FeatureDistance(feature.ExtractFeature_Control_Single(buffer), task.history_feature)
+        distance = feature.FeatureDistance(feature.ExtractFeature_Control_Single(buffer, ctx=manager.ctx), task.history_feature)
         return {"history_present": bool(distance <= cfg.strict_threshold), "distance": int(distance),
                 "card_back_regions_are_search_regions": True}
     box = task.crop_box if task else feature.CropBox(*context.get("crop", [0, 0, width, height]))
     require(box.Inside(feature.CropBox(0, 0, width, height)) and box.width > 0 and box.height > 0, "Invalid detector crop")
     buffer = frame[box.top:box.bottom, box.left:box.right]
     if adapter == "inline_control":
-        vector = feature.ExtractFeature_Control_Single(buffer)
+        vector = feature.ExtractFeature_Control_Single(buffer, ctx=manager.ctx)
         distances = [int(feature.FeatureDistance(vector, feature.HashToFeature(h))) for h in manager.db["ctrls"]]
         identity = min(range(len(distances)), key=lambda i: (distances[i], i))
         present = distances[identity] <= cfg.strict_threshold
@@ -262,7 +245,7 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
         resolved = int(identity) if present else -1
         return {"present": present, "identity": resolved, "identity_name": enum_name_for("inline_control", resolved),
                 "distances": distances}
-    vector = feature.ExtractFeature_Digit(buffer) if adapter == "digit" else feature.ExtractFeature_Control(buffer)
+    vector = feature.ExtractFeature_Digit(buffer, ctx=manager.ctx) if adapter == "digit" else feature.ExtractFeature_Control(buffer, ctx=manager.ctx)
     ids, distances = manager.db.SearchByFeature(vector, EAnnType.DIGITS if adapter == "digit" else EAnnType.CTRLS)
     identity, distance = ids[0], distances[0]
     present = distance <= cfg.strict_threshold
@@ -283,7 +266,6 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
 
 
 def load_catalog(db):
-    from watcher.config import cfg
     from watcher.enums import EAnnType
     data = db.data
     for key in ("actions", "characters", "extras", "ctrls", "share_to_internal"):
@@ -311,7 +293,7 @@ def load_catalog(db):
             "Character share mapping is incomplete or duplicated")
     require(len(share_actions) <= actions, "Shareable actions exceed catalog size")
     features = {}
-    dimensions = cfg.hash_size * cfg.hash_size
+    dimensions = db.hash_size * db.hash_size
     for ann_type in EAnnType:
         if ann_type == EAnnType.ANN_COUNT:
             continue
@@ -359,6 +341,9 @@ def audit_database(plan, db, catalog):
 
 
 def check_source_art(plan, catalog):
+    from watcher.config import LoadConfig
+    from watcher.context import RuntimeContext
+    ctx = RuntimeContext(cfg=LoadConfig())
     from watcher.feature import (ActionCardHandler, CharacterCardHandler, CropBox,
                                  ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit)
     from watcher.enums import ECtrlType
@@ -399,7 +384,7 @@ def check_source_art(plan, catalog):
         try:
             frame = bgra(pending.result())
             if family in {"actions", "characters"}:
-                handler = ActionCardHandler() if family == "actions" else CharacterCardHandler()
+                handler = ActionCardHandler(ctx=ctx) if family == "actions" else CharacterCardHandler(ctx=ctx)
                 handler.OnResize(CropBox(0, 0, frame.shape[1], frame.shape[0]))
                 handler.frame_buffer = frame
                 vectors = handler.ExtractCardFeatures()
@@ -408,7 +393,7 @@ def check_source_art(plan, catalog):
             else:
                 extractor = {"controls": ExtractFeature_Control, "inline_controls": ExtractFeature_Control_Single,
                              "digits": ExtractFeature_Digit}[family]
-                vectors, matrices = (extractor(frame),), (features["ctrls" if family == "controls" else family],)
+                vectors, matrices = (extractor(frame, ctx=ctx),), (features["ctrls" if family == "controls" else family],)
                 identities = list(range(len(matrices[0])))
             distances = [np.count_nonzero(matrix != vector, axis=1) for matrix, vector in zip(matrices, vectors)]
             candidates = [i for i, canonical in enumerate(identities) if canonical == identity]
@@ -428,14 +413,23 @@ class BackendSession:
     def __init__(self):
         self.databases, self.catalogs, self.names_sent = {}, {}, set()
 
+    def Close(self):
+        for db in self.databases.values():
+            db.Close()
+        self.databases.clear()
+        self.catalogs.clear()
+        self.names_sent.clear()
+
     def GetDatabase(self, directory):
-        from watcher.config import cfg
-        from watcher.database import Database
+        from watcher.config import LoadConfig
+        from watcher.context import RuntimeContext
+        from watcher.db import CardDatabase
         key = str(Path(directory).resolve())
         if key not in self.databases:
             require(Path(key).is_dir(), "Missing database: " + key)
-            cfg.database_dir = key
-            db = Database()
+            config = LoadConfig()
+            config.database_dir = key
+            db = CardDatabase(ctx=RuntimeContext(cfg=config))
             try:
                 db.Load()
                 self.catalogs[key] = load_catalog(db)
@@ -448,7 +442,9 @@ class BackendSession:
         return self.databases[key], self.catalogs[key]
 
     def Execute(self, plan, collect_overlays=False):
-        from watcher import clock, config, regions
+        from watcher.config import LoadConfig
+        from watcher.context import RuntimeContext
+        from watcher.regions import RegionTable
         from watcher.frame_manager import FrameManager
         from watcher.states.base import EGameState
         case = plan["case"]
@@ -457,17 +453,16 @@ class BackendSession:
                   "database": str(Path(plan["database"]).resolve()), "collect_overlays": collect_overlays}
         if "source_path" in plan:
             result["source_uri"] = Path(plan["source_path"]).resolve().as_uri()
-        saved_cfg = {key: getattr(config.cfg, key) for key in ("DEBUG", "DEBUG_SAVE", "debug_dir", "database_dir")}
         media_clock = MediaClock(case.get("replay", {}).get("epoch", "2000-01-01T00:00:00"))
         sink, observer = LogSink(media_clock), Observer() if collect_overlays else None
         timings = {"decode": [], "conversion": [], "backend": []}
         states = {s.name: [] for s in EGameState}
         try:
-            config.cfg.DEBUG, config.cfg.DEBUG_SAVE, config.cfg.debug_dir = True, False, ""
-            config.cfg.database_dir = result["database"]
-            clock.SetClock(media_clock.Counter, media_clock.Now)
-            config.SetLogListener(sink.Receive, suppress_logging=True)
-            regions.ApplyOverride((plan.get("profile") or {}).get("regions", {}))
+            config = LoadConfig()
+            config.DEBUG, config.DEBUG_SAVE, config.debug_dir = True, False, ""
+            config.database_dir = result["database"]
+            region_table = RegionTable(sink=sink.Receive)
+            region_table.ApplyOverride((plan.get("profile") or {}).get("regions", {}))
             begin = time.perf_counter()
             db, catalog = self.GetDatabase(plan["database"])
             if result["database"] not in self.names_sent:
@@ -482,10 +477,10 @@ class BackendSession:
                 from watcher.enums import EActionCard, ECharacterCard
                 require(len(db["actions"]) == EActionCard.NumActions.value and catalog[2] == EActionCard.NumSharables.value
                         and len(db["characters"]) == ECharacterCard.NumCharacters.value, "Catalog differs from generated enum boundaries")
-                manager = FrameManager(client_type="Video", db=db)
+                ctx = RuntimeContext(cfg=config, regions=region_table, clock=media_clock,
+                                     event_sink=sink.Receive, db=db, observer=observer)
+                manager = FrameManager(client_type="Video", ctx=ctx)
                 result["setup_ms"] = (time.perf_counter() - begin) * 1000
-                if observer:
-                    observer.Install()
                 source = VideoSource(plan) if case["kind"] == "video" else None
                 if source:
                     frames = source.Frames()
@@ -532,11 +527,6 @@ class BackendSession:
         finally:
             if observer:
                 observer.Close()
-            clock.ResetClock()
-            regions.ResetOverrides()
-            config.ResetLogListener()
-            for key, value in saved_cfg.items():
-                setattr(config.cfg, key, value)
         result.update(events=sink.events, transitions=sink.transitions, diagnostics=sink.diagnostics,
                       frames=observer.frames if observer else [], search_regions=observer.search_regions if observer else [],
                       timing={k: timing_stats(v) for k, v in timings.items()})

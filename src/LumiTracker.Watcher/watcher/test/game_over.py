@@ -1,6 +1,5 @@
 from ..enums import ERatioType
 from ..frame_manager import FrameManager
-from ..states import GTasks
 from ..regions import GetRatioType
 
 import cv2
@@ -10,7 +9,7 @@ import matplotlib.pyplot as plt
 
 def main():
     frame_manager = FrameManager()
-    task = GTasks.GameOver
+    task = frame_manager.task_registry.GameOver
 
     image_path = 'temp/Snipaste_2024-06-23_20-55-03.png'
     image = cv2.imread(image_path)

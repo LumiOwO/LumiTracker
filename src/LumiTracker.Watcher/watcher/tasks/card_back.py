@@ -1,10 +1,9 @@
 from .base import TaskBase
 
 from ..enums import EGameEvent, ERegionType, ECtrlType
-from ..config import cfg, override, LogDebug, LogInfo
-from ..regions import REGIONS
+from ..config import override
 from ..feature import CropBox, ExtractFeature_Control_Single, HashToFeature, FeatureDistance, ImageHash
-from ..database import SaveImage
+from ..image_io import SaveImage
 from ..stream_filter import StreamFilter
 
 import numpy as np
@@ -12,8 +11,8 @@ import os
 import cv2
 
 class CardBackTask(TaskBase):
-    def __init__(self, frame_manager):
-        super().__init__(frame_manager)
+    def __init__(self, frame_manager=None, ctx=None):
+        super().__init__(frame_manager, ctx=ctx)
         idx = ECtrlType.HISTORY.value - ECtrlType.CTRL_SINGLE_FIRST.value
         self.history_feature = HashToFeature(self.db["ctrls"][idx])
 
@@ -21,18 +20,18 @@ class CardBackTask(TaskBase):
 
     @override
     def Reset(self):
-        self.filter = StreamFilter(null_val=False)
+        self.filter = StreamFilter(ctx=self.ctx, null_val=False)
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
-        box    = REGIONS[ratio_type][ERegionType.History]
+        box    = self.ctx.regions[ratio_type][ERegionType.History]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
         width  = round(client_width  * box[2])
         height = round(client_height * box[3])
         self.history_box = CropBox(left, top, left + width, top + height)
 
-        box    = REGIONS[ratio_type][ERegionType.CardBack]
+        box    = self.ctx.regions[ratio_type][ERegionType.CardBack]
         box_left, box_top, box_width, box_height = box
         left   = round(client_width  * box_left)
         width  = round(client_width  * box_width)
@@ -52,10 +51,10 @@ class CardBackTask(TaskBase):
             self.history_box.left : self.history_box.right
         ]
 
-        feature = ExtractFeature_Control_Single(buffer)
+        feature = ExtractFeature_Control_Single(buffer, ctx=self.ctx)
         dist = FeatureDistance(feature, self.history_feature)
-        detected = (dist <= cfg.strict_threshold)
-        # LogDebug(turn=f"{detected}", dist=dist)
+        detected = (dist <= self.ctx.cfg.strict_threshold)
+        # self.ctx.LogDebug(turn=f"{detected}", dist=dist)
         detected = self.filter.Filter(detected, dist)
 
         if detected:
@@ -71,12 +70,12 @@ class CardBackTask(TaskBase):
             self.fm.my_card_back = cv2.cvtColor(my_card_back, cv2.COLOR_BGRA2GRAY)
             self.fm.op_card_back = cv2.cvtColor(op_card_back, cv2.COLOR_BGRA2GRAY)
 
-            LogDebug(
+            self.ctx.LogDebug(
                 info=f"History button detected and card backs have been stored.",
                 feature=f"{ImageHash(feature)}", 
                 last_dist=dist,
                 )
 
-            if cfg.DEBUG_SAVE:
-                SaveImage(my_card_back, os.path.join(cfg.debug_dir, "save", f"my_card_back.png"), remove_alpha=True)
-                SaveImage(op_card_back, os.path.join(cfg.debug_dir, "save", f"op_card_back.png"), remove_alpha=True)
+            if self.ctx.cfg.DEBUG_SAVE:
+                SaveImage(my_card_back, os.path.join(self.ctx.cfg.debug_dir, "save", f"my_card_back.png"), remove_alpha=True)
+                SaveImage(op_card_back, os.path.join(self.ctx.cfg.debug_dir, "save", f"op_card_back.png"), remove_alpha=True)

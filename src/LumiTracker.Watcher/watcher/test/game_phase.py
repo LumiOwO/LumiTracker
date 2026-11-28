@@ -3,7 +3,6 @@ cfg.DEBUG = True
 
 from ..enums import ERatioType
 from ..frame_manager import FrameManager
-from ..states import GTasks
 from ..regions import GetRatioType
 
 import cv2
@@ -13,7 +12,7 @@ import matplotlib.pyplot as plt
 
 def main():
     frame_manager = FrameManager()
-    task = GTasks.GamePhase
+    task = frame_manager.task_registry.GamePhase
 
     image_path = 'temp/Snipaste_2024-09-21_21-42-49.png'
     image = cv2.imread(image_path)

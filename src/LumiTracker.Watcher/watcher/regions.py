@@ -3,7 +3,7 @@ from .config import LogInfo, LogWarning
 import json
 import copy
 
-def GetRatioType(client_width, client_height):
+def GetRatioType(client_width, client_height, sink=None):
     ratio = client_width / client_height
     EPSILON = 0.005
     if   abs( ratio - 16 / 9 ) < EPSILON:
@@ -17,66 +17,90 @@ def GetRatioType(client_width, client_height):
     elif abs( ratio - 12 / 5 ) < EPSILON:
         ratio_type = ERatioType.E12_5
     else:
-        LogInfo(
-            type=EGameEvent.UnsupportedRatio.name, 
-            client_width=client_width, 
-            client_height=client_height,
-            )
+        payload = dict(type=EGameEvent.UnsupportedRatio.name,
+                       client_width=client_width, client_height=client_height)
+        if sink is None:
+            LogInfo(payload)
+        else:
+            sink("INFO", payload)
         ratio_type = ERatioType.E16_9 # default
 
     return ratio_type
 
-_REGIONS = None
-with open("assets/regions.json", 'r', encoding='utf-8') as f:
-    loaded_data = json.load(f)
-    # Convert string keys to enum keys
-    _REGIONS = {
-        ERatioType[key]: {  # Convert outer key (ratio type)
-            ERegionType[inner_key]: inner_value  # Convert inner key (region type)
-            for inner_key, inner_value in value.items()
-        }
-        for key, value in loaded_data.items()
-    }
 
-_DEFAULT_REGIONS = copy.deepcopy(_REGIONS)
+class RegionTable:
+    def __init__(self, path="assets/regions.json", sink=None):
+        with open(path, encoding="utf-8") as stream:
+            data = json.load(stream)
+        self.defaults = {ERatioType[ratio]: {ERegionType[key]: value for key, value in entries.items()}
+                         for ratio, entries in data.items()}
+        self.sink = sink
+        self.ResetOverrides()
 
-def ResetOverrides():
-    global _REGIONS
-    _REGIONS = copy.deepcopy(_DEFAULT_REGIONS)
+    def ResetOverrides(self):
+        self.regions = copy.deepcopy(self.defaults)
 
-def ApplyOverride(overrides):
-    ResetOverrides()
-    try:
-        for ratio, entries in overrides.items():
-            ratio = ERatioType[ratio] if isinstance(ratio, str) else ratio
-            if ratio not in _DEFAULT_REGIONS:
-                raise ValueError(f"Unknown ratio: {ratio}")
-            for region, value in entries.items():
-                region = ERegionType[region] if isinstance(region, str) else region
-                if region not in _DEFAULT_REGIONS[ERatioType.E16_9]:
-                    raise ValueError(f"Unknown region: {region}")
-                _REGIONS[ratio][region] = copy.deepcopy(value)
-    except (KeyError, ValueError) as exc:
-        ResetOverrides()
-        raise ValueError(f"Unknown ratio or region: {exc}") from exc
+    def ApplyOverride(self, overrides):
+        self.ResetOverrides()
+        try:
+            for ratio, entries in overrides.items():
+                ratio = ERatioType[ratio] if isinstance(ratio, str) else ratio
+                if ratio not in self.defaults:
+                    raise ValueError("Unknown ratio: " + str(ratio))
+                for region, value in entries.items():
+                    region = ERegionType[region] if isinstance(region, str) else region
+                    if region not in self.defaults[ERatioType.E16_9]:
+                        raise ValueError("Unknown region: " + str(region))
+                    self.regions[ratio][region] = copy.deepcopy(value)
+        except (KeyError, ValueError) as exc:
+            self.ResetOverrides()
+            raise ValueError("Unknown ratio or region: " + str(exc)) from exc
+
+    def GetRatioType(self, client_width, client_height, sink=None):
+        return GetRatioType(client_width, client_height, self.sink if sink is None else sink)
+
+    def __getitem__(self, ratio_type):
+        return _RegionOfRatio(self, ratio_type)
+
 
 class _RegionOfRatio:
-    def __init__(self, ratio_type):
+    def __init__(self, table, ratio_type):
+        self.table = table
         self.ratio_type = ratio_type
 
     def __getitem__(self, region_type):
-        regions = _REGIONS[self.ratio_type]
+        regions = self.table.regions[self.ratio_type]
         if region_type in regions:
             return regions[region_type]
+        payload = dict(info="Region not defined in this ratio, falling back to 16:9 values",
+                       ratio=self.ratio_type.name, region=region_type.name)
+        if self.table.sink is None:
+            LogWarning(payload)
         else:
-            LogWarning(
-                info=f"Region not defined in this ratio, falling back to 16:9 values",
-                ratio=self.ratio_type.name,
-                region=region_type.name
-                )
-            return _REGIONS[ERatioType.E16_9][region_type]
+            self.table.sink("WARNING", payload)
+        return self.table.regions[ERatioType.E16_9][region_type]
+
+
+_default_table = RegionTable()
+_REGIONS = _default_table.regions
+_DEFAULT_REGIONS = _default_table.defaults
+
+
+def ResetOverrides():
+    global _REGIONS
+    _default_table.ResetOverrides()
+    _REGIONS = _default_table.regions
+
+
+def ApplyOverride(overrides):
+    global _REGIONS
+    try:
+        _default_table.ApplyOverride(overrides)
+    finally:
+        _REGIONS = _default_table.regions
+
 
 class REGIONS:
     @classmethod
     def __class_getitem__(cls, ratio_type):
-        return _RegionOfRatio(ratio_type)
+        return _default_table[ratio_type]

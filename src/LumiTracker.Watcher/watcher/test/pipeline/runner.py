@@ -22,6 +22,8 @@ def execute_case(work):
     plan, options = work
     if _session is None:
         _session = BackendSession()
+        from multiprocessing.util import Finalize
+        Finalize(_session, _session.Close, exitpriority=10)
     iterations, catalog = [], None
     functional = copy.deepcopy(plan["expected"])
     functional["assertions"] = [a for a in functional.get("assertions", []) if not a["path"].startswith("timing.")]

@@ -4,8 +4,7 @@ import ctypes
 from abc import ABC, abstractmethod
 
 from ..config import cfg, LogDebug, LogInfo
-from ..frame_manager import FrameManager
-from ..input_manager import InputManager
+import threading
 
 kernel32 = ctypes.WinDLL('kernel32')
 kernel32.Sleep.argtypes = [ctypes.c_ulong]
@@ -17,28 +16,73 @@ winmm.timeBeginPeriod.restype = ctypes.c_uint
 winmm.timeEndPeriod.argtypes = [ctypes.c_uint]
 winmm.timeEndPeriod.restype = ctypes.c_uint
 
-class CaptureBase(ABC):
-    def __init__(self):
-        self.hwnd           = 0
-        self.frame_manager  = None
-        self.frame_interval = 1.0 / cfg.frame_limit
-        self.input_manager  = None
+class IFrameSource(ABC):
+    @abstractmethod
+    def Start(self, hwnd=0, on_frame=None, on_resize=None):
+        raise NotImplementedError()
 
-        # set timer resolution to 1 ms
-        winmm.timeBeginPeriod(1)
+    @abstractmethod
+    def RequestStop(self):
+        raise NotImplementedError()
 
-    def Start(self, hwnd, port, client_type, log_dir, test_on_resize):
-        self.hwnd = hwnd
-        self.frame_manager = FrameManager(client_type, log_dir, test_on_resize)
-        self.input_manager = InputManager(port, self.frame_manager)
-
-        self.OnStart(hwnd)
-        self.MainLoop()
-    
+    @abstractmethod
     def Close(self):
-        self.OnClosed()
-        self.input_manager.Close()
-    
+        raise NotImplementedError()
+
+
+class CaptureBase(IFrameSource):
+    def __init__(self, ctx=None):
+        self.ctx = ctx
+        self.hwnd = 0
+        self.frame_interval = 1.0 / (ctx.cfg if ctx is not None else cfg).frame_limit
+        self.on_frame = None
+        self.on_resize = None
+        self._stop = threading.Event()
+        self._close_lock = threading.Lock()
+        self._closed = False
+        self._timer_period_active = False
+        self._timer_period_active = winmm.timeBeginPeriod(1) == 0
+
+    def Start(self, hwnd=0, on_frame=None, on_resize=None):
+        if self._closed:
+            raise RuntimeError("Frame source is closed")
+        self.hwnd = hwnd
+        self.on_frame = on_frame
+        self.on_resize = on_resize
+        try:
+            if not self._stop.is_set():
+                self.OnStart(hwnd)
+                self.MainLoop()
+        finally:
+            self.Close()
+
+    def RequestStop(self):
+        self._stop.set()
+
+    def Close(self):
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
+        try:
+            self.RequestStop()
+            self.OnClosed()
+        finally:
+            self._EndTimerPeriod()
+
+    def _EndTimerPeriod(self):
+        with self._close_lock:
+            if self._timer_period_active:
+                self._timer_period_active = False
+                winmm.timeEndPeriod(1)
+
+    def __del__(self):
+        if hasattr(self, "_close_lock"):
+            try:
+                self._EndTimerPeriod()
+            except Exception:
+                pass
+
     @abstractmethod
     def OnStart(self, hwnd):
         raise NotImplementedError()
@@ -51,16 +95,17 @@ class CaptureBase(ABC):
     def MainLoop(self):
         raise NotImplementedError()
 
-    @abstractmethod
     def OnResize(self, width, height):
-        raise NotImplementedError()
+        if self.on_resize is not None:
+            self.on_resize(width, height)
 
     def BeforeFrameArrived(self):
-        self.input_manager.Tick()
+        pass
 
     def OnFrameArrived(self, frame_buffer):
-        # frame_buffer: 4-channels, BGRX
-        self.frame_manager.OnFrameArrived(frame_buffer)
+        if not self._stop.is_set() and self.on_frame is not None:
+            return self.on_frame(frame_buffer)
+        return False
 
     def WaitForFrameRateLimit(self, elapsed_time):
         # use Windows native api to get accurate sleep interval

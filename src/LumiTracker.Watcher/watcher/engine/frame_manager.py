@@ -1,0 +1,258 @@
+import cv2
+import numpy as np
+import os
+
+from ..enums import EGameEvent, EClientType, ERegionType, ETurn
+from ..image_io import SaveImage
+from ..context import RuntimeContext
+from ..capture.preprocess import WeMeetContentCropper
+from .task_registry import TaskRegistry
+from .match_state import MatchState
+
+from ..states import *
+
+class FrameManager:
+    def __init__(self, client_type=EClientType.YuanShen, log_dir="", test_on_resize=False, db=None, ctx=None):
+        self.ctx = RuntimeContext(db=db) if ctx is None else ctx
+        if db is not None:
+            self.ctx.db = db
+        self.db = self.ctx.db
+        if db is None and not self.db.data:
+            self.db.Load()
+        self.match_state = MatchState(game_start_time=self.ctx.clock.Now())
+        self.cropper = WeMeetContentCropper(self.ctx)
+        self.task_registry = TaskRegistry(self)
+
+        # game states for state machine
+        self.states = [
+            GameStateGameNotStarted(self),
+            GameStateStartingHand(self),
+            GameStateActionPhase(self),
+            GameStateNatureAndWisdom(self),
+        ]
+        self.state = self.states[EGameState.GameNotStarted.value]
+        self.tasks = self.state.CollectTasks()
+
+        # logs
+        self.prev_log_time   = self.ctx.clock.PerfCounter()
+        self.prev_frame_time = self.prev_log_time
+        self.frame_count     = 0
+        self.fps_interval    = self.ctx.cfg.LOG_INTERVAL / 10
+        self.test_on_resize  = test_on_resize
+        self.need_capture    = False
+        self.log_dir         = log_dir
+
+        # For WeMeet, there are margins in the captured frame
+        # This box is used to crop the margins
+        self.client_type     = client_type
+        self.content_box     = ()
+        self.content_not_found_warned = False
+
+    def StartNewGame(self):
+        self.game_start_time = self.ctx.clock.Now()
+        self.round           = 0
+        self.my_card_back    = np.zeros((0,))
+        self.op_card_back    = np.zeros((0,))
+        self.op_characters   = [-1, -1, -1]
+        self.turn            = ETurn.Null
+        self.first_turn      = ETurn.Null
+        self.starting_hand   = []
+
+    def SetTurn(self, turn):
+        if turn == ETurn.Null or turn == self.turn:
+            return
+
+        self.turn = turn
+        if self.first_turn == ETurn.Null:
+            self.first_turn = turn
+
+    def Resize(self, client_width, client_height):
+        if client_width == 0 or client_height == 0:
+            return
+        # Update ratio
+        ratio_type = self.ctx.regions.GetRatioType(client_width, client_height, sink=self.ctx.Emit)
+
+        self.content_box = ()
+        self.content_not_found_warned = False
+        self.task_registry.OnResize(client_width, client_height, ratio_type)
+
+        # Resize card backs
+        if self.my_card_back.size > 0 and self.op_card_back.size > 0:
+            box    = self.ctx.regions[ratio_type][ERegionType.CardBack]
+            width  = round(client_width  * box[2])
+            height = round(client_height * box[3])
+            self.my_card_back = cv2.resize(self.my_card_back, (width, height), interpolation=cv2.INTER_LANCZOS4)
+            self.op_card_back = cv2.resize(self.op_card_back, (width, height), interpolation=cv2.INTER_LANCZOS4)
+
+        if self.test_on_resize:
+            self.need_capture = True
+
+    def CaptureTest(self, image):
+        if self.log_dir == "":
+            self.ctx.LogError(info="[CaptureTest] Capture save directory is not given!")
+            return
+
+        filename = self.ctx.clock.Now().strftime("%Y-%m-%d_%H-%M-%S") + ".png"
+        path = os.path.join(self.log_dir, filename)
+
+        SaveImage(image, path, remove_alpha=True)
+        self.ctx.LogInfo(
+            type=f"{EGameEvent.CaptureTest.name}",
+            filename=filename,
+            width=image.shape[1],
+            height=image.shape[0],
+            )
+
+    def OnFrameArrived(self, frame_buffer):
+        # skip invalid frames
+        if frame_buffer.size == 0:
+            return
+
+        # Crop margins for WeMeet
+        if self.client_type == EClientType.WeMeet.name:
+            if len(self.content_box) == 0:
+                self.FindContentBox(frame_buffer)
+                # In case of content box not found
+                if len(self.content_box) == 0:
+                    return
+                # Remember to resize tasks!
+                left, top, right, bottom = self.content_box
+                # Deferred Stage 2 defect: preserve the missing ratio_type argument.
+                self.task_registry.OnResize(right - left, bottom - top)
+
+            left, top, right, bottom = self.content_box
+            frame_buffer = frame_buffer[top:bottom, left:right]
+
+        # capture test
+        if self.need_capture:
+            self.CaptureTest(frame_buffer)
+            self.need_capture = False
+
+        ####################
+        # Main tasks
+        # Note: No PreTick & PostTick is needed right now.
+        for task in self.tasks:
+            task.SetFrameBuffer(frame_buffer)
+            task.Tick()
+
+        # State transfer
+        old_state = self.state.GetState()
+        if self.task_registry.GameStart.detected:
+            new_state = EGameState.StartingHand
+        else:
+            new_state = self.state.Next()
+        transfer = (self.task_registry.GameStart.detected) or (new_state != old_state)
+
+        if transfer:
+            self.ctx.LogDebug(info=f"[GameState] {old_state.name} ---> {new_state.name}")
+
+            self.state.OnExit(to_state=new_state)
+            self.state = self.states[new_state.value]
+            self.state.OnEnter(from_state=old_state)
+
+        self.tasks = self.state.CollectTasks()
+
+        # Logs
+        self.frame_count += 1
+        cur_time = self.ctx.clock.PerfCounter()
+
+        if cur_time - self.prev_log_time >= self.fps_interval:
+            fps = self.frame_count / (cur_time - self.prev_log_time)
+            self.ctx.LogInfo(
+                type=f"{EGameEvent.LogFps.name}",
+                fps=f"{fps}"
+                )
+
+            self.frame_count   = 0
+            self.prev_log_time = cur_time
+
+    def FindContentBox(self, frame_buffer):
+        self.cropper.FindContentBox(frame_buffer)
+
+    @property
+    def content_box(self):
+        return self.cropper.content_box
+
+    @content_box.setter
+    def content_box(self, value):
+        self.cropper.content_box = value
+
+    @property
+    def content_not_found_warned(self):
+        return self.cropper.content_not_found_warned
+
+    @content_not_found_warned.setter
+    def content_not_found_warned(self, value):
+        self.cropper.content_not_found_warned = value
+
+    @property
+    def game_started(self):
+        return self.match_state.game_started
+
+    @game_started.setter
+    def game_started(self, value):
+        self.match_state.game_started = value
+
+    @property
+    def game_start_time(self):
+        return self.match_state.game_start_time
+
+    @game_start_time.setter
+    def game_start_time(self, value):
+        self.match_state.game_start_time = value
+
+    @property
+    def round(self):
+        return self.match_state.round
+
+    @round.setter
+    def round(self, value):
+        self.match_state.round = value
+
+    @property
+    def my_card_back(self):
+        return self.match_state.my_card_back
+
+    @my_card_back.setter
+    def my_card_back(self, value):
+        self.match_state.my_card_back = value
+
+    @property
+    def op_card_back(self):
+        return self.match_state.op_card_back
+
+    @op_card_back.setter
+    def op_card_back(self, value):
+        self.match_state.op_card_back = value
+
+    @property
+    def op_characters(self):
+        return self.match_state.op_characters
+
+    @op_characters.setter
+    def op_characters(self, value):
+        self.match_state.op_characters = value
+
+    @property
+    def turn(self):
+        return self.match_state.turn
+
+    @turn.setter
+    def turn(self, value):
+        self.match_state.turn = value
+
+    @property
+    def first_turn(self):
+        return self.match_state.first_turn
+
+    @first_turn.setter
+    def first_turn(self, value):
+        self.match_state.first_turn = value
+
+    @property
+    def starting_hand(self):
+        return self.match_state.starting_hand
+
+    @starting_hand.setter
+    def starting_hand(self, value):
+        self.match_state.starting_hand = value

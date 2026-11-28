@@ -1,15 +1,13 @@
 from .base import TaskBase
 
 from ..enums import EGameEvent, ERegionType, EAnnType
-from ..config import cfg, override, LogDebug, LogInfo, LogError
-from ..regions import REGIONS
+from ..config import override
 from ..feature import CropBox, ActionCardHandler, CardName
 from ..feature import ExtractFeature_Digit_Binalized
 from ..stream_filter import StreamFilter
 
 from collections import deque, defaultdict
 import cv2
-from .. import clock
 import numpy as np
 
 class CenterCropTask(TaskBase):
@@ -26,22 +24,22 @@ class CenterCropTask(TaskBase):
         ( -0.007299 , -0.016304 ), # 9
     ]
 
-    def __init__(self, frame_manager):
-        super().__init__(frame_manager)
+    def __init__(self, frame_manager=None, ctx=None):
+        super().__init__(frame_manager, ctx=ctx)
         self.center_crop   = None
         self.flow_anchor   = None
         self.KERNEL        = None
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
-        box    = REGIONS[ratio_type][ERegionType.Center]        # left, top, width, height
+        box    = self.ctx.regions[ratio_type][ERegionType.Center]        # left, top, width, height
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
         width  = round(client_width  * box[2])
         height = round(client_height * box[3])
         self.center_crop = CropBox(left, top, left + width, top + height)
 
-        box    = REGIONS[ratio_type][ERegionType.FlowAnchor] 
+        box    = self.ctx.regions[ratio_type][ERegionType.FlowAnchor]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
         width  = round(client_width  * box[2])
@@ -56,7 +54,7 @@ class CenterCropTask(TaskBase):
             self.center_crop.top  : self.center_crop.bottom, 
             self.center_crop.left : self.center_crop.right
         ]
-        if cfg.DEBUG:
+        if self.ctx.cfg.DEBUG:
             self.center_buffer = center_buffer
 
         # Convert to grayscale
@@ -120,7 +118,7 @@ class CenterCropTask(TaskBase):
             hist /= hist_sum
             cdf = hist.cumsum()
             thres = min(np.searchsorted(cdf, 0.20), 255)
-            # LogDebug(thres=f"{thres}")
+            # self.ctx.LogDebug(thres=f"{thres}")
 
             # Thresholding
             _, binary = cv2.threshold(content, thres, 255, cv2.THRESH_BINARY_INV)
@@ -140,22 +138,22 @@ class CenterCropTask(TaskBase):
             # cv2.waitKey(0)
 
             # Extract feature
-            feature = ExtractFeature_Digit_Binalized(binary)
+            feature = ExtractFeature_Digit_Binalized(binary, ctx=self.ctx)
             results, dists = self.db.SearchByFeature(feature, EAnnType.DIGITS)
             # 10 ~ 19 is for card cost's digit, which is outlined
             digit = results[0]
-            if digit < 10 or digit > 19 or dists[0] > cfg.strict_threshold:
+            if digit < 10 or digit > 19 or dists[0] > self.ctx.cfg.strict_threshold:
                 digit = -1
             else:
                 digit -= 10
-                # LogDebug(digit=digit, results=results[:3], dists=dists[:3])
+                # self.ctx.LogDebug(digit=digit, results=results[:3], dists=dists[:3])
 
             # Note: Currently, no card costs larger than 5
             # Maybe there will be debuffs that add costs to cards in the future
             if digit >= 0 and digit <= 6:
                 # Remove margin from bbox 
                 # Order is important here! bbox.width & bbox.height will be changed
-                # LogDebug(margin=f"{(left, top, bbox.width - right, bbox.height - bottom)}")
+                # self.ctx.LogDebug(margin=f"{(left, top, bbox.width - right, bbox.height - bottom)}")
                 bbox.right  -= max(bbox.width  - right, 0)
                 bbox.bottom -= max(bbox.height - bottom, 0)
                 bbox.left   += max(left, 0)
@@ -166,14 +164,16 @@ class CenterCropTask(TaskBase):
         costs  = []
         valid = self.ValidateDetectedBBoxes(detected, bboxes, costs)
 
-        if cfg.DEBUG:
+        if self.ctx.cfg.DEBUG:
             # if costs:
-            #     LogDebug(info="[DetectCenterCards]", costs=costs)
+            #     self.ctx.LogDebug(info="[DetectCenterCards]", costs=costs)
             self.thresh = thresh
             self.bboxes = bboxes
             self.gray = gray
 
         if valid:
+            if self.ctx.observer is not None:
+                self.ctx.observer.OnCenterCards(self, (bboxes, costs))
             return bboxes, costs
         else:
             return [], []
@@ -225,7 +225,7 @@ class CenterCropTask(TaskBase):
             return False
 
         average_x /= len(bboxes)
-        # LogDebug(average_x=average_x, count=len(bboxes))
+        # self.ctx.LogDebug(average_x=average_x, count=len(bboxes))
         if average_x < 0.48 or average_x > 0.52:
             return False
         
@@ -243,8 +243,8 @@ class CardFlowTask(CenterCropTask):
             self.cards     = cards
             self.valid     = valid
 
-    def __init__(self, frame_manager, need_deck=True, need_dump=True):
-        super().__init__(frame_manager)
+    def __init__(self, frame_manager=None, need_deck=True, need_dump=True, ctx=None):
+        super().__init__(frame_manager, ctx=ctx)
         self.my_deck_crop  = None
         self.op_deck_crop  = None
         self.deck_dst_size = None
@@ -254,7 +254,7 @@ class CardFlowTask(CenterCropTask):
     
     @override
     def Reset(self):
-        self.filter        = StreamFilter(null_val=0)
+        self.filter        = StreamFilter(ctx=self.ctx, null_val=0)
         self.card_recorder = {}
         
         self.signaled_num_cards = 0
@@ -271,7 +271,7 @@ class CardFlowTask(CenterCropTask):
     def OnResize(self, client_width, client_height, ratio_type):
         super().OnResize(client_width, client_height, ratio_type)
 
-        box    = REGIONS[ratio_type][ERegionType.Deck] 
+        box    = self.ctx.regions[ratio_type][ERegionType.Deck]
         box_left, box_top, box_width, box_height = box
         left   = round(client_width  * box_left)
         width  = round(client_width  * box_width)
@@ -291,7 +291,7 @@ class CardFlowTask(CenterCropTask):
         self.deck_dst_size = (dst_width, dst_height)
 
         self.scale = dst_height / height
-        LogDebug(DeckScale=self.scale)
+        self.ctx.LogDebug(DeckScale=self.scale)
         self.my_card_back_scaled = np.zeros((0,))
         self.op_card_back_scaled = np.zeros((0,))
         self.invalid_card_back_notified = False
@@ -316,9 +316,9 @@ class CardFlowTask(CenterCropTask):
         # center
         bboxes, costs = self.DetectCenterCards()
         num_bboxes = len(bboxes)
-        # LogDebug(num_bboxes=num_bboxes)
+        # self.ctx.LogDebug(num_bboxes=num_bboxes)
 
-        if cfg.DEBUG:
+        if self.ctx.cfg.DEBUG:
             detected = []
             debug_bboxes = []
         recorder = self.card_recorder.get(num_bboxes, [])
@@ -328,7 +328,7 @@ class CardFlowTask(CenterCropTask):
 
         invalid_count = 0
         for i, bbox in enumerate(bboxes):
-            card_handler = ActionCardHandler()
+            card_handler = ActionCardHandler(ctx=self.ctx)
             card_handler.OnResize(bbox)
             card_id, dist, dists = card_handler.Update(self.frame_buffer, self.db, threshold=40, check_next_dist=False)
 
@@ -337,24 +337,24 @@ class CardFlowTask(CenterCropTask):
             else:
                 invalid_count += 1
 
-            if cfg.DEBUG:
+            if self.ctx.cfg.DEBUG:
                 debug_bboxes.append(bbox)
                 detected.append((card_id, dists))
 
         num_cards = num_bboxes if invalid_count != num_bboxes else 0
 
-        if cfg.DEBUG:
+        if self.ctx.cfg.DEBUG:
             self.bboxes = debug_bboxes
             # if detected:
-            #     LogDebug(center=[(CardName(card_id, self.db), dists) for card_id, dists in detected])
+            #     self.ctx.LogDebug(center=[(CardName(card_id, self.db), dists) for card_id, dists in detected])
 
         # stream filtering
         num_cards = self.filter.Filter(num_cards, dist=0)
-        # LogDebug(num_cards=num_cards)
+        # self.ctx.LogDebug(num_cards=num_cards)
         if num_cards > 0:
             self.signaled_num_cards = num_cards
-            self.signaled_timestamp = clock.PerfCounter()
-            LogDebug(info="[CardFlow]", t_start=self.signaled_timestamp)
+            self.signaled_timestamp = self.ctx.clock.PerfCounter()
+            self.ctx.LogDebug(info="[CardFlow]", t_start=self.signaled_timestamp)
 
         if (self.signaled_num_cards != 0) and self.filter.PrevSignalHasLeft():
             num_cards = self.signaled_num_cards
@@ -362,14 +362,14 @@ class CardFlowTask(CenterCropTask):
             info = CardFlowTask.SignalInfo(
                 num_cards=num_cards, 
                 t_begin=self.signaled_timestamp, 
-                t_end=clock.PerfCounter(),
+                t_end=self.ctx.clock.PerfCounter(),
                 cards=cards,
                 valid=valid,
                 )
             self.signal_queue.append(info)
             self.card_recorder = {}
             self.signaled_num_cards = 0
-            LogDebug(info="[CardFlow]", t_end=info.t_end)
+            self.ctx.LogDebug(info="[CardFlow]", t_end=info.t_end)
 
     def _IsCardBackValid(self, is_op):
         card_back_scaled = self.op_card_back_scaled if is_op else self.my_card_back_scaled
@@ -379,7 +379,7 @@ class CardFlowTask(CenterCropTask):
         card_back = self.fm.op_card_back if is_op else self.fm.my_card_back
         if card_back.size == 0:
             if (not self.invalid_card_back_notified):
-                LogError(info="[CardFlow] _DetectDeck() called, but card_back is empty!", is_op=is_op)
+                self.ctx.LogError(info="[CardFlow] _DetectDeck() called, but card_back is empty!", is_op=is_op)
                 self.invalid_card_back_notified = True
             return False
 
@@ -412,7 +412,7 @@ class CardFlowTask(CenterCropTask):
         threshold = 0.8
         found = np.any(result > threshold)
 
-        if cfg.DEBUG:
+        if self.ctx.cfg.DEBUG:
             bboxes = []
             if not is_op:
                 self.my_deck_buffer = deck_buffer
@@ -423,8 +423,8 @@ class CardFlowTask(CenterCropTask):
 
         if found:
             dst_queue = self.op_deck_queue if is_op else self.my_deck_queue
-            LogDebug(drawn_detected=True, is_op=is_op)
-            timestamp = clock.PerfCounter()
+            self.ctx.LogDebug(drawn_detected=True, is_op=is_op)
+            timestamp = self.ctx.clock.PerfCounter()
             while len(dst_queue) > 0 and (timestamp - dst_queue[0] > self.QUEUE_TIME_RANGE):
                 dst_queue.popleft()
             dst_queue.append(timestamp)
@@ -435,7 +435,7 @@ class CardFlowTask(CenterCropTask):
     def _DumpDetected(self, info):
         if info.num_cards == 0:
             return True
-        # LogDebug(signal_time=t_end)
+        # self.ctx.LogDebug(signal_time=t_end)
 
         # Early return if my deck operation detected
         event_type = EGameEvent.Invalid
@@ -447,7 +447,7 @@ class CardFlowTask(CenterCropTask):
                 self.my_deck_queue.popleft()
             else:
                 idx += 1
-            # LogDebug(my=timestamp)
+            # self.ctx.LogDebug(my=timestamp)
 
             if timestamp > info.t_end + self.WAIT_TIME:
                 break
@@ -464,7 +464,7 @@ class CardFlowTask(CenterCropTask):
             return True
 
         # op deck can be easily mis-detected, so we need to wait until time up
-        if (clock.PerfCounter() - info.t_end < self.WAIT_TIME):
+        if (self.ctx.clock.PerfCounter() - info.t_end < self.WAIT_TIME):
             return False
 
         idx = 0
@@ -491,8 +491,8 @@ class CardFlowTask(CenterCropTask):
         if event_type != EGameEvent.Invalid:
             cards = info.cards
             if not info.valid:
-                LogError(info=f"{event_type.name}: Some cards are not detected.")
-            LogInfo(type=event_type.name, 
+                self.ctx.LogError(info=f"{event_type.name}: Some cards are not detected.")
+            self.ctx.LogInfo(type=event_type.name,
                     cards=cards,
                     names=[CardName(card, self.db) for card in cards])
 

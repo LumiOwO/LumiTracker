@@ -2,7 +2,6 @@ from ..database import SaveImage
 from ..enums import ERatioType
 from ..frame_manager import FrameManager
 from ..regions import GetRatioType
-from ..states import GTasks
 
 import cv2
 import sys
@@ -12,7 +11,7 @@ import matplotlib.pyplot as plt
 
 def main(test_round):
     frame_manager = FrameManager()
-    task = GTasks.Round
+    task = frame_manager.task_registry.Round
 
     # image_path = f'temp/control_Round{test_round}.png'
     image_path = f'temp/Snipaste_2024-12-02_22-06-36.png'

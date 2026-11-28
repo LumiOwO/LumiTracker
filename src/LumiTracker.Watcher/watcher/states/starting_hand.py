@@ -1,5 +1,5 @@
-from .base import GameState, EGameState, GTasks
-from ..config import cfg, override
+from .base import GameState, EGameState
+from ..config import override
 from ..enums import ERegionType
 import numpy as np
 
@@ -14,14 +14,14 @@ class GameStateStartingHand(GameState):
     @override
     def CollectTasks(self):
         tasks = [
-            GTasks.GameStart, 
-            GTasks.GameOver, 
-            GTasks.StartingHand,
-            GTasks.Round,
-            GTasks.CardBack,
+            self.task_registry.GameStart,
+            self.task_registry.GameOver,
+            self.task_registry.StartingHand,
+            self.task_registry.Round,
+            self.task_registry.CardBack,
             ]
-        if not GTasks.GameStart.filter.PrevSignalHasLeft():
-            tasks.append(GTasks.AllCharacters)
+        if not self.task_registry.GameStart.filter.PrevSignalHasLeft():
+            tasks.append(self.task_registry.AllCharacters)
         return tasks
 
     @override
@@ -36,11 +36,11 @@ class GameStateStartingHand(GameState):
 
     @override
     def OnEnter(self, from_state):
-        GTasks.Reset()
-        GTasks.AllCharacters.SetRegionType(ERegionType.CharVS)
+        self.task_registry.Reset()
+        self.task_registry.AllCharacters.SetRegionType(ERegionType.CharVS)
         self.fm.StartNewGame()
 
     @override
     def OnExit(self, to_state):
         if to_state == EGameState.ActionPhase:
-            GTasks.StartingHand.Flush()
+            self.task_registry.StartingHand.Flush()

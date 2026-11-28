@@ -1,10 +1,9 @@
 from .base import TaskBase
 
 from ..enums import EAnnType, ECtrlType, EGameEvent, ERegionType, ETurn
-from ..config import cfg, override, LogDebug, LogInfo
-from ..regions import REGIONS
+from ..config import cfg, override
 from ..feature import CropBox, ExtractFeature_Control
-from ..database import SaveImage
+from ..image_io import SaveImage
 from ..stream_filter import StreamFilter
 
 import numpy as np
@@ -12,7 +11,6 @@ import logging
 import os
 import cv2
 import enum
-from .. import clock
 
 class EGameResult(enum.Enum):
     Null = 0
@@ -20,19 +18,19 @@ class EGameResult(enum.Enum):
     Lose = enum.auto()
 
 class GameOverTask(TaskBase):
-    def __init__(self, frame_manager):
-        super().__init__(frame_manager)
+    def __init__(self, frame_manager=None, ctx=None):
+        super().__init__(frame_manager, ctx=ctx)
         self.event_type = EGameEvent.GameOver
         self.crop_box   = None  # init when resize
         self.Reset()
 
     @override
     def Reset(self):
-        self.filter = StreamFilter(null_val=EGameResult.Null)
+        self.filter = StreamFilter(ctx=self.ctx, null_val=EGameResult.Null)
     
     @override
     def OnResize(self, client_width, client_height, ratio_type):
-        box    = REGIONS[ratio_type][ERegionType.GameOver]
+        box    = self.ctx.regions[ratio_type][ERegionType.GameOver]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
         width  = round(client_width  * box[2])
@@ -48,10 +46,10 @@ class GameOverTask(TaskBase):
         if res != EGameResult.Null:
             self.fm.game_started = False
 
-            game_end_time = clock.Now()
+            game_end_time = self.ctx.clock.Now()
             duration = (game_end_time - self.fm.game_start_time).total_seconds()
             starts_first = (self.fm.first_turn == ETurn.My) if self.fm.first_turn != ETurn.Null else None
-            LogInfo(
+            self.ctx.LogInfo(
                 info=f"Game Over, last dist in window = {dist}",
                 type=f"{self.event_type.name}",
                 # Same fields as DuelRecord, so it can be directly deserialize
@@ -71,14 +69,14 @@ class GameOverTask(TaskBase):
         ]
         # self.buffer = buffer
 
-        main_content, valid = self.CropMainContent(buffer)
+        main_content, valid = self.CropMainContent(buffer, ctx=self.ctx)
         if not valid:
             return EGameResult.Null, 100
 
-        feature = ExtractFeature_Control(main_content)
+        feature = ExtractFeature_Control(main_content, ctx=self.ctx)
         ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
         ctrl_id, dist = ctrl_ids[0], dists[0]
-        if dist > cfg.strict_threshold:
+        if dist > self.ctx.cfg.strict_threshold:
             res = EGameResult.Null
         elif ECtrlType.IsGameWin(ctrl_id):
             res = EGameResult.Win
@@ -87,14 +85,14 @@ class GameOverTask(TaskBase):
         else:
             res = EGameResult.Null
 
-        # LogDebug(res=f"{res}", dists=dists[:3])
+        # self.ctx.LogDebug(res=f"{res}", dists=dists[:3])
 
-        if cfg.DEBUG_SAVE:
-            SaveImage(main_content, os.path.join(cfg.debug_dir, "save", f"{self.event_type.name}.png"))
+        if self.ctx.cfg.DEBUG_SAVE:
+            SaveImage(main_content, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}.png"))
         return res, dist
 
     @staticmethod
-    def CropMainContent(buffer):
+    def CropMainContent(buffer, ctx=None):
         # Convert to grayscale
         gray = cv2.cvtColor(buffer, cv2.COLOR_BGRA2GRAY)
 
@@ -118,7 +116,7 @@ class GameOverTask(TaskBase):
         max_index = np.argmax(lengths)
         start = start_indices[max_index] # no need to +1 since we insert a 0 at the beginning
         end   = end_indices[max_index]
-        if end - start <= cfg.hash_size:
+        if end - start <= (ctx.cfg if ctx is not None else cfg).hash_size:
             return None, False
 
         return buffer[start:end, :], True

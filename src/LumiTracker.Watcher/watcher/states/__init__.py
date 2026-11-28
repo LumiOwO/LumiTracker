@@ -1,11 +1,11 @@
-from .base import EGameState, GameState, GTasks
+from .base import EGameState, GameState
 from .game_not_started import GameStateGameNotStarted
 from .starting_hand import GameStateStartingHand
 from .action_phase import GameStateActionPhase
 from .nature_and_wisdom import GameStateNatureAndWisdom
 
 __all__ = [
-    "EGameState", "GameState", "GTasks",
+    "EGameState", "GameState",
     "GameStateGameNotStarted", "GameStateStartingHand",
     "GameStateActionPhase", "GameStateNatureAndWisdom",
 ]

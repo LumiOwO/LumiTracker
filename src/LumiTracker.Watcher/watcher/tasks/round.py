@@ -1,11 +1,10 @@
 from .base import TaskBase
 
 from ..enums import EAnnType, ECtrlType, EGameEvent, ERegionType, ETurn
-from ..config import cfg, override, LogDebug, LogInfo
-from ..regions import REGIONS
+from ..config import override
 from ..feature import CropBox, ExtractFeature_Control, ExtractFeature_Digit_Binalized
 from ..feature import ExtractFeature_Control_Single, HashToFeature, FeatureDistance
-from ..database import SaveImage
+from ..image_io import SaveImage
 from ..stream_filter import StreamFilter
 
 import numpy as np
@@ -14,8 +13,8 @@ import os
 import cv2
 
 class RoundTask(TaskBase):
-    def __init__(self, frame_manager):
-        super().__init__(frame_manager)
+    def __init__(self, frame_manager=None, ctx=None):
+        super().__init__(frame_manager, ctx=ctx)
         self.event_type = EGameEvent.Round
         self.crop_box   = None  # init when resize
 
@@ -28,12 +27,12 @@ class RoundTask(TaskBase):
 
     @override
     def Reset(self):
-        self.filter = StreamFilter(null_val=-1, cooldown=30)
-        self.turn_filter = StreamFilter(null_val=ETurn.Null)
+        self.filter = StreamFilter(ctx=self.ctx, null_val=-1, cooldown=30)
+        self.turn_filter = StreamFilter(ctx=self.ctx, null_val=ETurn.Null)
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
-        box    = REGIONS[ratio_type][ERegionType.Round]
+        box    = self.ctx.regions[ratio_type][ERegionType.Round]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
         width  = round(client_width  * box[2])
@@ -41,7 +40,7 @@ class RoundTask(TaskBase):
 
         self.crop_box = CropBox(left, top, left + width, top + height)
 
-        box    = REGIONS[ratio_type][ERegionType.Turn]
+        box    = self.ctx.regions[ratio_type][ERegionType.Turn]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
         width  = round(client_width  * box[2])
@@ -59,24 +58,24 @@ class RoundTask(TaskBase):
             self.turn_crop_box.top  : self.turn_crop_box.bottom, 
             self.turn_crop_box.left : self.turn_crop_box.right
         ]
-        feature = ExtractFeature_Control_Single(buffer)
+        feature = ExtractFeature_Control_Single(buffer, ctx=self.ctx)
         # self.buffer = buffer  # debug
 
         detected = ETurn.Null
         dist = 100
         if True:
             dist = FeatureDistance(feature, self.my_turn_feature)
-            if dist <= cfg.strict_threshold:
+            if dist <= self.ctx.cfg.strict_threshold:
                 detected = ETurn.My
 
         if detected == ETurn.Null:
             dist = FeatureDistance(feature, self.op_turn_feature)
-            if dist <= cfg.strict_threshold:
+            if dist <= self.ctx.cfg.strict_threshold:
                 detected = ETurn.Op
 
         detected = self.turn_filter.Filter(detected, dist)
         if detected != ETurn.Null:
-            LogDebug(turn=f"{detected}", dist=dist)
+            self.ctx.LogDebug(turn=f"{detected}", dist=dist)
             self.fm.SetTurn(detected)
 
     def TickRound(self):
@@ -89,11 +88,11 @@ class RoundTask(TaskBase):
         # before = cur_round
         cur_round = self.filter.Filter(cur_round, dist=0)
         # after = cur_round
-        # LogDebug(before=before, after=after)
+        # self.ctx.LogDebug(before=before, after=after)
 
         if (cur_round != -1) and (self.fm.round != cur_round):
             self.fm.round = cur_round
-            LogInfo(
+            self.ctx.LogInfo(
                 info=f"Found Round Text",
                 type=self.event_type.name, 
                 round=self.fm.round,
@@ -105,7 +104,7 @@ class RoundTask(TaskBase):
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
         bboxes = self.GetContentBBoxes(binary)
-        hash_size = cfg.hash_size
+        hash_size = self.ctx.cfg.hash_size
 
         # detect round count, from right to left
         cur_round = 0
@@ -116,16 +115,16 @@ class RoundTask(TaskBase):
 
             # digit should crop from binary image
             content = binary[bbox.top:bbox.bottom, bbox.left:bbox.right]
-            feature = ExtractFeature_Digit_Binalized(content)
+            feature = ExtractFeature_Digit_Binalized(content, ctx=self.ctx)
             results, dists = self.db.SearchByFeature(feature, EAnnType.DIGITS)
             # 0 ~ 9 is for round's digit, which is solid
             digit = results[0]
-            if digit < 0 or digit > 9 or dists[0] > cfg.strict_threshold:
+            if digit < 0 or digit > 9 or dists[0] > self.ctx.cfg.strict_threshold:
                 digit = -1
 
             # accumulate
             if digit >= 0:
-                # LogDebug(digit=digit, dists=dists[:3])
+                # self.ctx.LogDebug(digit=digit, dists=dists[:3])
                 cur_round += digit * base
                 base *= 10
                 index -= 1
@@ -149,14 +148,14 @@ class RoundTask(TaskBase):
 
         # round text should crop from colored buffer
         content = buffer[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right]
-        feature = ExtractFeature_Control(content)
+        feature = ExtractFeature_Control(content, ctx=self.ctx)
         ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
-        found = (dists[0] <= cfg.strict_threshold) and ECtrlType.IsRound(ctrl_ids[0])
+        found = (dists[0] <= self.ctx.cfg.strict_threshold) and ECtrlType.IsRound(ctrl_ids[0])
 
-        # LogDebug(found=found, dists=dists[:3], cur_round=cur_round)
+        # self.ctx.LogDebug(found=found, dists=dists[:3], cur_round=cur_round)
 
-        if cfg.DEBUG_SAVE:
-            SaveImage(content, os.path.join(cfg.debug_dir, "save", f"{self.event_type.name}.png"))
+        if self.ctx.cfg.DEBUG_SAVE:
+            SaveImage(content, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}.png"))
 
         return cur_round if found else -1
 

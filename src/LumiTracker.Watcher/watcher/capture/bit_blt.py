@@ -16,14 +16,17 @@ class BitBlt(CaptureBase):
     FAILED    = 1
     MINIMIZED = 2
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, ctx=None):
+        super().__init__(ctx=ctx)
 
         self.hdc     = None
         self.memdc   = None
         self.bitmap  = None
         self.width   = 0
         self.height  = 0
+
+    def LogWarning(self, **kwargs):
+        (self.ctx.LogWarning if self.ctx is not None else LogWarning)(**kwargs)
 
     @override
     def OnStart(self, hwnd):
@@ -37,18 +40,20 @@ class BitBlt(CaptureBase):
         self.DestroyBitmap()
         
         try:
-            win32gui.DeleteDC(self.memdc)
+            if self.memdc is not None:
+                win32gui.DeleteDC(self.memdc)
         except win32ui.error as e:
-            LogWarning(info=f"Error deleting memdc, maybe the reason is the closed hwnd")
+            self.LogWarning(info=f"Error deleting memdc, maybe the reason is the closed hwnd")
     
         try:
-            win32gui.ReleaseDC(self.hwnd, self.hdc)
+            if self.hdc is not None:
+                win32gui.ReleaseDC(self.hwnd, self.hdc)
         except win32ui.error as e:
-            LogWarning(info=f"Error releasing hdc, maybe the reason is the closed hwnd")
+            self.LogWarning(info=f"Error releasing hdc, maybe the reason is the closed hwnd")
 
     @override
     def MainLoop(self):
-        while True:
+        while not self._stop.is_set():
             start_time = time.perf_counter()
 
             self.BeforeFrameArrived()
@@ -73,7 +78,7 @@ class BitBlt(CaptureBase):
         client_width, client_height = width, height
         self.DestroyBitmap()
         self.CreateBitmap(client_width, client_height)
-        self.frame_manager.Resize(client_width, client_height)
+        super().OnResize(client_width, client_height)
     
     def CreateBitmap(self, width, height):
         hbitmap = win32gui.CreateCompatibleBitmap(self.hdc, width, height)

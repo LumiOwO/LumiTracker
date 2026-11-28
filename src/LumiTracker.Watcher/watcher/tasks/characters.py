@@ -2,10 +2,9 @@ from __future__ import annotations
 from .base import TaskBase
 
 from ..enums import EAnnType, ECtrlType, EGameEvent, ERegionType
-from ..config import cfg, override, LogDebug, LogInfo
-from ..regions import REGIONS, GetRatioType
+from ..config import override
 from ..feature import CropBox, CharacterCardHandler, ChracterName
-from ..database import SaveImage
+from ..image_io import SaveImage
 from ..stream_filter import StreamFilter
 
 import numpy as np
@@ -13,11 +12,11 @@ import os
 import cv2
 
 class SingleCharacterTask(TaskBase):
-    def __init__(self, frame_manager, parent : AllCharactersTask, index):
-        super().__init__(frame_manager)
+    def __init__(self, frame_manager, parent : AllCharactersTask, index, ctx=None):
+        super().__init__(frame_manager, ctx=ctx)
         self.parent        = parent
         self.index         = index
-        self.handler       = CharacterCardHandler()
+        self.handler       = CharacterCardHandler(ctx=self.ctx)
         # init when parent resize
         self.crop_box      = None   
         self.border_box    = None
@@ -28,7 +27,7 @@ class SingleCharacterTask(TaskBase):
     def Reset(self):
         # VS
         self.card_id = -1
-        self.filter  = StreamFilter(null_val=-1)
+        self.filter  = StreamFilter(ctx=self.ctx, null_val=-1)
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
@@ -63,22 +62,22 @@ class SingleCharacterTask(TaskBase):
             mean = np.mean(pixels_gray)
             variance = np.var(pixels_gray)
             if mean > 180 and variance <= 600:
-                self.active_dist = cfg.threshold
+                self.active_dist = self.ctx.cfg.threshold
             # if self.index == 3:
-            #     LogDebug(index=self.index, mean=mean, variance=variance)
-                # SaveImage(border, os.path.join(cfg.debug_dir, "save", f"border{self.index}_InGame.png"))
+            #     self.ctx.LogDebug(index=self.index, mean=mean, variance=variance)
+                # SaveImage(border, os.path.join(self.ctx.cfg.debug_dir, "save", f"border{self.index}_InGame.png"))
 
                 # buffer = self.frame_buffer[
                 #     self.border_box.top - self.active_deltaY  : self.border_box.bottom - self.active_deltaY, 
                 #     self.border_box.left : self.border_box.right
                 # ]
-                # SaveImage(buffer, os.path.join(cfg.debug_dir, "save", f"Char{self.index}_InGame.png"))
+                # SaveImage(buffer, os.path.join(self.ctx.cfg.debug_dir, "save", f"Char{self.index}_InGame.png"))
 
 
 class AllCharactersTask(TaskBase):
-    def __init__(self, frame_manager):
-        super().__init__(frame_manager)
-        self.tasks = [SingleCharacterTask(frame_manager, self, i) for i in range(6)]
+    def __init__(self, frame_manager=None, ctx=None):
+        super().__init__(frame_manager, ctx=ctx)
+        self.tasks = [SingleCharacterTask(frame_manager, self, i, ctx=self.ctx) for i in range(6)]
         self.Reset()
 
     @override
@@ -86,8 +85,8 @@ class AllCharactersTask(TaskBase):
         self.my_active = -1
         self.op_active = -1
         # Tune the parameters to make it trigger faster
-        self.my_active_filter = StreamFilter(null_val=-1, window_size=10, valid_count=1, window_min_count=6)
-        self.op_active_filter = StreamFilter(null_val=-1, window_size=10, valid_count=1, window_min_count=6)
+        self.my_active_filter = StreamFilter(ctx=self.ctx, null_val=-1, window_size=10, valid_count=1, window_min_count=6)
+        self.op_active_filter = StreamFilter(ctx=self.ctx, null_val=-1, window_size=10, valid_count=1, window_min_count=6)
         for i in range(6):
             self.tasks[i].Reset()
         self.SetRegionType(ERegionType.CharVS)
@@ -97,7 +96,7 @@ class AllCharactersTask(TaskBase):
         if self.frame_buffer is not None:
             height = self.frame_buffer.shape[0]
             width  = self.frame_buffer.shape[1]
-            self.OnResize(width, height, GetRatioType(width, height))
+            self.OnResize(width, height, self.ctx.regions.GetRatioType(width, height, sink=self.ctx.Emit))
 
     @override
     def SetFrameBuffer(self, frame_buffer):
@@ -107,13 +106,13 @@ class AllCharactersTask(TaskBase):
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
-        box          = REGIONS[ratio_type][self.region]
+        box          = self.ctx.regions[ratio_type][self.region]
         left         = round(client_width  * box[0])
         top          = round(client_height * box[1])
         width        = round(client_width  * box[2])
         height       = round(client_height * box[3])
 
-        box          = REGIONS[ratio_type][ERegionType.CharMargin]
+        box          = self.ctx.regions[ratio_type][ERegionType.CharMargin]
         marginVS     = round(client_width  * box[0])
         marginInGame = round(client_width  * box[1])
         deltaY       = round(client_height * box[2])
@@ -148,7 +147,7 @@ class AllCharactersTask(TaskBase):
                 top  + offsetY + height
                 )
 
-            box           = REGIONS[ratio_type][ERegionType.CharBorder]
+            box           = self.ctx.regions[ratio_type][ERegionType.CharBorder]
             border_left   = round(crop_box.width  * (1.0 - box[0]) * 0.5)
             border_width  = round(crop_box.width  * box[0])
             border_height = round(crop_box.height * box[1])
@@ -191,7 +190,7 @@ class AllCharactersTask(TaskBase):
         cards = [task.card_id for task in self.tasks]
         my_sum = sum(my_ctx)
         if my_ctx[1] > 0 and my_sum == 3:
-            LogInfo(
+            self.ctx.LogInfo(
                 type=EGameEvent.MyCharacters.name,
                 cards=cards[:3],
                 names=[ChracterName(card_id, self.db) for card_id in cards[:3]],
@@ -199,7 +198,7 @@ class AllCharactersTask(TaskBase):
 
         op_sum = sum(op_ctx)
         if my_sum == 3 and op_ctx[1] > 0 and op_sum == 3:
-            LogInfo(
+            self.ctx.LogInfo(
                 type=EGameEvent.OpCharacters.name,
                 cards=cards,
                 names=[ChracterName(card_id, self.db) for card_id in cards[3:]],
@@ -215,7 +214,7 @@ class AllCharactersTask(TaskBase):
         for i in range(3):
             task = tasks[i]
             task.TickInGame()
-            if task.active_dist <= cfg.threshold:
+            if task.active_dist <= self.ctx.cfg.threshold:
                 dist = min(dist, task.active_dist)
                 flag |= (1 << i)
 
@@ -244,7 +243,7 @@ class AllCharactersTask(TaskBase):
         if should_trigger:
             my_card_id = self.tasks[self.my_active].card_id if self.my_active >= 0 else -1
             op_card_id = self.tasks[self.op_active].card_id if self.op_active >= 0 else -1
-            LogInfo(
+            self.ctx.LogInfo(
                 type=f"{EGameEvent.ActiveIndices.name}",
                 my=self.my_active,
                 op=self.op_active,

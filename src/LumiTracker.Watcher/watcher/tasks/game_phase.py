@@ -1,10 +1,9 @@
 from .base import TaskBase
 
 from ..enums import EAnnType, ECtrlType, EGamePhase, ERegionType
-from ..config import cfg, override, LogDebug, LogInfo
-from ..regions import REGIONS
+from ..config import override
 from ..feature import CropBox, ExtractFeature_Control_Grayed
-from ..database import SaveImage
+from ..image_io import SaveImage
 from ..stream_filter import StreamFilter
 
 import numpy as np
@@ -12,18 +11,18 @@ import cv2
 import os
 
 class GamePhaseTask(TaskBase):
-    def __init__(self, frame_manager):
-        super().__init__(frame_manager)
+    def __init__(self, frame_manager=None, ctx=None):
+        super().__init__(frame_manager, ctx=ctx)
         self.crop_box  = None  # init when resize
         self.Reset()
 
     @override
     def Reset(self):
-        self.filter = StreamFilter(null_val=EGamePhase.Null)
+        self.filter = StreamFilter(ctx=self.ctx, null_val=EGamePhase.Null)
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
-        box    = REGIONS[ratio_type][ERegionType.Phase]
+        box    = self.ctx.regions[ratio_type][ERegionType.Phase]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
         width  = round(client_width  * box[2])
@@ -38,7 +37,7 @@ class GamePhaseTask(TaskBase):
 
         self.phase_signal = res
 
-        # LogDebug(
+        # self.ctx.LogDebug(
         #     info=f"Game Phase detected: {res}",
         #     )
 
@@ -61,23 +60,22 @@ class GamePhaseTask(TaskBase):
         right   = np.max(white_x) + 1
         top     = np.min(white_y)
         bottom  = np.max(white_y) + 1
-        if (right - left <= cfg.hash_size) or (bottom - top <= cfg.hash_size):
+        if (right - left <= self.ctx.cfg.hash_size) or (bottom - top <= self.ctx.cfg.hash_size):
             return EGamePhase.Null, 100
         content = gray[top:bottom, left:right]
 
-        feature = ExtractFeature_Control_Grayed(content)
+        feature = ExtractFeature_Control_Grayed(content, ctx=self.ctx)
         ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
         ctrl_id, dist = ctrl_ids[0], dists[0]
-        if dist > cfg.strict_threshold:
+        if dist > self.ctx.cfg.strict_threshold:
             res = EGamePhase.Null
         elif ECtrlType.IsPhaseAction(ctrl_id):
             res = EGamePhase.Action
         else:
             res = EGamePhase.Null
 
-        # LogDebug(res=f"{res}", dists=dists[:3])
+        # self.ctx.LogDebug(res=f"{res}", dists=dists[:3])
 
-        if cfg.DEBUG_SAVE:
-            SaveImage(buffer[top:bottom, left:right], os.path.join(cfg.debug_dir, "save", f"{res.name}.png"))
+        if self.ctx.cfg.DEBUG_SAVE:
+            SaveImage(buffer[top:bottom, left:right], os.path.join(self.ctx.cfg.debug_dir, "save", f"{res.name}.png"))
         return res, dist
-

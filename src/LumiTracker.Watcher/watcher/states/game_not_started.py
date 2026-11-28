@@ -1,5 +1,5 @@
-from .base import GameState, EGameState, GTasks
-from ..config import cfg, override
+from .base import GameState, EGameState
+from ..config import override
 
 class GameStateGameNotStarted(GameState):
     def __init__(self, frame_manager):
@@ -11,7 +11,7 @@ class GameStateGameNotStarted(GameState):
 
     @override
     def CollectTasks(self):
-        return [GTasks.GameStart]
+        return [self.task_registry.GameStart]
 
     @override
     def Next(self):

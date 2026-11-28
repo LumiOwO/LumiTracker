@@ -65,8 +65,8 @@ class Counter:
         """Return a string representation of the Counter."""
         return f"Counter({self.data})"
 
-def GetHashSize(ann_type):
-    return cfg.hash_size
+def GetHashSize(ann_type, ctx=None):
+    return (ctx.cfg if ctx is not None else cfg).hash_size
     # if ann_type == EAnnType.ACTIONS_A:
     #     return 10
     # elif ann_type == EAnnType.ACTIONS_D:
@@ -300,7 +300,7 @@ class CropBox:
         """ Check whether this box is inside the other box. """
         return self.left >= other.left and self.top >= other.top and self.right <= other.right and self.bottom <= other.bottom
 
-def ExtractFeature_Control_Grayed(gray_image):
+def ExtractFeature_Control_Grayed(gray_image, ctx=None):
     # binalize
     _, gray_image = cv2.threshold(gray_image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
     # cv2.imshow("image", gray_image)
@@ -309,38 +309,38 @@ def ExtractFeature_Control_Grayed(gray_image):
     # to float buffer
     gray_image = gray_image.astype(np.float32) / 255.0
 
-    hash_size = GetHashSize(EAnnType.CTRLS)
+    hash_size = GetHashSize(EAnnType.CTRLS, ctx=ctx)
     feature = PHash_D(gray_image, hash_size=hash_size)
     feature = feature.hash.flatten()
 
     return feature
 
-def ExtractFeature_Control(image):
+def ExtractFeature_Control(image, ctx=None):
     # to gray image
     gray_image = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
 
-    return ExtractFeature_Control_Grayed(gray_image)
+    return ExtractFeature_Control_Grayed(gray_image, ctx=ctx)
 
-def ExtractFeature_Control_Single(image):
+def ExtractFeature_Control_Single(image, ctx=None):
     # resize
     image = cv2.resize(image, (160, 160), interpolation=cv2.INTER_LANCZOS4)
 
-    return ExtractFeature_Control(image)
+    return ExtractFeature_Control(image, ctx=ctx)
 
-def ExtractFeature_Digit_Binalized(binary):
+def ExtractFeature_Digit_Binalized(binary, ctx=None):
     # resize
     binary = cv2.resize(binary, (160, 160), interpolation=cv2.INTER_LANCZOS4)
 
     # to float buffer
     binary = binary.astype(np.float32) / 255.0
 
-    hash_size = GetHashSize(EAnnType.DIGITS)
+    hash_size = GetHashSize(EAnnType.DIGITS, ctx=ctx)
     feature = AHash(binary, hash_size=hash_size, mean=np.mean)
     feature = feature.hash.flatten()
 
     return feature
 
-def ExtractFeature_Digit(image):
+def ExtractFeature_Digit(image, ctx=None):
     # preprocess
     # to gray image
     gray_image = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
@@ -348,9 +348,9 @@ def ExtractFeature_Digit(image):
     # binalize
     _, binary = cv2.threshold(gray_image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
-    return ExtractFeature_Digit_Binalized(binary)
+    return ExtractFeature_Digit_Binalized(binary, ctx=ctx)
 
-def ExtractFeature_ActionCard(image):
+def ExtractFeature_ActionCard(image, ctx=None):
     # preprocess
     # to gray image
     gray_image = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
@@ -361,15 +361,15 @@ def ExtractFeature_ActionCard(image):
     # to float buffer
     gray_image = gray_image.astype(np.float32) / 255.0
 
-    hash_size = GetHashSize(EAnnType.ACTIONS_A)
-    ahash, dhash = MultiPHash(gray_image, target_size=cfg.feature_image_size, hash_size=hash_size)
+    hash_size = GetHashSize(EAnnType.ACTIONS_A, ctx=ctx)
+    ahash, dhash = MultiPHash(gray_image, target_size=(ctx.cfg if ctx is not None else cfg).feature_image_size, hash_size=hash_size)
     ahash = ahash.hash.flatten()
     dhash = dhash.hash.flatten()
 
     return ahash, dhash
 
-def ExtractFeature_CharacterCard(image):
-    return ExtractFeature_ActionCard(image)
+def ExtractFeature_CharacterCard(image, ctx=None):
+    return ExtractFeature_ActionCard(image, ctx=ctx)
 
 def FeatureDistance(feature1, feature2):
     return ImageHash(feature1) - ImageHash(feature2)
@@ -402,9 +402,11 @@ def ChracterName(card_id, db, lang="zh-HANS", is_short=False):
     return db["characters"][card_id][key]
 
 class CardHandler(ABC):
-    def __init__(self):
+    def __init__(self, ctx=None):
+        self.ctx = ctx
+        self.cfg = ctx.cfg if ctx is not None else cfg
         self.feature_buffer = None
-        self.crop_cfgs      = (cfg.feature_crop_box0, cfg.feature_crop_box1, cfg.feature_crop_box2)
+        self.crop_cfgs      = (self.cfg.feature_crop_box0, self.cfg.feature_crop_box1, self.cfg.feature_crop_box2)
         self.feature_crops  = []
 
         self.frame_buffer   = None
@@ -460,7 +462,10 @@ class CardHandler(ABC):
         return features
 
     def Update(self, frame_buffer, db, check_next_dist=True,
-                    threshold=cfg.threshold, strict_threshold=cfg.strict_threshold, _debug=False):
+                    threshold=None, strict_threshold=None, _debug=False):
+        config = self.ctx.cfg if self.ctx is not None else cfg
+        threshold = config.threshold if threshold is None else threshold
+        strict_threshold = config.strict_threshold if strict_threshold is None else strict_threshold
         self.frame_buffer = frame_buffer
 
         ahash, dhash = self.ExtractCardFeatures()
@@ -482,7 +487,10 @@ class CardHandler(ABC):
             #         card_a=NameFunc(card_id_a, db),
             #         card_d=NameFunc(card_id_d, db),
             #         dists=(dists_a[:3], dists_d[:3]))
-            return card_id, dist, (dists_a[:3], dists_d[:3])
+            result = card_id, dist, (dists_a[:3], dists_d[:3])
+            if self.ctx is not None and self.ctx.observer is not None:
+                self.ctx.observer.OnCardUpdated(self, frame_buffer, result)
+            return result
 
         # Early return if the distance is below the strict threshold.
         # extra cards should be ignored here
@@ -602,8 +610,8 @@ class CardHandler(ABC):
 
 
 class ActionCardHandler(CardHandler):
-    def __init__(self, game_event=EGameEvent.Invalid):
-        super().__init__()
+    def __init__(self, game_event=EGameEvent.Invalid, ctx=None):
+        super().__init__(ctx=ctx)
         self.event = game_event
 
     @override
@@ -639,7 +647,7 @@ class ActionCardHandler(CardHandler):
 
     @override
     def ExtractFeatures(self, feature_buffer):
-        return ExtractFeature_ActionCard(feature_buffer)
+        return ExtractFeature_ActionCard(feature_buffer, ctx=self.ctx)
 
     @override
     def AllowEarlyReturn(self, card_id):
@@ -647,8 +655,8 @@ class ActionCardHandler(CardHandler):
 
 
 class CharacterCardHandler(CardHandler):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, ctx=None):
+        super().__init__(ctx=ctx)
 
     @override
     def GetAnnTypes(self):
@@ -660,7 +668,7 @@ class CharacterCardHandler(CardHandler):
 
     @override
     def ExtractFeatures(self, feature_buffer):
-        return ExtractFeature_CharacterCard(feature_buffer)
+        return ExtractFeature_CharacterCard(feature_buffer, ctx=self.ctx)
 
     @override
     def AllowEarlyReturn(self, card_id):

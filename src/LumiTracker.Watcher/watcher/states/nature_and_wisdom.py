@@ -1,10 +1,9 @@
-from .base import GameState, EGameState, GTasks
-from ..config import cfg, override, LogDebug
+from .base import GameState, EGameState
+from ..config import override
 from ..enums import EGamePhase
 from ..feature import CardName
 
 import enum
-from .. import clock
 
 class GameStateNatureAndWisdom(GameState):
     class EStage(enum.Enum):
@@ -39,16 +38,16 @@ class GameStateNatureAndWisdom(GameState):
             raise NotImplementedError()
 
         tasks = [
-            GTasks.GameStart,
-            GTasks.GameOver,
-            GTasks.GamePhase,
+            self.task_registry.GameStart,
+            self.task_registry.GameOver,
+            self.task_registry.GamePhase,
             ]
         if self.stage == self.EStage.Draw:
-            tasks.append(GTasks.NatureAndWisdom_Draw)
+            tasks.append(self.task_registry.NatureAndWisdom_Draw)
         elif self.stage == self.EStage.Count:
-            tasks.append(GTasks.NatureAndWisdom_Count)
+            tasks.append(self.task_registry.NatureAndWisdom_Count)
         elif self.stage == self.EStage.Select:
-            tasks.append(GTasks.NatureAndWisdom_Select)
+            tasks.append(self.task_registry.NatureAndWisdom_Select)
         else:
             raise NotImplementedError()
 
@@ -58,7 +57,7 @@ class GameStateNatureAndWisdom(GameState):
     def Next(self):
         if not self.fm.game_started:
             state = EGameState.GameNotStarted
-        elif GTasks.GamePhase.phase_signal == EGamePhase.Action:
+        elif self.task_registry.GamePhase.phase_signal == EGamePhase.Action:
             state = EGameState.ActionPhase
         else:
             state = self.GetState()
@@ -67,49 +66,49 @@ class GameStateNatureAndWisdom(GameState):
     @override
     def OnEnter(self, from_state):
         self.Reset()
-        LogDebug(info=f"[NatureAndWisdom] Stage: {self.EStage.Draw.name}")
+        self.ctx.LogDebug(info=f"[NatureAndWisdom] Stage: {self.EStage.Draw.name}")
     
     @override
     def OnExit(self, to_state):
         if to_state == EGameState.ActionPhase:
-            GTasks.NatureAndWisdom_Select.Flush()
+            self.task_registry.NatureAndWisdom_Select.Flush()
 
     def Reset(self):
         self.stage       = self.EStage.Draw
         self.drawn_card  = -1
         self.drawn_end_t = None
         self.num_select  = 0
-        GTasks.NatureAndWisdom_Draw.Reset()
+        self.task_registry.NatureAndWisdom_Draw.Reset()
 
     def HandleDrawStage(self):
-        task = GTasks.NatureAndWisdom_Draw
+        task = self.task_registry.NatureAndWisdom_Draw
         if self.drawn_card == -1:
             card_id = task.cards[0]
             if card_id != -1:
                 task.Flush(need_reset=False)
                 self.drawn_card = card_id
-                self.drawn_end_t = clock.PerfCounter()
+                self.drawn_end_t = self.ctx.clock.PerfCounter()
             return
 
         # wait until previous signal has left
         if not task.filters[0].PrevSignalHasLeft():
-            self.drawn_end_t = clock.PerfCounter()
+            self.drawn_end_t = self.ctx.clock.PerfCounter()
             return
         # wait for the drawn card to leave the center region
         WAIT_TIME = 1.2 # seconds
-        if clock.PerfCounter() - self.drawn_end_t < WAIT_TIME:
+        if self.ctx.clock.PerfCounter() - self.drawn_end_t < WAIT_TIME:
             return
 
         # To next stage
         self.stage = self.EStage.Count
-        GTasks.NatureAndWisdom_Count.Reset()
-        LogDebug(
+        self.task_registry.NatureAndWisdom_Count.Reset()
+        self.ctx.LogDebug(
             info=f"[NatureAndWisdom] Stage: {self.EStage.Draw.name} ---> {self.EStage.Count.name}",
             drawn=CardName(self.drawn_card, self.fm.db)
             )
 
     def HandleCountStage(self):
-        task = GTasks.NatureAndWisdom_Count
+        task = self.task_registry.NatureAndWisdom_Count
         num_cards = task.signaled_num_cards
         if num_cards <= 0:
             return
@@ -124,8 +123,8 @@ class GameStateNatureAndWisdom(GameState):
         # To next stage
         self.num_select = num_cards
         self.stage = self.EStage.Select
-        GTasks.NatureAndWisdom_Select._Reset(num_cards, cards)
-        LogDebug(
+        self.task_registry.NatureAndWisdom_Select._Reset(num_cards, cards)
+        self.ctx.LogDebug(
             info=f"[NatureAndWisdom] Stage: {self.EStage.Count.name} ---> {self.EStage.Select.name}",
             num_cards=num_cards, 
             initial=[CardName(card, self.fm.db) for card in cards]

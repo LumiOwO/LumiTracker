@@ -86,7 +86,7 @@ class PipelineTests(unittest.TestCase):
         self.assertIsInstance(clock.PerfCounter(), float)
         with patch.object(live_config.logging, "info") as log:
             live_config.LogInfo(answer=2)
-            log.assert_called_once_with('{"answer": 2}')
+            log.assert_called_once_with('{"answer":2}')
 
     def TestRegionsAndManagerReuse(self):
         defaults = copy.deepcopy(regions._REGIONS)
@@ -102,13 +102,13 @@ class PipelineTests(unittest.TestCase):
             regions.ResetOverrides()
         self.assertEqual(regions._REGIONS, defaults)
         db = fake_database()
-        with patch("watcher.frame_manager.Database", side_effect=AssertionError("Unexpected database construction")):
+        with patch("watcher.context.CardDatabase", side_effect=AssertionError("Unexpected database construction")):
             self.assertIs(FrameManager(db=db).db, db)
             self.assertIs(FrameManager(db=db).db, db)
         with workspace() as root, patch.multiple(live_config.cfg, DEBUG=True, debug_dir="", database_dir=str(root)):
             with patch.object(Path, "mkdir") as mkdir:
                 Database()
-                self.assertEqual(mkdir.call_count, 1)
+                mkdir.assert_not_called()
                 self.assertFalse((root / "temp").exists())
 
     def TestDiscoverySelectionValidation(self):
@@ -249,13 +249,18 @@ class PipelineTests(unittest.TestCase):
         profiles = [{"profile_id": "pre52", "regions": {"E16_9": {"CharVS": [.1355, .3595, .087, .2585]}}},
                     {"profile_id": "current", "regions": {}}]
         original, defaults = CardHandler.Update, copy.deepcopy(regions._REGIONS)
-        with patch.object(session, "GetDatabase", return_value=(db, (db.data, {}, EActionCard.NumSharables.value))):
-            from watcher.states.base import GTasks
+        managers = []
+        def create_manager(*args, **kwargs):
+            manager = FrameManager(*args, **kwargs)
+            managers.append(manager)
+            return manager
+        with patch.object(session, "GetDatabase", return_value=(db, (db.data, {}, EActionCard.NumSharables.value))), \
+                patch("watcher.frame_manager.FrameManager", side_effect=create_manager):
             results, geometry = [], []
             for profile in profiles + profiles[::-1]:
                 with patch.object(cv2, "VideoCapture", side_effect=lambda _: FakeCapture(count=2)):
                     results.append(session.Execute({**plan, "profile": profile}, True))
-                box = GTasks.AllCharacters.tasks[0].crop_box
+                box = managers[-1].task_registry.AllCharacters.tasks[0].crop_box
                 geometry.append((box.left, box.top, box.right, box.bottom))
                 self.assertIs(CardHandler.Update, original)
                 self.assertEqual(regions._REGIONS, defaults)
@@ -271,7 +276,7 @@ class PipelineTests(unittest.TestCase):
             self.assertNotEqual(geometry[0], geometry[1])
             self.assertEqual(len(results[0]["search_regions"]), 1)
             self.assertTrue(all("r" in f and all(b["role"] != "search" for b in f["boxes"]) for f in results[0]["frames"]))
-            with patch.object(cv2, "VideoCapture", side_effect=lambda _: FakeCapture(count=2)), patch.object(backend.Observer, "Install", side_effect=AssertionError("Benchmark observer")):
+            with patch.object(cv2, "VideoCapture", side_effect=lambda _: FakeCapture(count=2)), patch.object(backend.Observer, "__init__", side_effect=AssertionError("Benchmark observer")):
                 with patch.object(runner, "_session", session):
                     result = runner.execute_case(({**plan, "expected": {"case_id": "video"}},
                         {"repeat": 2, "observe": True, "overlays": True, "benchmark": True}))

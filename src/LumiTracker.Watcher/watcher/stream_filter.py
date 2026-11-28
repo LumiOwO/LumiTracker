@@ -11,7 +11,8 @@ class SlidingWindow:
             # self.t_first   = time.perf_counter()
             # self.t_last    = self.t_first
 
-    def __init__(self, null_val, window_size, min_count):
+    def __init__(self, null_val, window_size, min_count, ctx=None):
+        self.cfg = ctx.cfg if ctx is not None else cfg
         self.NULL_VAL    = null_val
         self.WINDOW_SIZE = window_size
         self.MIN_COUNT   = min_count
@@ -27,7 +28,7 @@ class SlidingWindow:
         if value != self.NULL_VAL:
             record = self.records[value]
             record.count += 1
-            record.is_strict = (dist <= cfg.strict_threshold) or (record.is_strict)
+            record.is_strict = (dist <= self.cfg.strict_threshold) or (record.is_strict)
             self.records[value] = record
 
     def _PopLeft(self):
@@ -56,12 +57,12 @@ class SlidingWindow:
 
 
 class StreamFilter:
-    def __init__(self, null_val, window_size=40, valid_count=15, cooldown=10, window_min_count=10):
+    def __init__(self, null_val, window_size=40, valid_count=15, cooldown=10, window_min_count=10, ctx=None):
         self.NULL_VAL    = null_val
         self.VALID_COUNT = valid_count
         self.COOLDOWN    = cooldown
 
-        self.window      = SlidingWindow(null_val, window_size, window_min_count)
+        self.window      = SlidingWindow(null_val, window_size, window_min_count, ctx=ctx)
         self.value       = null_val
         self.count       = 0
         self.signaled    = False

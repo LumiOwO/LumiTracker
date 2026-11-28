@@ -1,5 +1,6 @@
 import json
 from types import SimpleNamespace
+from pathlib import Path
 
 def dict_to_simplenamespace(d):
     """
@@ -15,12 +16,38 @@ def dict_to_simplenamespace(d):
         # Return the value as is if it's not a dictionary or list
         return d
 
-_data = None
-with open("assets/config.json", 'r', encoding='utf-8') as f:
-    _data = json.load(f)
-for _key, _value in {"DEBUG": False, "DEBUG_SAVE": False, "debug_dir": "temp", "cards_dir": "cards"}.items():
-    _data.setdefault(_key, _value)
-cfg = dict_to_simplenamespace(_data)
+def LoadConfig(assets_config_path="assets/config.json", user_config_path=None):
+    with open(assets_config_path, 'r', encoding='utf-8') as stream:
+        data = json.load(stream)
+    if not isinstance(data, dict):
+        raise ValueError("Public configuration must be an object")
+    if user_config_path:
+        try:
+            with open(user_config_path, 'r', encoding='utf-8') as stream:
+                overrides = json.load(stream)
+        except OSError:
+            overrides = {}
+        if not isinstance(overrides, dict):
+            raise ValueError("User configuration must be an object")
+        data.update(overrides)
+    for key, value in {"DEBUG": False, "DEBUG_SAVE": False, "debug_dir": "temp", "cards_dir": "cards"}.items():
+        data.setdefault(key, value)
+    return dict_to_simplenamespace(data)
+
+
+def _public_config_path():
+    path = Path("assets/config.json")
+    if path.is_file():
+        return path
+    module_path = Path(__file__).resolve()
+    for parent in module_path.parents:
+        candidate = parent / "assets/config.json"
+        if candidate.is_file():
+            return candidate
+    return path
+
+
+cfg = LoadConfig(_public_config_path())
 
 import logging
 logging.basicConfig(level=logging.DEBUG if cfg.DEBUG else logging.INFO,
@@ -44,7 +71,7 @@ def _Log(log_func, message_dict, indent, **kwargs):
     if _log_listener is not None:
         _log_listener(log_func.__name__.upper(), payload)
     if not _suppress_logging:
-        log_func(json.dumps(payload, indent=indent, ensure_ascii=False))
+        log_func(json.dumps(payload, separators=(',', ':'), ensure_ascii=False))
 
 def LogDebug(message_dict=None, indent=None, **kwargs):
     if not cfg.DEBUG:

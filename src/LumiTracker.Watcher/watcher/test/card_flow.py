@@ -4,7 +4,6 @@ cfg.DEBUG = True
 from ..regions import GetRatioType
 from ..frame_manager import FrameManager
 from ..feature import CardName
-from ..states import GTasks
 from ..enums import EClientType
 
 import logging
@@ -19,7 +18,7 @@ import matplotlib.pyplot as plt
 
 def image(image_path='temp/Snipaste_2024-08-03_16-02-12.png'):
     frame_manager = FrameManager(EClientType.YuanShen)
-    task = GTasks.CardFlow
+    task = frame_manager.task_registry.CardFlow
     frame_manager.round = 1
 
     image = cv2.imread(image_path)
@@ -96,7 +95,7 @@ def video():
     out = cv2.VideoWriter(output_video_path, fourcc, fps, (width, height))
 
     frame_manager = FrameManager()
-    task = GTasks.CardFlow
+    task = frame_manager.task_registry.CardFlow
     ratio_type = GetRatioType(width, height)
     print(width, height, ratio_type)
     task.OnResize(width, height, ratio_type)

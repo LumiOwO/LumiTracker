@@ -1,5 +1,5 @@
-from .base import GameState, EGameState, GTasks
-from ..config import cfg, override
+from .base import GameState, EGameState
+from ..config import override
 from ..enums import EActionCard, ERegionType
 
 class GameStateActionPhase(GameState):
@@ -13,20 +13,20 @@ class GameStateActionPhase(GameState):
     @override
     def CollectTasks(self):
         return [
-            GTasks.GameStart, 
-            GTasks.GameOver, 
-            GTasks.MyPlayed, 
-            GTasks.OpPlayed, 
-            GTasks.Round, 
-            GTasks.CardFlow,
-            GTasks.AllCharacters,
+            self.task_registry.GameStart,
+            self.task_registry.GameOver,
+            self.task_registry.MyPlayed,
+            self.task_registry.OpPlayed,
+            self.task_registry.Round,
+            self.task_registry.CardFlow,
+            self.task_registry.AllCharacters,
             ]
 
     @override
     def Next(self):
         if not self.fm.game_started:
             state = EGameState.GameNotStarted
-        elif GTasks.MyPlayed.card_id_signal == EActionCard.NatureAndWisdom.value:
+        elif self.task_registry.MyPlayed.card_id_signal == EActionCard.NatureAndWisdom.value:
             state = EGameState.NatureAndWisdom
         else:
             state = self.GetState()
@@ -34,4 +34,4 @@ class GameStateActionPhase(GameState):
 
     @override
     def OnEnter(self, from_state):
-        GTasks.AllCharacters.SetRegionType(ERegionType.CharInGame)
+        self.task_registry.AllCharacters.SetRegionType(ERegionType.CharInGame)
