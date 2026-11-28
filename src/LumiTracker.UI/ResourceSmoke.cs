@@ -1,0 +1,116 @@
+using LumiTracker.Controls;
+using LumiTracker.Config;
+using LumiTracker.Core.Abstractions;
+using LumiTracker.Core.Protocol;
+using LumiTracker.Core.State;
+using LumiTracker.Models;
+using LumiTracker.ViewModels.Windows;
+using Newtonsoft.Json.Linq;
+using System.Windows.Controls;
+using System.Windows.Threading;
+
+namespace LumiTracker.UI
+{
+    public static class ResourceSmoke
+    {
+        public static async Task VerifyPresentationAsync()
+        {
+            var coordinator = new MatchEventCoordinator(new MatchSessionState(Configuration.Constants));
+            using var model = new DeckWindowViewModel(coordinator);
+            int tracked = (int)Configuration.Constants.TrackedCards.First();
+            int ordinary = Enumerable.Range(0, (int)EActionCard.NumSharables)
+                .First(id => !Configuration.Constants.TrackedCards.Contains((EActionCard)id));
+            var keepZero = new CardList(keepZero: true);
+            var chronological = new CardList(sortType: CardList.ESortType.TimestampDescending);
+
+            await Task.Run(() =>
+            {
+                coordinator.Process(new GameEventMessage { Event = EGameEvent.GameStart });
+                coordinator.Process(Cards(EGameEvent.MyDrawn, [ordinary]));
+                coordinator.Process(Cards(EGameEvent.MyCreateDeck, [tracked, ordinary]));
+                coordinator.Process(Cards(EGameEvent.InitialDeck, Enumerable.Repeat(ordinary, 30).ToArray()));
+                coordinator.Process(new GameEventMessage { Event = EGameEvent.MyPlayed, Data = new() { ["card_id"] = ordinary } });
+                coordinator.Process(new GameEventMessage { Event = EGameEvent.Round, Data = new() { ["round"] = 2 } });
+                keepZero.Add(ordinary).Remove(ordinary);
+                chronological.Add(ordinary).Add(tracked);
+            });
+            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+
+            Assert(model.GameStarted && model.Round == 2, "Overlay event ordering failed.");
+            Assert(model.MyCards[1].Count == 31 && !model.MyCards[1].Data.ContainsKey(-1), "Late initial deck lost prior changes.");
+            Assert(model.TrackedCards.Count == 1 && model.TrackedCards.Data.ContainsKey(tracked)
+                && !model.TrackedCards.Data.ContainsKey(ordinary), "Tracked card filtering failed.");
+            Assert(model.MyCards[0].Data[ordinary].Count == 1, "Played card notification failed.");
+            Assert(keepZero.Count == 0 && keepZero.Data[ordinary].Count == 0 && keepZero.Data[ordinary].Opacity == 0.3,
+                "Zero-count card presentation failed.");
+            Assert(chronological.View[0].Key == tracked, "Timestamp sorting failed.");
+            chronological.Add(ordinary);
+            Assert(chronological.View[0].Key == ordinary && chronological.Data[ordinary].ShouldNotify(), "Card blink notification failed.");
+
+            await Task.Run(() => coordinator.Process(new GameEventMessage { Event = EGameEvent.GameOver }));
+            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert(!model.GameStarted && model.MyCards.All(list => list.Count == 0)
+                && model.TrackedCards.Count == 0, "Overlay reset failed.");
+        }
+
+        private static GameEventMessage Cards(EGameEvent type, int[] cards) => new()
+        {
+            Event = type,
+            Data = new() { ["cards"] = JArray.FromObject(cards) },
+        };
+
+        private static void Assert(bool condition, string message)
+        {
+            if (!condition)
+            {
+                throw new InvalidOperationException(message);
+            }
+        }
+
+        public static void Verify()
+        {
+            string[] resources =
+            [
+                "pack://application:,,,/LumiTracker.UI;component/Assets/LumiTracker.png",
+                "pack://application:,,,/LumiTracker.UI;component/Assets/wechat.png",
+                "pack://application:,,,/LumiTracker.UI;component/Assets/alipay.png",
+                "pack://application:,,,/LumiTracker.UI;component/Assets/welcome@LEMP!KA.jpg",
+            ];
+            foreach (string resource in resources)
+            {
+                var info = Application.GetResourceStream(new Uri(resource))
+                    ?? throw new InvalidOperationException($"Missing shared resource: {resource}");
+                using var stream = info.Stream;
+                if (stream.Length == 0)
+                {
+                    throw new InvalidOperationException($"Empty shared resource: {resource}");
+                }
+            }
+
+            Control[] controls =
+            [
+                new ActionCardViewListItem(),
+                new AvatarsView(),
+                new DeckWindowCardListTab(),
+                new DeckWindowExpandableHeader(),
+                new DeckWindowTabHeader(),
+                new CaptureTestDialogContent(),
+                new ClosingDialogContent(),
+                new DeleteConfirmDialogContent(),
+                new DonateDialogContent(),
+                new LatestReleaseDialogContent(),
+                new PlainTextDialogContent(),
+                new StyledContentDialog(),
+                new TextInputDialogContent(),
+                new UpdateProgressDialogContent(),
+                new WelcomeDialogContent(),
+            ];
+            foreach (var control in controls)
+            {
+                control.ApplyTemplate();
+                control.Measure(new Size(800, 600));
+                control.Arrange(new Rect(0, 0, 800, 600));
+            }
+        }
+    }
+}

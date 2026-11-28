@@ -2,9 +2,8 @@ using LumiTracker.Core.Protocol;
 using LumiTracker.Config;
 using LumiTracker.Models;
 using LumiTracker.OB.ViewModels.Pages;
-using LumiTracker.ViewModels.Pages;
 using LumiTracker.ViewModels.Windows;
-using LumiTracker.Watcher;
+using LumiTracker.Core.State;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
 using System.IO;
@@ -14,8 +13,7 @@ namespace LumiTracker.OB
     public class OBGameWatcherProxy
     {
         private ScopeState          Scope;
-        private GameEventHook       Hook;
-        private DeckViewModel       DeckViewModel;
+        private readonly MatchEventCoordinator coordinator;
         public  DeckWindowViewModel DeckWindowViewModel { get; }
         private string              WorkingDir;
 
@@ -27,18 +25,17 @@ namespace LumiTracker.OB
             Scope = scope;
             WorkingDir = Path.Combine(Configuration.OBWorkingDir, scope.Guid.ToString());
 
-            Hook                = new GameEventHook();
-            DeckViewModel       = new DeckViewModel(null, null);
-            DeckWindowViewModel = new DeckWindowViewModel(DeckViewModel, Hook);
+            coordinator = new MatchEventCoordinator(new MatchSessionState(Configuration.Constants));
+            DeckWindowViewModel = new DeckWindowViewModel(coordinator);
 
             ResetOBData();
 
-            DeckWindowViewModel.Coordinator.EventReceived += message =>
+            coordinator.EventReceived += message =>
             {
                 if (message.Event is EGameEvent.GameStart or EGameEvent.GameOver or EGameEvent.MyDrawn or EGameEvent.MyCreateDeck)
                 {
                     UpdateOBData();
-                    bool started = DeckWindowViewModel.Coordinator.State.GameStarted;
+                    bool started = coordinator.State.GameStarted;
                     Application.Current?.Dispatcher.InvokeAsync(() => ClientInfo.GameStarted = started);
                 }
             };
@@ -47,7 +44,7 @@ namespace LumiTracker.OB
 
         public void ParseGameEventTask(GameEventMessage message)
         {
-            Hook.ParseGameEventMessage(message);
+            coordinator.Process(message);
         }
         private sealed record ExportSnapshot(KeyValuePair<int, int>[] Cards, int Maximum, string IconDirectory);
         private readonly System.Threading.Channels.Channel<ExportSnapshot> snapshots =
@@ -62,8 +59,8 @@ namespace LumiTracker.OB
 
         private void UpdateOBData()
         {
-            var cards = DeckWindowViewModel.Coordinator.State.GameStarted
-                ? DeckWindowViewModel.Coordinator.State.TrackedCards.Cards.ToArray() : [];
+            var cards = coordinator.State.GameStarted
+                ? coordinator.State.TrackedCards.Cards.ToArray() : [];
             snapshots.Writer.TryWrite(new(cards, ClientInfo.ViewModel.MaxTrackedTokens, ClientInfo.ViewModel.TokensIconDir));
         }
 
@@ -98,6 +95,10 @@ namespace LumiTracker.OB
             }
         }
 
-        public void CompleteExports() => snapshots.Writer.TryComplete();
+        public void CompleteExports()
+        {
+            DeckWindowViewModel.Dispose();
+            snapshots.Writer.TryComplete();
+        }
     }
 }

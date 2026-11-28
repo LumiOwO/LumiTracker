@@ -1,4 +1,5 @@
 using LumiTracker.Core.Protocol;
+using LumiTracker.Core.Abstractions;
 using Microsoft.Extensions.Logging;
 using LumiTracker.Config;
 using Newtonsoft.Json.Linq;
@@ -46,8 +47,11 @@ namespace LumiTracker.Watcher
 
     public delegate void OnGameEventMessageCallback(GameEventMessage message);
 
-    public class GameEventHook
+    public class GameEventHook : IGameEventSource
     {
+        public event Action<GameEventMessage>? EventReceived;
+
+        private void InvokeEventReceived(GameEventMessage message) => EventReceived?.Invoke(message);
         public event Action<ulong, ulong>? SequenceGapDetected;
         private int sequenceIncomplete;
         public bool TrackingIncomplete => Volatile.Read(ref sequenceIncomplete) != 0;
@@ -175,6 +179,7 @@ namespace LumiTracker.Watcher
 
         public void HookTo(GameEventHook other)
         {
+            other.EventReceived += InvokeEventReceived;
             Volatile.Write(ref sequenceIncomplete, other.TrackingIncomplete ? 1 : 0);
             other.SequenceGapDetected += InvokeSequenceGapDetected;
             other.GenshinWindowFound += InvokeGenshinWindowFound;
@@ -200,6 +205,7 @@ namespace LumiTracker.Watcher
 
         public void UnhookFrom(GameEventHook other)
         {
+            other.EventReceived -= InvokeEventReceived;
             other.SequenceGapDetected -= InvokeSequenceGapDetected;
             other.GenshinWindowFound -= InvokeGenshinWindowFound;
             other.WindowWatcherStart -= InvokeWindowWatcherStart;
@@ -224,6 +230,7 @@ namespace LumiTracker.Watcher
 
         public void ParseGameEventMessage(GameEventMessage message)
         {
+            InvokeEventReceived(message);
             EGameEvent type = message.Event;
             if ((type >= EGameEvent.GameEventFirst && type <= EGameEvent.GameEventLast)
                 || type is EGameEvent.MyCharacters or EGameEvent.OpCharacters or EGameEvent.InitialDeck)

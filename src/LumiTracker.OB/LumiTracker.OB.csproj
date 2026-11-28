@@ -28,8 +28,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LumiTracker.Config\LumiTracker.Config.csproj" />
-    <ProjectReference Include="..\LumiTracker.Watcher\LumiTracker.Watcher.csproj" />
-    <ProjectReference Include="..\LumiTracker\LumiTracker.csproj" />
+    <ProjectReference Include="..\LumiTracker.Core\LumiTracker.Core.csproj" />
+    <ProjectReference Include="..\LumiTracker.UI\LumiTracker.UI.csproj" />
   </ItemGroup>
 
 </Project>

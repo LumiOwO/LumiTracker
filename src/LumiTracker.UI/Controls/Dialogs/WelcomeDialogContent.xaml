@@ -1,4 +1,4 @@
-﻿<UserControl x:Class="LumiTracker.Controls.WelcomeDialogContent"
+<UserControl x:Class="LumiTracker.Controls.WelcomeDialogContent"
             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
@@ -58,7 +58,7 @@
 
         <ui:Image
             Grid.Row="3"
-            Source="pack://application:,,,/Assets/welcome@LEMP!KA.jpg"
+            Source="pack://application:,,,/LumiTracker.UI;component/Assets/welcome@LEMP!KA.jpg"
             Margin="5, 5, 0, 0"
             CornerRadius="4"
             BorderBrush="#33000000"

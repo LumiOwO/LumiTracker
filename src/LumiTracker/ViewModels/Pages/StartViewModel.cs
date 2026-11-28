@@ -1,4 +1,7 @@
 using LumiTracker.Views.Windows;
+using LumiTracker.Core.Abstractions;
+using LumiTracker.Core.Protocol;
+using Newtonsoft.Json.Linq;
 using LumiTracker.Config;
 using LumiTracker.Models;
 using Microsoft.Extensions.Logging;
@@ -16,6 +19,7 @@ namespace LumiTracker.ViewModels.Pages
         private DeckWindow _deckWindow;
 
         private GameWatcher _gameWatcher;
+        private readonly IGameEventSource events;
 
         private readonly StyledContentDialogService _contentDialogService;
 
@@ -166,8 +170,9 @@ namespace LumiTracker.ViewModels.Pages
             }
         }
 
-        public StartViewModel(IDeckWindow deckWindow, GameWatcher gameWatcher, StyledContentDialogService contentDialogService)
+        public StartViewModel(IDeckWindow deckWindow, GameWatcher gameWatcher, StyledContentDialogService contentDialogService, IGameEventSource events)
         {
+            this.events = events;
             _deckWindow  = (deckWindow as DeckWindow)!;
             _gameWatcher = gameWatcher;
             _contentDialogService = contentDialogService;
@@ -207,13 +212,28 @@ namespace LumiTracker.ViewModels.Pages
             _gameWatcher.GenshinWindowFound += OnGenshinWindowFound;
             _gameWatcher.WindowWatcherStart += OnWindowWatcherStart;
             _gameWatcher.WindowWatcherExit  += OnWindowWatcherExit;
-            _gameWatcher.CaptureTestDone    += OnCaptureTestDone;
-            _gameWatcher.LogFPS             += OnLogFPS;
-            _gameWatcher.UnsupportedRatio   += OnUnsupportedRatio;
+            events.EventReceived += OnEventReceived;
 
             _gameWatcher.Start(ClientType, CaptureType);
 
             Inited = true;
+        }
+
+        private void OnEventReceived(GameEventMessage message)
+        {
+            switch (message.Event)
+            {
+                case EGameEvent.CaptureTest:
+                    OnCaptureTestDone(message.Data["filename"].Value<string>()!,
+                        message.Data["width"].Value<int>(), message.Data["height"].Value<int>());
+                    break;
+                case EGameEvent.LogFps:
+                    OnLogFPS(message.Data["fps"].Value<float>());
+                    break;
+                case EGameEvent.UnsupportedRatio:
+                    OnUnsupportedRatio();
+                    break;
+            }
         }
 
         private void OnGenshinWindowFound()

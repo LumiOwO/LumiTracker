@@ -14,6 +14,22 @@ namespace LumiTracker.Core.State
         public event Action<GameEventMessage>? EventReceived;
         public event Action<DeckSummary>? DeckMatched;
 
+        public void Reset()
+        {
+            lock (gate)
+            {
+                State.Reset(false);
+            }
+        }
+
+        public void MarkTrackingIncomplete()
+        {
+            lock (gate)
+            {
+                State.TrackingIncomplete = true;
+            }
+        }
+
         public void Process(GameEventMessage message)
         {
             lock (gate)

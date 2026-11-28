@@ -1,4 +1,4 @@
-﻿using LumiTracker.Services;
+using LumiTracker.Services;
 using LumiTracker.ViewModels.Pages;
 using LumiTracker.ViewModels.Windows;
 using LumiTracker.Views.Pages;
@@ -19,6 +19,9 @@ using Wpf.Ui.Appearance;
 using Microsoft.Win32;
 using System.Diagnostics;
 using LumiTracker.Watcher;
+using LumiTracker.Core.Abstractions;
+using LumiTracker.Core.Decks;
+using LumiTracker.Core.State;
 
 namespace LumiTracker
 {
@@ -59,6 +62,18 @@ namespace LumiTracker
 
                 services.AddSingleton<GameWatcher>();
                 services.AddSingleton<GameEventHook>(provider => provider.GetRequiredService<GameWatcher>());
+                services.AddSingleton(provider =>
+                {
+                    var repository = new DeckRepository(Configuration.Current);
+                    repository.ReadFailed += (path, error) => Configuration.Logger.LogError(error, "Failed to read deck data: {Path}", path);
+                    return repository;
+                });
+                services.AddSingleton<DeckPresentationStore>();
+                services.AddSingleton<IDeckSummaryProvider>(provider => provider.GetRequiredService<DeckViewModel>());
+                services.AddSingleton<IDuelRecordSink>(provider => provider.GetRequiredService<DeckViewModel>());
+                services.AddSingleton<MainMatchService>();
+                services.AddSingleton<MatchEventCoordinator>(provider => provider.GetRequiredService<MainMatchService>().Coordinator);
+                services.AddSingleton<IGameEventSource>(provider => provider.GetRequiredService<MatchEventCoordinator>());
 
                 // Main window with navigation
                 services.AddSingleton<INavigationWindow, MainWindow>();
@@ -66,7 +81,14 @@ namespace LumiTracker
 
                 // Deck window
                 services.AddSingleton<IDeckWindow, DeckWindow>();
-                services.AddSingleton<DeckWindowViewModel>();
+                services.AddSingleton(provider =>
+                {
+                    var model = new DeckWindowViewModel(provider.GetRequiredService<IGameEventSource>(),
+                        provider.GetRequiredService<IDeckSummaryProvider>());
+                    provider.GetRequiredService<GameWatcher>().WindowWatcherStart += _ => model.Reset();
+                    provider.GetRequiredService<DeckViewModel>().SnapshotChanged += model.RefreshDeckName;
+                    return model;
+                });
 
                 // Canvas window
                 services.AddSingleton<ICanvasWindow, CanvasWindow>();
@@ -152,7 +174,7 @@ namespace LumiTracker
         /// <summary>
         /// Occurs when the application is closing.
         /// </summary>
-        private async void OnExit(object sender, ExitEventArgs e)
+        private void OnExit(object sender, ExitEventArgs e)
         {
             if (_smokeResources)
             {
@@ -184,7 +206,39 @@ namespace LumiTracker
             var gameWatcher = GetService<GameWatcher>();
             gameWatcher?.Close();
 
-            await _host.StopAsync();
+            var pendingFlushes = new List<Task>();
+            if (GetService<MainMatchService>() is { } matchService)
+            {
+                pendingFlushes.Add(matchService.FlushAsync());
+            }
+            if (GetService<DeckViewModel>() is { } deckViewModel)
+            {
+                pendingFlushes.Add(deckViewModel.FlushPendingSavesAsync());
+            }
+            if (pendingFlushes.Count > 0)
+            {
+                try
+                {
+                    if (!Task.WhenAll(pendingFlushes).Wait(TimeSpan.FromSeconds(5)))
+                    {
+                        Configuration.Logger.LogWarning("[App] Timed out waiting for pending saves during exit.");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Configuration.Logger.LogError(ex, "[App] Failed while flushing pending saves during exit.");
+                }
+            }
+
+            try
+            {
+                using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                Task.Run(() => _host.StopAsync(stopCts.Token)).Wait(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "[App] Failed while stopping host during exit.");
+            }
             _host.Dispose();
 
             if (Configuration.Get<bool>("restart"))
@@ -224,11 +278,15 @@ namespace LumiTracker
             MessageBox.Show($"App error occurred: {e.Exception.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
 
-        private void RunResourceSmoke()
+        private async void RunResourceSmoke()
         {
             int exitCode = 0;
             try
             {
+                LumiTracker.UI.ResourceSmoke.Verify();
+                await LumiTracker.UI.ResourceSmoke.VerifyPresentationAsync();
+                _ = GetService<DeckWindowViewModel>() ?? throw new InvalidOperationException("Missing overlay registration.");
+                _ = GetService<CanvasWindowViewModel>() ?? throw new InvalidOperationException("Missing canvas registration.");
                 if (Resources == null || !Resources.MergedDictionaries.Any(d => d is Wpf.Ui.Markup.ThemesDictionary)
                     || !Resources.MergedDictionaries.Any(d => d is Wpf.Ui.Markup.ControlsDictionary)
                     || TryFindResource("ExpandCollapseToggleButtonStyle") is not Style)

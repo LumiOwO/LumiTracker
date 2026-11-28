@@ -1,15 +1,18 @@
-﻿<Page x:Class="LumiTracker.Views.Pages.DeckPage"
+<Page x:Class="LumiTracker.Views.Pages.DeckPage"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
         xmlns:pages="clr-namespace:LumiTracker.ViewModels.Pages"
-        xmlns:svs="clr-namespace:LumiTracker.Services"
+        xmlns:svs="clr-namespace:LumiTracker.Services;assembly=LumiTracker.UI"
         xmlns:sys="clr-namespace:System;assembly=mscorlib"
         xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-        xmlns:helpers="clr-namespace:LumiTracker.Helpers"
+        xmlns:mainHelpers="clr-namespace:LumiTracker.Helpers"
+        xmlns:helpers="clr-namespace:LumiTracker.Helpers;assembly=LumiTracker.UI"
+        xmlns:sharedModels="clr-namespace:LumiTracker.Models;assembly=LumiTracker.UI"
         xmlns:models="clr-namespace:LumiTracker.Models"
-        xmlns:ctrls="clr-namespace:LumiTracker.Controls"
+        xmlns:mainCtrls="clr-namespace:LumiTracker.Controls"
+        xmlns:ctrls="clr-namespace:LumiTracker.Controls;assembly=LumiTracker.UI"
         xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
         mc:Ignorable="d" 
         d:DesignHeight="450" 
@@ -32,10 +35,10 @@
         <helpers:IsNotNullValueConverter x:Key="IsNotNullValueConverter" />
         <helpers:TrueFalseCondSwitchConverter x:Key="TrueFalseCondSwitchConverter" />
         <helpers:MultiBooleanAndConverter x:Key="MultiBooleanAndConverter" />
-        <helpers:ActionCardViewsConverter x:Key="ActionCardViewsConverter" />
-        <helpers:DeckNameFromBuildStatsConverter x:Key="DeckNameFromBuildStatsConverter" />
+        <mainHelpers:ActionCardViewsConverter x:Key="ActionCardViewsConverter" />
+        <mainHelpers:DeckNameFromBuildStatsConverter x:Key="DeckNameFromBuildStatsConverter" />
         <helpers:IsNullOrWhiteSpaceConverter x:Key="IsNullOrWhiteSpaceConverter" />
-        <helpers:BuildVersionNameConverter x:Key="BuildVersionNameConverter" />
+        <mainHelpers:BuildVersionNameConverter x:Key="BuildVersionNameConverter" />
 
         <SolidColorBrush x:Key="DeckPageBorderBrush" Color="#5aaaaaaa" />
 
@@ -51,7 +54,7 @@
                 From="Black" To="Yellow" Duration="0:0:0.75"/>
         </Storyboard>
 
-        <DataTemplate x:Key="ActionCardViewTemplate" DataType="{x:Type models:ActionCardView}">
+        <DataTemplate x:Key="ActionCardViewTemplate" DataType="{x:Type sharedModels:ActionCardView}">
             <ctrls:ActionCardViewListItem
                 Value="{Binding Path=., Mode=OneWay}"
                 ItemWidth="{Binding ActualWidth,
@@ -475,8 +478,8 @@
                     SizeChanged="OnCurrentVersionComboBoxSizeChanged"
                     >
                 <ComboBox.ItemTemplateSelector>
-                    <helpers:BuildVersionComboBoxSelector>
-                    <helpers:BuildVersionComboBoxSelector.SelectedItemTemplate>
+                    <mainHelpers:BuildVersionComboBoxSelector>
+                    <mainHelpers:BuildVersionComboBoxSelector.SelectedItemTemplate>
                         <DataTemplate DataType="{x:Type models:BuildStats}">
                             <TextBlock
                                 Margin="0,0,0,0"
@@ -498,9 +501,9 @@
                                 </TextBlock.Text>
                             </TextBlock>
                         </DataTemplate>
-                    </helpers:BuildVersionComboBoxSelector.SelectedItemTemplate>
+                    </mainHelpers:BuildVersionComboBoxSelector.SelectedItemTemplate>
 
-                    <helpers:BuildVersionComboBoxSelector.ItemTemplate>
+                    <mainHelpers:BuildVersionComboBoxSelector.ItemTemplate>
                         <DataTemplate DataType="{x:Type models:BuildStats}">
                             <TextBlock
                                 Margin="0,0,0,0"
@@ -522,8 +525,8 @@
                                 </TextBlock.Text>
                             </TextBlock>
                         </DataTemplate>
-                    </helpers:BuildVersionComboBoxSelector.ItemTemplate>
-                    </helpers:BuildVersionComboBoxSelector>
+                    </mainHelpers:BuildVersionComboBoxSelector.ItemTemplate>
+                    </mainHelpers:BuildVersionComboBoxSelector>
                 </ComboBox.ItemTemplateSelector>
                 </ComboBox>
                     
@@ -775,7 +778,7 @@
                     VerticalAlignment="Stretch"
                     BorderThickness="0.7, 0, 0.7, 0.7"
                     />
-                <ctrls:DeckPageDuelHistoryTab
+                <mainCtrls:DeckPageDuelHistoryTab
                     Grid.Row="0"
                     Visibility="{Binding ViewModel.SelectedDeckItem.Stats.Current.DuelRecords.Count, Mode=OneWay,
                         Converter={StaticResource HideNonPositiveIntValueConverter},

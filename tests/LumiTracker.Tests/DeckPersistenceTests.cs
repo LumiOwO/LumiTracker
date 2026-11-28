@@ -56,6 +56,43 @@ namespace LumiTracker.Tests
         }
 
         [Fact]
+        public async Task LegacyEmptyMonthAndMissingMetadataStillLoadAndAcceptRecords()
+        {
+            using var workspace = new TestWorkspace();
+            using var repository = new DeckRepository(workspace.Paths());
+            var build = new DeckBuildData { Guid = Guid.NewGuid(), ShareCode = "fixture" };
+            string dir = Path.Combine(workspace.Paths().DeckBuildsDir, build.Guid.ToString("D"));
+            Directory.CreateDirectory(dir);
+            await File.WriteAllTextAsync(Path.Combine(dir, "202501.json"), "");
+            await File.WriteAllTextAsync(Path.Combine(dir, "202502.json"), RecordsJson);
+            await File.WriteAllTextAsync(Path.Combine(dir, "202503.json"), "invalid legacy month");
+            var failures = new List<string>();
+            repository.ReadFailed += (path, _) => failures.Add(Path.GetFileName(path));
+            Assert.Single((await repository.LoadBuildAsync(build.Guid))!.Records);
+            Assert.Equal(new[] { "202503.json" }, failures);
+            await repository.SaveRecordAsync(build, new DuelRecordData { EndTime = new DateTime(2025, 1, 1) });
+            Assert.Equal(2, (await repository.LoadBuildAsync(build.Guid))!.Records.Count);
+        }
+
+        [Fact]
+        public async Task RemovingLastMonthlyRecordWritesAnEmptyArrayAndKeepsOtherMonths()
+        {
+            using var workspace = new TestWorkspace();
+            using var repository = new DeckRepository(workspace.Paths());
+            var build = new DeckBuildData { Guid = Guid.NewGuid(), ShareCode = "fixture" };
+            var january = new DuelRecordData { EndTime = new DateTime(2025, 1, 31, 23, 59, 59) };
+            var february = new DuelRecordData { EndTime = new DateTime(2025, 2, 1) };
+            await repository.SaveRecordAsync(build, january);
+            await repository.SaveRecordAsync(build, february);
+            await repository.RemoveRecordAsync(build.Guid, january.EndTime);
+            string month = Path.Combine(workspace.Paths().DeckBuildsDir, build.Guid.ToString("D"), "202501.json");
+            Assert.Empty(JArray.Parse(await File.ReadAllTextAsync(month)));
+            Assert.Equal(february.EndTime, Assert.Single((await repository.LoadBuildAsync(build.Guid))!.Records).EndTime);
+            await repository.RemoveRecordAsync(build.Guid, january.EndTime);
+            Assert.Single((await repository.LoadBuildAsync(build.Guid))!.Records);
+        }
+
+        [Fact]
         public async Task RepositoryDateDefaultsUseInjectedPathsWithoutGlobalEnvironment()
         {
             using var workspace = new TestWorkspace();

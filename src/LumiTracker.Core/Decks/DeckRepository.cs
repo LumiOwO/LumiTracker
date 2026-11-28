@@ -8,6 +8,7 @@ namespace LumiTracker.Core.Decks
 {
     public sealed class DeckRepository(IAppPaths paths) : IDisposable
     {
+        public event Action<string, Exception>? ReadFailed;
         private readonly SemaphoreSlim gate = new(1, 1);
         private readonly JsonSerializerSettings settings = new()
         {
@@ -81,12 +82,23 @@ namespace LumiTracker.Core.Decks
             {
                 string dir = Path.Combine(paths.DeckBuildsDir, guid.ToString("D"));
                 string meta = Path.Combine(dir, "meta.json");
-                if (!File.Exists(meta))
+                if (!Directory.Exists(dir))
                 {
                     return null;
                 }
-                var build = JsonConvert.DeserializeObject<DeckBuildData>(await File.ReadAllTextAsync(meta, ct).ConfigureAwait(false), settings)
-                    ?? throw new JsonException("Invalid build metadata.");
+                var build = new DeckBuildData { Guid = guid };
+                if (File.Exists(meta))
+                {
+                    try
+                    {
+                        build = JsonConvert.DeserializeObject<DeckBuildData>(await File.ReadAllTextAsync(meta, ct).ConfigureAwait(false), settings)
+                            ?? throw new JsonException("Invalid build metadata.");
+                    }
+                    catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+                    {
+                        ReadFailed?.Invoke(meta, ex);
+                    }
+                }
                 foreach (string path in Directory.EnumerateFiles(dir, "*.json").Order(StringComparer.Ordinal))
                 {
                     string name = Path.GetFileName(path);
@@ -94,8 +106,17 @@ namespace LumiTracker.Core.Decks
                     {
                         continue;
                     }
-                    var records = JsonConvert.DeserializeObject<List<DuelRecordData>>(await File.ReadAllTextAsync(path, ct).ConfigureAwait(false), settings);
-                    build.Records.AddRange(records ?? []);
+                    try
+                    {
+                        string json = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
+                        var records = string.IsNullOrWhiteSpace(json) ? []
+                            : JsonConvert.DeserializeObject<List<DuelRecordData>>(json, settings);
+                        build.Records.AddRange(records ?? []);
+                    }
+                    catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+                    {
+                        ReadFailed?.Invoke(path, ex);
+                    }
                 }
                 build.Records = build.Records.OrderByDescending(x => x.EndTime).ToList();
                 return build;
@@ -114,11 +135,39 @@ namespace LumiTracker.Core.Decks
                 string dir = Path.Combine(paths.DeckBuildsDir, build.Guid.ToString("D"));
                 await WriteAtomicAsync(Path.Combine(dir, "meta.json"), JsonConvert.SerializeObject(build, Formatting.Indented, settings), ct).ConfigureAwait(false);
                 string path = Path.Combine(dir, record.EndTime.ToString("yyyyMM", CultureInfo.InvariantCulture) + ".json");
-                var records = File.Exists(path)
-                    ? JsonConvert.DeserializeObject<List<DuelRecordData>>(await File.ReadAllTextAsync(path, ct).ConfigureAwait(false), settings) ?? []
-                    : [];
+                string json = File.Exists(path) ? await File.ReadAllTextAsync(path, ct).ConfigureAwait(false) : "";
+                var records = string.IsNullOrWhiteSpace(json) ? []
+                    : JsonConvert.DeserializeObject<List<DuelRecordData>>(json, settings) ?? [];
                 records.Add(record);
                 await WriteAtomicAsync(path, JsonConvert.SerializeObject(records, Formatting.Indented, settings), ct).ConfigureAwait(false);
+            }
+            finally
+            {
+                gate.Release();
+            }
+        }
+
+        public async Task RemoveRecordAsync(Guid guid, DateTime endTime, CancellationToken ct = default)
+        {
+            await gate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                string path = Path.Combine(paths.DeckBuildsDir, guid.ToString("D"),
+                    endTime.ToString("yyyyMM", CultureInfo.InvariantCulture) + ".json");
+                if (!File.Exists(path))
+                {
+                    return;
+                }
+                string json = await File.ReadAllTextAsync(path, ct).ConfigureAwait(false);
+                var records = string.IsNullOrWhiteSpace(json) ? []
+                    : JsonConvert.DeserializeObject<List<DuelRecordData>>(json, settings) ?? [];
+                int index = records.FindIndex(x => x.EndTime == endTime);
+                if (index >= 0)
+                {
+                    records.RemoveAt(index);
+                    await WriteAtomicAsync(path, JsonConvert.SerializeObject(records, Formatting.Indented, settings), ct)
+                        .ConfigureAwait(false);
+                }
             }
             finally
             {

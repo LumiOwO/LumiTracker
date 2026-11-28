@@ -1,10 +1,9 @@
-﻿using LumiTracker.Config;
-using LumiTracker.Watcher;
+using LumiTracker.Config;
+using LumiTracker.Core.Decks;
 using Microsoft.Extensions.Logging;
 using System.Collections.ObjectModel;
 using Newtonsoft.Json;
 using Swordfish.NET.Collections;
-using System.IO;
 using System.ComponentModel;
 using System.Diagnostics;
 
@@ -263,8 +262,8 @@ namespace LumiTracker.Models
     {
         [ObservableProperty]
         public ELoadState _loadState = ELoadState.NotLoaded;
-        private SpinLock _loadStateLock = new SpinLock();
-        public ref SpinLock LoadStateLock { get => ref _loadStateLock; }
+        public SemaphoreSlim LoadGate { get; } = new(1, 1);
+        private readonly DeckRepository repository;
         public bool IsLoading => (LoadState == ELoadState.Loading);
         public bool IsLoaded => (LoadState == ELoadState.Loaded);
 
@@ -324,29 +323,27 @@ namespace LumiTracker.Models
         [ObservableProperty]
         private MatchupStats _summaryAfterImport = new(-1, -1, -1);
 
-        private BuildStats(BuildEdit edit, Guid guid, int[] cards)
+        private BuildStats(BuildEdit edit, Guid guid, int[] cards, DeckRepository repository)
         {
+            this.repository = repository;
             Edit = edit;
             Guid = guid;
             Cards = cards;
             CharacterIds = new List<int>(cards[..3]);
         }
 
-        private BuildStats()
+        private BuildStats(DeckRepository repository)
         {
+            this.repository = repository;
             Edit = new BuildEdit(null) { ShareCode = "", CreatedAt = DateTime.MinValue };
         }
 
-        // Build stats with the same guid should be use the same reference
-        private static Dictionary<Guid, BuildStats> GBuildStats = [];
-        private static SpinLock GBuildStatsLock = new SpinLock();
-
-        public static BuildStats Create(BuildEdit? edit)
+        public static BuildStats Create(BuildEdit? edit, DeckRepository repository)
         {
             if (edit == null)
             {
                 // Empty BuildStats should not occupy guid
-                return new BuildStats();
+                return new BuildStats(repository);
             }
 
             Guid guid = Guid.Empty;
@@ -366,16 +363,7 @@ namespace LumiTracker.Models
             }
             Debug.Assert(guid != Guid.Empty);
 
-            using var guard = new SpinLockGuard(ref GBuildStatsLock);
-            if (GBuildStats.TryGetValue(guid, out BuildStats? stats))
-            {
-                Debug.Assert(stats != null);
-                return stats;
-            }
-
-            stats = new BuildStats(edit, guid, cards);
-            GBuildStats.Add(guid, stats);
-            return stats;
+            return new BuildStats(edit, guid, cards, repository);
         }
 
         public async Task LoadDataAsync()
@@ -394,44 +382,8 @@ namespace LumiTracker.Models
             }
             ActionCards = new ObservableCollection<ActionCardView>(views);
 
-            List<DuelRecord> records = [];
-            string dataDir = Path.Combine(Configuration.DeckBuildsDir, Guid.ToString());
-            if (Directory.Exists(dataDir))
-            {
-                foreach (var filePath in Directory.GetFiles(dataDir, "*.json"))
-                {
-                    // Extract just the filename
-                    var filename = Path.GetFileName(filePath);
-                    // Filter
-                    if (!(
-                        filename.Length == 11 &&        // Total length of "YYYYMM.json"
-                        filename.EndsWith(".json") &&   // Ends with ".json"
-                        filename[..6].All(char.IsDigit) // First 6 characters are digits
-                        ))
-                    {
-                        continue;
-                    }
-
-                    try
-                    {
-                        // Read and parse each JSON file
-                        string fileContent = await File.ReadAllTextAsync(filePath);
-                        if (!string.IsNullOrWhiteSpace(fileContent))
-                        {
-                            var curRecords = JsonConvert.DeserializeObject<List<DuelRecord>>(fileContent);
-                            if (curRecords == null)
-                            {
-                                throw new Exception("Failed to parse json.");
-                            }
-                            records.AddRange(curRecords);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        Configuration.Logger.LogError($"Error when parsing {filePath}: {ex.Message}");
-                    }
-                }
-            }
+            var build = await repository.LoadBuildAsync(Guid);
+            var records = build?.Records.Select(DeckPresentationMapper.ToRecord).ToList() ?? [];
 
             foreach (var record in records)
             {
@@ -442,106 +394,39 @@ namespace LumiTracker.Models
 
         public void AddRecord(DuelRecord record)
         {
-            AddRecordToStats(record, AllMatchupStats, MatchupStatsAfterImport);
             DuelRecords.Insert(0, record);
+            Recalculate();
         }
 
         public void RemoveRecord(DuelRecord record)
         {
-            if (!DuelRecords.Remove(record))
-            {
-                Configuration.Logger.LogError($"[RemoveRecord] Failed to find the target record.");
-                return;
-            }
-            RemoveRecordFromStats(record, AllMatchupStats, MatchupStatsAfterImport);
+            DuelRecords.Remove(record);
+            Recalculate();
         }
 
         public void SetRecords(List<DuelRecord> records)
         {
-            ConcurrentObservableSortedSet<MatchupStats> allStats   = new (MatchupStatsComparer);
-            ConcurrentObservableSortedSet<MatchupStats> afterStats = new (MatchupStatsComparer);
-            foreach (var record in records)
-            {
-                AddRecordToStats(record, allStats, afterStats);
-            }
-            AllMatchupStats         = allStats;
-            MatchupStatsAfterImport = afterStats;
             DuelRecords = new ObservableCollection<DuelRecord>(records.OrderByDescending(x => x.EndTime));
+            Recalculate();
         }
 
-        private void AddRecordToStats(DuelRecord record, 
-            ConcurrentObservableSortedSet<MatchupStats> allStats, ConcurrentObservableSortedSet<MatchupStats> afterStats)
+        private void Recalculate()
         {
-            MatchupStats stats = record.GetStats();
-            string key = stats.Key;
-            var cids = stats.OpCharacters;
-
-            MatchupStats? all = allStats.FirstOrDefault(m => m.Key == key);
-            if (all == null)
+            var result = DeckStatsCalculator.Calculate(DuelRecords.Select(DeckPresentationMapper.ToData), Edit.CreatedAt);
+            var all = new ConcurrentObservableSortedSet<MatchupStats>(MatchupStatsComparer);
+            foreach (var stats in result.All)
             {
-                all = new MatchupStats(cids[0], cids[1], cids[2]);
+                all.Add(DeckPresentationMapper.ToStats(stats));
             }
-            else
+            var after = new ConcurrentObservableSortedSet<MatchupStats>(MatchupStatsComparer);
+            foreach (var stats in result.AfterImport)
             {
-                // Need to remove from OrderedSet, or the order will not update
-                allStats.Remove(all);
+                after.Add(DeckPresentationMapper.ToStats(stats));
             }
-            all.AddStats(stats);
-            allStats.Add(all);
-            Summary.AddStats(stats);
-
-            if (!record.Expired)
-            {
-                MatchupStats? after = afterStats.FirstOrDefault(m => m.Key == key);
-                if (after == null)
-                {
-                    after = new MatchupStats(cids[0], cids[1], cids[2]);
-                }
-                else
-                {
-                    // Need to remove from OrderedSet, or the order will not update
-                    afterStats.Remove(after);
-                }
-                after.AddStats(stats);
-                afterStats.Add(after);
-                SummaryAfterImport.AddStats(stats);
-            }
-        }
-
-        private void RemoveRecordFromStats(DuelRecord record,
-            ConcurrentObservableSortedSet<MatchupStats> allStats, ConcurrentObservableSortedSet<MatchupStats> afterStats)
-        {
-            MatchupStats stats = record.GetStats();
-            string key = stats.Key;
-
-            MatchupStats? all = allStats.FirstOrDefault(m => m.Key == key);
-            if (all == null)
-            {
-                Configuration.Logger.LogError($"[RemoveRecordFromStats] Failed to find the target record.");
-                return;
-            }
-
-            // Need to remove from OrderedSet, or the order will not update
-            allStats.Remove(all);
-            all.RemoveStats(stats);
-            allStats.Add(all);
-            Summary.RemoveStats(stats);
-
-            if (!record.Expired)
-            {
-                MatchupStats? after = afterStats.FirstOrDefault(m => m.Key == key);
-                if (after == null)
-                {
-                    // Not found in afterStats
-                    return;
-                }
-
-                // Need to remove from OrderedSet, or the order will not update
-                afterStats.Remove(after);
-                after.RemoveStats(stats);
-                afterStats.Add(after);
-                SummaryAfterImport.RemoveStats(stats);
-            }
+            AllMatchupStats = all;
+            MatchupStatsAfterImport = after;
+            Summary = DeckPresentationMapper.ToStats(result.Summary);
+            SummaryAfterImport = DeckPresentationMapper.ToStats(result.SummaryAfterImport);
         }
     }
 }

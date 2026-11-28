@@ -8,4 +8,21 @@
     <ProjectReference Include="../LumiTracker.Core/LumiTracker.Core.csproj" />
     <ProjectReference Include="../LumiTracker.Config/LumiTracker.Config.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Xaml.Behaviors.Wpf" Version="1.1.77" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
+    <PackageReference Include="Swordfish.NET.CollectionsV3" Version="3.3.12" />
+    <PackageReference Include="WPF-UI" Version="3.0.5" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.0 " />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.2.2 " />
+    <PackageReference Include="WPF-UI.Tray" Version="3.0.4" />
+  </ItemGroup>
+  <ItemGroup>
+    <Page Remove="Styles/SharedStyles.xaml" />
+    <Resource Include="Styles/SharedStyles.xaml" />
+    <Resource Include="Assets/LumiTracker.png" />
+    <Resource Include="Assets/wechat.png" />
+    <Resource Include="Assets/alipay.png" />
+    <Resource Include="Assets/welcome%40LEMP!KA.jpg" />
+  </ItemGroup>
 </Project>

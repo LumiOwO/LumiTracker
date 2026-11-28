@@ -1,4 +1,4 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Config;
 using LumiTracker.OB.ViewModels.Pages;
 using LumiTracker.OB.ViewModels.Windows;
 using LumiTracker.OB.Views.Pages;
@@ -184,11 +184,13 @@ namespace LumiTracker.OB
             MessageBox.Show($"App error occurred: {e.Exception.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
 
-        private void RunResourceSmoke()
+        private async void RunResourceSmoke()
         {
             int exitCode = 0;
             try
             {
+                LumiTracker.UI.ResourceSmoke.Verify();
+                await LumiTracker.UI.ResourceSmoke.VerifyPresentationAsync();
                 if (Resources == null || !Resources.MergedDictionaries.Any(d => d is Wpf.Ui.Markup.ThemesDictionary)
                     || !Resources.MergedDictionaries.Any(d => d is Wpf.Ui.Markup.ControlsDictionary)
                     || TryFindResource("ExpandCollapseToggleButtonStyle") is not Style)

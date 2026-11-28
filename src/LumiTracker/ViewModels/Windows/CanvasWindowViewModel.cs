@@ -1,11 +1,12 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 
 using LumiTracker.Config;
 using LumiTracker.Services;
 using System.Windows.Data;
 using LumiTracker.Helpers;
 using System.Windows.Media;
-using LumiTracker.Watcher;
+using LumiTracker.Core.Abstractions;
+using Newtonsoft.Json.Linq;
 
 namespace LumiTracker.ViewModels.Windows
 {
@@ -47,16 +48,24 @@ namespace LumiTracker.ViewModels.Windows
 
         private ERatioType RatioType { get; set; } = ERatioType.E16_9;
 
-        private GameEventHook _hook;
+        private IGameEventSource _hook;
 
-        public CanvasWindowViewModel(GameEventHook hook)
+        public CanvasWindowViewModel(IGameEventSource hook)
         {
             var binding = LocalizationExtension.Create("CanvasWindowTitle");
             binding.Converter = new OverlayWindowTitleNameConverter();
             BindingOperations.SetBinding(CanvasWindowTitle, LocalizationTextItem.TextProperty, binding);
 
             _hook = hook;
-            _hook.ActiveIndices += OnActiveIndices;
+            _hook.EventReceived += message =>
+            {
+                if (message.Event == EGameEvent.ActiveIndices)
+                {
+                    int my = message.Data["my"].Value<int>();
+                    int op = message.Data["op"].Value<int>();
+                    Application.Current?.Dispatcher.InvokeAsync(() => OnActiveIndices(my, op));
+                }
+            };
 
             // Debug: display task region on client rect
             // for (int i = 0; i < 6; i++)
@@ -85,7 +94,7 @@ namespace LumiTracker.ViewModels.Windows
 
         public void AddElement(OverlayElement element)
         {
-            Application.Current.Dispatcher.Invoke(() =>
+            Application.Current.Dispatcher.InvokeAsync(() =>
             {
                 Elements.Add(element);
             });
@@ -96,7 +105,7 @@ namespace LumiTracker.ViewModels.Windows
             var element = Elements.FirstOrDefault(e => e.ElementName == name);
             if (element != null)
             {
-                Application.Current.Dispatcher.Invoke(() =>
+                Application.Current.Dispatcher.InvokeAsync(() =>
                 {
                     Elements.Remove(element);
                 });

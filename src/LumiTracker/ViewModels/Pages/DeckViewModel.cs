@@ -1,9 +1,8 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Config;
 using LumiTracker.Models;
 using LumiTracker.Services;
-using LumiTracker.Watcher;
-using System.IO;
-using System.Text;
+using LumiTracker.Core.Abstractions;
+using LumiTracker.Core.Decks;
 using System.Diagnostics;
 using System.Windows.Input;
 using System.Windows.Data;
@@ -63,6 +62,7 @@ namespace LumiTracker.ViewModels.Pages
     public partial class DeckStatistics : ObservableObject
     {
         private DeckInfo Info { get; }
+        private readonly DeckRepository repository;
 
         [ObservableProperty]
         private BuildStats _total;
@@ -79,22 +79,23 @@ namespace LumiTracker.ViewModels.Pages
         public BuildStats SelectedBuildVersion => 
             AllBuildStats[Math.Clamp(Info.CurrentVersionIndex ?? 0, 0, AllBuildStats.Count - 1)];
 
-        public DeckStatistics(DeckInfo info)
+        public DeckStatistics(DeckInfo info, DeckPresentationStore store)
         {
             Info = info;
+            repository = store.Repository;
             Info.PropertyChanged += OnDeckInfoPropertyChanged;
 
-            var first = BuildStats.Create(Info.Edit);
+            var first = store.Create(Info.Edit);
             _allBuildStats.Add(first);
             if (info.EditVersions != null)
             {
                 foreach (BuildEdit edit in info.EditVersions)
                 {
-                    var stats = BuildStats.Create(edit);
+                    var stats = store.Create(edit);
                     _allBuildStats.Add(stats);
                 }
             }
-            _total   = BuildStats.Create(null);
+            _total   = store.Create(null);
             _current = _allBuildStats[0];
         }
 
@@ -119,114 +120,75 @@ namespace LumiTracker.ViewModels.Pages
 
         public async Task AsyncLoadTotal()
         {
-            bool earlyReturn = SpinLockGuard.Scope(ref Total.LoadStateLock, () =>
-            {
-                if (Total.LoadState >= ELoadState.Loading) return true;
-                Total.LoadState = ELoadState.Loading;
-                return false;
-            });
-            if (earlyReturn) return;
-
+            await Total.LoadGate.WaitAsync();
             try
             {
-                Configuration.Logger.LogDebug($"[AsyncLoadTotal] Begin to load Total...");
-                var tasks = new List<Task>();
-                for (int i = 0; i < AllBuildStats.Count; i++)
+                if (Total.IsLoaded)
                 {
-                    tasks.Add(AsyncLoadAt(i));
+                    return;
                 }
-                await Task.WhenAll(tasks);
-
-                List<DuelRecord> records = [];
-                foreach (BuildStats stats in AllBuildStats)
+                Total.LoadState = ELoadState.Loading;
+                await Task.WhenAll(Enumerable.Range(0, AllBuildStats.Count).Select(AsyncLoadAt));
+                if (AllBuildStats.Any(x => !x.IsLoaded))
                 {
-                    records.AddRange(stats.DuelRecords);
+                    throw new InvalidOperationException("A build could not be loaded.");
                 }
-                Total.SetRecords(records);
-
-                SpinLockGuard.Scope(ref Total.LoadStateLock, () =>
-                {
-                    Total.LoadState = ELoadState.Loaded;
-                });
-
-                Configuration.Logger.LogDebug($"[AsyncLoadTotal] Total loaded.");
+                Total.SetRecords(AllBuildStats.SelectMany(x => x.DuelRecords).ToList());
+                Total.LoadState = ELoadState.Loaded;
             }
             catch (Exception ex)
             {
-                Configuration.Logger.LogError($"[AsyncLoadTotal] Failed to load Total. {ex.Message}");
-                SpinLockGuard.Scope(ref Total.LoadStateLock, () =>
-                {
-                    Total.LoadState = ELoadState.NotLoaded;
-                });
+                Total.LoadState = ELoadState.NotLoaded;
+                Configuration.Logger.LogError(ex, "Failed to load total deck statistics.");
+            }
+            finally
+            {
+                Total.LoadGate.Release();
             }
         }
 
         public async Task AsyncLoadAt(int index)
         {
             BuildStats stats = AllBuildStats[index];
-            bool earlyReturn = SpinLockGuard.Scope(ref stats.LoadStateLock, () =>
-            {
-                if (stats.LoadState >= ELoadState.Loading) return true;
-                stats.LoadState = ELoadState.Loading;
-                return false;
-            });
-            if (earlyReturn) return;
-
+            await stats.LoadGate.WaitAsync();
             try
             {
-                Configuration.Logger.LogDebug($"[AsyncLoadAt({index})] Begin to load BuildStats {stats.Guid.ToString()}...");
-                await stats.LoadDataAsync();
-
-                SpinLockGuard.Scope(ref stats.LoadStateLock, () =>
+                if (stats.IsLoaded)
                 {
-                    stats.LoadState = ELoadState.Loaded;
-                });
-                Configuration.Logger.LogDebug($"[AsyncLoadAt({index})] BuildStats loaded.");
+                    return;
+                }
+                stats.LoadState = ELoadState.Loading;
+                await stats.LoadDataAsync();
+                stats.LoadState = ELoadState.Loaded;
             }
             catch (Exception ex)
             {
-                Configuration.Logger.LogError($"[AsyncLoadAt({index})] Failed to load BuildStat. {ex.Message}");
-                SpinLockGuard.Scope(ref stats.LoadStateLock, () =>
-                {
-                    stats.LoadState = ELoadState.NotLoaded;
-                });
+                stats.LoadState = ELoadState.NotLoaded;
+                Configuration.Logger.LogError(ex, "Failed to load deck statistics.");
+            }
+            finally
+            {
+                stats.LoadGate.Release();
             }
         }
 
         public async Task AddRecord(DuelRecord record)
         {
-            BuildStats stats = SelectedBuildVersion;
+            var stats = SelectedBuildVersion;
+            await AsyncLoadAt(AllBuildStats.IndexOf(stats));
+            await repository.SaveRecordAsync(new DeckBuildData { Guid = stats.Guid, ShareCode = stats.Edit.ShareCode },
+                DeckPresentationMapper.ToData(record));
+            AddPersistedRecord(stats, record);
+        }
 
-            // Add record to current
-            bool loaded = SpinLockGuard.Scope(ref stats.LoadStateLock, () =>
+        public void AddPersistedRecord(BuildStats stats, DuelRecord record)
+        {
+            record.Expired = record.EndTime <= stats.Edit.CreatedAt;
+            if (stats.IsLoaded)
             {
-                return stats.LoadState == ELoadState.Loaded;
-            });
-            if (!loaded)
-            {
-                Configuration.Logger.LogError("[AddRecord] Try to add a record, but the build is not loaded!");
-                return;
+                stats.AddRecord(record);
             }
-
-            record.Expired = (record.EndTime <= stats.Edit.CreatedAt);
-            stats.AddRecord(record);
-            try
-            {
-                await SaveRecordToDisk(record, stats);
-            }
-            catch (Exception ex)
-            {
-                Configuration.Logger.LogError($"[AddRecord] Failed to save record to disk: {ex.Message}");
-            }
-
-
-            // Add record to total if Total loaded
-            bool totalLoaded = SpinLockGuard.Scope(ref Total.LoadStateLock, () =>
-            {
-                return Total.LoadState == ELoadState.Loaded;
-            });
-
-            if (totalLoaded)
+            if (Total.IsLoaded)
             {
                 Total.AddRecord(record);
             }
@@ -234,162 +196,21 @@ namespace LumiTracker.ViewModels.Pages
 
         public async Task RemoveRecord(DuelRecord record)
         {
-            BuildStats stats = SelectedBuildVersion;
-
-            // Remove record from current
-            bool loaded = SpinLockGuard.Scope(ref stats.LoadStateLock, () =>
-            {
-                return stats.LoadState == ELoadState.Loaded;
-            });
-            if (!loaded)
-            {
-                Configuration.Logger.LogError("[RemoveRecord] Try to remove a record, but the build is not loaded!");
-                return;
-            }
-
-            stats.RemoveRecord(record);
+            var stats = SelectedBuildVersion;
             try
             {
-                await RemoveRecordFromDisk(record, stats);
+                await repository.RemoveRecordAsync(stats.Guid, record.EndTime);
             }
             catch (Exception ex)
             {
-                Configuration.Logger.LogError($"[RemoveRecord] Failed to remove record from disk: {ex.Message}");
+                Configuration.Logger.LogError(ex, "Failed to remove duel record.");
+                return;
             }
-
-
-            // Remove record from total if Total loaded
-            bool totalLoaded = SpinLockGuard.Scope(ref Total.LoadStateLock, () =>
-            {
-                return Total.LoadState == ELoadState.Loaded;
-            });
-
-            if (totalLoaded)
+            stats.RemoveRecord(record);
+            if (Total.IsLoaded)
             {
                 Total.RemoveRecord(record);
             }
-        }
-
-        private async Task SaveRecordToDisk(DuelRecord target, BuildStats stats)
-        {
-            string dataDir = Path.Combine(Configuration.DeckBuildsDir, stats.Guid.ToString());
-            if (!Directory.Exists(dataDir))
-            {
-                Directory.CreateDirectory(dataDir);
-            }
-            // Create the meta file if not exist
-            // Note: Maybe more informations in meta
-            string metaPath = Path.Combine(dataDir, "meta.json");
-            // if (!File.Exists(metaPath)) // Always update meta, so the sharecode will always be the latest
-            {
-                try
-                {
-                    var meta = new
-                    {
-                        sharecode = stats.Edit.ShareCode,
-                        guid = stats.Guid,
-                    };
-
-                    using (var stream = new FileStream(metaPath, FileMode.Create, FileAccess.Write, FileShare.None))
-                    using (var writer = new StreamWriter(stream, Encoding.UTF8, leaveOpen: true))
-                    using (var jsonWriter = new CustomJsonTextWriter(writer, indented: true))
-                    {
-                        var serializer = JsonSerializer.CreateDefault();
-                        await Task.Run(() => serializer.Serialize(jsonWriter, meta));
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Configuration.Logger.LogError($"[SaveRecordToDisk] Failed to save meta file for deck build {stats.Guid}: {ex.Message}");
-                }
-            }
-
-            // Open the json file in append mode
-            string jsonPath = Path.Combine(dataDir, $"{DateTime.Now:yyyyMM}.json");
-            using (var stream = new FileStream(jsonPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
-            {
-                bool empty = (stream.Length == 0);
-                if (!empty)
-                {
-                    // Move back to overwrite the closing bracket ']'
-                    stream.Seek(-1, SeekOrigin.End);
-                }
-
-                using (var writer = new StreamWriter(stream, Encoding.UTF8, leaveOpen: true))
-                using (var jsonWriter = new CustomJsonTextWriter(writer, indented: true))
-                {
-                    if (empty)
-                    {
-                        // File is empty, start a new JSON array
-                        await writer.WriteLineAsync("[");
-                    }
-                    else
-                    {
-                        await writer.WriteLineAsync(",");
-                    }
-                    var serializer = JsonSerializer.CreateDefault();
-                    serializer.Serialize(jsonWriter, target);
-                    await writer.WriteLineAsync();
-                    await writer.WriteAsync("]");
-                }
-            }
-            Configuration.Logger.LogDebug("[SaveRecordToDisk] Record saved to disk.");
-        }
-
-        private async Task RemoveRecordFromDisk(DuelRecord target, BuildStats stats)
-        {
-            string dataDir = Path.Combine(Configuration.DeckBuildsDir, stats.Guid.ToString());
-            string filename = $"{target.EndTime:yyyyMM}.json";
-            string jsonPath = Path.Combine(dataDir, filename);
-            if (!File.Exists(jsonPath))
-            {
-                Configuration.Logger.LogError($"[RemoveRecordFromDisk] Failed to find {stats.Guid}/{filename}");
-                return;
-            }
-
-            List<DuelRecord>? records = null;
-            try
-            {
-                // Read and parse the json file
-                string fileContent = await File.ReadAllTextAsync(jsonPath);
-                records = JsonConvert.DeserializeObject<List<DuelRecord>>(fileContent);
-            }
-            catch (Exception ex)
-            {
-                Configuration.Logger.LogError($"[RemoveRecordFromDisk] Error when parsing json: {ex.Message}");
-            }
-            if (records == null)
-            {
-                Configuration.Logger.LogError($"[RemoveRecordFromDisk] Failed to load {stats.Guid}/{filename}");
-                return;
-            }
-
-            int index = records.FindIndex(x => x.EndTime == target.EndTime);
-            if (index == -1)
-            {
-                Configuration.Logger.LogError($"[RemoveRecordFromDisk] Failed to find the target record in {stats.Guid}/{filename}");
-                return;
-            }
-            records.RemoveAt(index);
-
-            // Overwrite the json file
-            using (var stream = new FileStream(jsonPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            using (var writer = new StreamWriter(stream, Encoding.UTF8, leaveOpen: true))
-            using (var jsonWriter = new CustomJsonTextWriter(writer, indented: true))
-            {
-                var serializer = JsonSerializer.CreateDefault();
-
-                bool first = true;
-                foreach (var record in records)
-                {
-                    await writer.WriteLineAsync(first ? "[" : ",");
-                    first = false;
-                    serializer.Serialize(jsonWriter, record);
-                    await writer.WriteLineAsync();
-                }
-                if (!first) await writer.WriteAsync("]");
-            }
-            Configuration.Logger.LogDebug("[RemoveRecordFromDisk] Record saved to disk.");
         }
 
         private void OnDeckInfoPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -444,10 +265,10 @@ namespace LumiTracker.ViewModels.Pages
         [ObservableProperty]
         private bool _isActive = false;
 
-        public DeckItem(DeckInfo deckInfo)
+        public DeckItem(DeckInfo deckInfo, DeckPresentationStore store)
         {
             _info  = deckInfo;
-            _stats = new DeckStatistics(deckInfo);
+            _stats = new DeckStatistics(deckInfo, store);
         }
 
         public void LoadCurrent()
@@ -460,7 +281,7 @@ namespace LumiTracker.ViewModels.Pages
 
     public delegate void OnBuildVersionListChangedCallback(DeckItem? SelectedDeckItem);
 
-    public partial class DeckViewModel : ObservableObject, INavigationAware
+    public partial class DeckViewModel : ObservableObject, INavigationAware, IDeckSummaryProvider, IDuelRecordSink
     {
         [ObservableProperty]
         private ObservableCollection<DeckItem> _deckItems = [];
@@ -487,9 +308,19 @@ namespace LumiTracker.ViewModels.Pages
 
         private StyledContentDialogService? ContentDialogService;
 
-        public DeckViewModel(ISnackbarService? snackbarService, StyledContentDialogService? contentDialogService)
+        private readonly DeckPresentationStore store;
+        private readonly object _saveSync = new();
+        private Task _pendingDeckSave = Task.CompletedTask;
+        public event Action? SnapshotChanged;
+        private DeckSummarySnapshot snapshot = DeckSummarySnapshot.Empty;
+        private IReadOnlyDictionary<Guid, string> _buildShareCodes = new Dictionary<Guid, string>();
+
+        public DeckSummarySnapshot GetSnapshot() => Volatile.Read(ref snapshot);
+
+        public DeckViewModel(ISnackbarService? snackbarService, StyledContentDialogService? contentDialogService,
+            DeckPresentationStore store)
         {
-            // DeckUtils.SortingTest();
+            this.store = store;
             /////////////////////////
             // Services
             SnackbarService = snackbarService;
@@ -541,6 +372,10 @@ namespace LumiTracker.ViewModels.Pages
             );
 
             LoadDeckInformations();
+            DeckItems.CollectionChanged += (_, _) => RefreshSnapshot();
+            SelectedCurrentVersionIndexChanged += _ => RefreshSnapshot();
+            BuildVersionListChanged += _ => RefreshSnapshot();
+            RefreshSnapshot();
         }
 
         partial void OnSelectedIndexChanged(int oldValue, int newValue)
@@ -571,7 +406,7 @@ namespace LumiTracker.ViewModels.Pages
                 return;
             }
 
-            Application.Current.Dispatcher.Invoke(async () =>
+            Application.Current.Dispatcher.InvokeAsync(async () =>
             {
                 await DeckItems[ActiveDeckIndex].Stats.AddRecord(record);
             });
@@ -609,70 +444,164 @@ namespace LumiTracker.ViewModels.Pages
             SelectedDeckItem.Info.CurrentVersionIndex = CurrentVersionIndex;
         }
 
-        private static readonly string UserDecksDescPath = Path.Combine(Configuration.ConfigDir, "decks.json");
         public void LoadDeckInformations()
         {
-            if (!File.Exists(UserDecksDescPath))
-            {
-                return;
-            }
-
             try
             {
-                var userDecksDesc = Configuration.LoadJObject(UserDecksDescPath);
-                if (userDecksDesc.Count == 0)
+                var data = store.Repository.LoadDecksAsync().GetAwaiter().GetResult();
+                foreach (var item in DeckItems)
                 {
-                    throw new Exception("Loaded an empty desc file.");
+                    item.Info.PropertyChanged -= OnDeckInfoPropertyChanged;
                 }
-
-                List<DeckItem> deckItems = new ();
-                foreach (var jItem in (userDecksDesc["decks"] as JArray)!)
+                DeckItems.Clear();
+                foreach (var item in data)
                 {
-                    DeckInfo info = jItem.ToObject<DeckInfo>()!;
-                    info.Edit = jItem.ToObject<BuildEdit>()!;
-                    // set parent of all edits
-                    info.Edit.Info = info;
-                    foreach (var edit in (info.EditVersions ?? []))
-                    {
-                        edit.Info = info;
-                    }
-
+                    var info = DeckPresentationMapper.ToInfo(item);
                     info.PropertyChanged += OnDeckInfoPropertyChanged;
-                    deckItems.Add(new DeckItem(info));
+                    DeckItems.Add(new DeckItem(info, store));
                 }
-                DeckItems = new ObservableCollection<DeckItem>(deckItems);
-
-                // no longer need active index save & load
-                // int active = (int)userDecksDesc["active"]!;
-                // ActiveDeckIndex = Math.Clamp(active, -1, DeckItems.Count - 1);
-                // SelectedIndex = ActiveDeckIndex;
+                RefreshSnapshot();
             }
             catch (Exception ex)
             {
-                Configuration.Logger.LogError($"Failed to load user decks: {ex.Message}");
+                Configuration.Logger.LogError(ex, "Failed to load user decks.");
             }
         }
 
         public void SaveDeckInformations()
         {
-            List<JObject> deckInfos = [];
-            foreach (var item in DeckItems)
+            RefreshSnapshot();
+            var payload = DeckItems.Select(x => DeckPresentationMapper.ToData(x.Info)).ToArray();
+            lock (_saveSync)
             {
-                JObject deckInfo = new JObject();
-                deckInfo.Merge(JObject.FromObject(item.Info.Edit));
-                deckInfo.Merge(JObject.FromObject(item.Info));
-                deckInfos.Add(deckInfo);
+                Task previous = _pendingDeckSave;
+                _pendingDeckSave = SaveDecksAfterAsync(previous, payload);
+            }
+        }
+
+        private async Task SaveDecksAfterAsync(Task previous, DeckInfoData[] payload)
+        {
+            try
+            {
+                await previous.ConfigureAwait(false);
+                await store.Repository.SaveDecksAsync(payload).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "Failed to save user decks.");
+            }
+        }
+
+        public Task FlushPendingSavesAsync()
+        {
+            lock (_saveSync)
+            {
+                return _pendingDeckSave;
+            }
+        }
+
+        private void RefreshSnapshot()
+        {
+            var entries = new List<DeckSummary>();
+            var shareCodes = new Dictionary<Guid, string>();
+            for (int index = 0; index < DeckItems.Count; index++)
+            {
+                var item = DeckItems[index];
+                int selected = item.Info.CurrentVersionIndex ?? 0;
+                var versions = item.Stats.AllBuildStats;
+                foreach (var versionBuild in versions)
+                {
+                    if (versionBuild.Guid != Guid.Empty && !shareCodes.ContainsKey(versionBuild.Guid))
+                    {
+                        shareCodes[versionBuild.Guid] = versionBuild.Edit.ShareCode;
+                    }
+                }
+                string selectedKey = selected >= 0 && selected < versions.Count
+                    ? DeckCoreUtils.CharacterIdsToKey(versions[selected].CharacterIds)
+                    : DeckCoreUtils.UnknownCharactersKey;
+                foreach (int version in Enumerable.Range(0, versions.Count)
+                    .OrderByDescending(x => x == selected).ThenByDescending(x => x))
+                {
+                    var build = versions[version];
+                    if (build.Cards.Length == 33 && DeckCoreUtils.CharacterIdsToKey(build.CharacterIds) == selectedKey)
+                    {
+                        entries.Add(new DeckSummary(build.CharacterIds, build.Cards.Skip(3), build.Edit.ShareCode,
+                            build.Edit.Name, index, version, item.Info.LastModified));
+                    }
+                }
+            }
+            Volatile.Write(ref _buildShareCodes, shareCodes);
+            Volatile.Write(ref snapshot, new DeckSummarySnapshot(entries));
+            SnapshotChanged?.Invoke();
+        }
+
+        public async Task SaveAsync(Guid buildId, DuelRecordData record, CancellationToken ct = default)
+        {
+            var shareCodes = Volatile.Read(ref _buildShareCodes);
+            if (!shareCodes.TryGetValue(buildId, out string? shareCode))
+            {
+                return;
             }
 
-            Configuration.SaveJObject(JObject.FromObject(new
+            // Persist off the UI thread so synchronous shutdown flushes cannot deadlock.
+            await store.Repository.SaveRecordAsync(new DeckBuildData { Guid = buildId, ShareCode = shareCode }, record, ct)
+                .ConfigureAwait(false);
+
+            var dispatcher = Application.Current?.Dispatcher;
+            if (dispatcher != null && !dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
             {
-                decks = deckInfos,
-            }), UserDecksDescPath);
+                _ = dispatcher.InvokeAsync(() => ApplyPersistedRecordToUiAsync(buildId, record));
+            }
+        }
+
+        private async Task ApplyPersistedRecordToUiAsync(Guid buildId, DuelRecordData record)
+        {
+            try
+            {
+                var matches = DeckItems.SelectMany(item => item.Stats.AllBuildStats
+                    .Where(build => build.Guid == buildId).Select(build => (item.Stats, Build: build))).ToArray();
+                if (matches.Length == 0)
+                {
+                    return;
+                }
+
+                foreach (var match in matches)
+                {
+                    if (match.Build.IsLoading)
+                    {
+                        int buildIndex = match.Stats.AllBuildStats.IndexOf(match.Build);
+                        if (buildIndex >= 0)
+                        {
+                            await match.Stats.AsyncLoadAt(buildIndex);
+                        }
+                    }
+                }
+
+                var build = matches[0].Build;
+                var view = DeckPresentationMapper.ToRecord(record);
+                view.Expired = view.EndTime <= build.Edit.CreatedAt;
+                if (build.IsLoaded && !build.DuelRecords.Any(x => x.EndTime == view.EndTime))
+                {
+                    build.AddRecord(view);
+                }
+                foreach (var stats in matches.Select(x => x.Stats).Distinct())
+                {
+                    if (stats.Total.IsLoaded && !stats.Total.DuelRecords.Any(x => x.EndTime == view.EndTime))
+                    {
+                        stats.Total.AddRecord(view);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "Failed to update UI after saving duel record.");
+            }
         }
 
         private bool DisableAutoSaveWhenDeckInfoChanged { get; set; } = false;
         private void OnDeckInfoPropertyChanged(object? sender, PropertyChangedEventArgs e)
         {
+            RefreshSnapshot();
             if (e.PropertyName == nameof(DeckInfo.LastModified))
             {
                 return;
@@ -704,7 +633,7 @@ namespace LumiTracker.ViewModels.Pages
                 },
             };
             info.PropertyChanged += OnDeckInfoPropertyChanged;
-            DeckItems.Add(new DeckItem(info));
+            DeckItems.Add(new DeckItem(info, store));
             SelectedIndex = DeckItems.Count - 1;
             SaveDeckInformations();
         }
@@ -762,7 +691,7 @@ namespace LumiTracker.ViewModels.Pages
             {
                 item.Info.EditVersions = [edit];
             }
-            item.Stats.AllBuildStats.Add(BuildStats.Create(edit));
+            item.Stats.AllBuildStats.Add(store.Create(edit));
             item.Info.CurrentVersionIndex = item.Stats.AllBuildStats.Count - 1;
 
             DisableAutoSaveWhenDeckInfoChanged = false;

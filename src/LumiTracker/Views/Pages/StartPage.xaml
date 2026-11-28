@@ -1,4 +1,4 @@
-﻿<Page
+<Page
     x:Class="LumiTracker.Views.Pages.StartPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
@@ -6,9 +6,9 @@
     xmlns:local="clr-namespace:LumiTracker.Views.Pages"
     xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
-    xmlns:svs="clr-namespace:LumiTracker.Services"
+    xmlns:svs="clr-namespace:LumiTracker.Services;assembly=LumiTracker.UI"
     xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
-    xmlns:helpers="clr-namespace:LumiTracker.Helpers"
+    xmlns:helpers="clr-namespace:LumiTracker.Helpers;assembly=LumiTracker.UI"
     Title="StartPage"
     d:DataContext="{d:DesignInstance local:StartPage,
                                      IsDesignTimeCreatable=False}"

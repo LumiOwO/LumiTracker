@@ -1,6 +1,6 @@
 using LumiTracker.Core.Protocol;
 using LumiTracker.Config;
-using LumiTracker.Watcher;
+
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 using System.Collections.Concurrent;
@@ -135,7 +135,8 @@ namespace LumiTracker.OB.Services
                 Configuration.Logger.LogInformation($"Client is trying to connect, Guid: {clientId}");
 
                 // Check if the client ID is valid
-                client = GetOrCreateClient(clientId, guidStr, tcp, stream);
+                client = await Application.Current.Dispatcher.InvokeAsync(
+                    () => GetOrCreateClient(clientId, guidStr, tcp, stream)).Task.ConfigureAwait(false);
                 if (client != null)
                 {
                     // Connection accepted
@@ -241,7 +242,14 @@ namespace LumiTracker.OB.Services
             {
                 if (!_connectedClients.TryGetValue(clientId, out client)) return;
                 client.Close();
-                client.Info!.Connected = false;
+                var info = client.Info;
+                Application.Current.Dispatcher.InvokeAsync(() =>
+                {
+                    if (info != null)
+                    {
+                        info.Connected = false;
+                    }
+                });
             }
         }
 
