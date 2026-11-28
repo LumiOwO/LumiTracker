@@ -70,75 +70,13 @@ namespace LumiTracker.Config
 
     public static class RegionUtils
     {
-        private static readonly Vec4f[,] _Regions;
-        public static bool Loaded { get; set; } = false;
-
-        static RegionUtils()
+        public static bool Loaded
         {
-            _Regions = new Vec4f[
-                (int)ERatioType.NumRatioTypes,
-                (int)ERegionType.NumRegionTypes
-            ];
-
-            var json = Configuration.LoadJObject(Path.Combine(Configuration.AssetsDir, "regions.json"));
-            if (json == null)
-            {
-                Configuration.Logger.LogError("[RegionUtils] Failed to load regions.json");
-                return;
-            }
-
-            try
-            {
-                for (ERatioType ratio = 0; ratio < ERatioType.NumRatioTypes; ratio++)
-                {
-                    if (!json.TryGetValue(ratio.ToString(), out JToken? innerToken)) continue;
-                    JObject? innerJson = innerToken as JObject;
-                    if (innerJson == null) continue;
-
-                    for (ERegionType region = 0; region < ERegionType.NumRegionTypes; region++)
-                    {
-                        if (!innerJson.TryGetValue(region.ToString(), out JToken? valuesToken)) continue;
-
-                        float[] values = valuesToken.ToObject<float[]>() ?? [];
-                        _Regions[(int)ratio, (int)region] = new Vec4f(values);
-                    }
-                }
-
-                Loaded = true;
-            }
-            catch (Exception ex)
-            {
-                Configuration.Logger.LogError($"[RegionUtils] Failed to parse regions.json: {ex.Message}");
-            }
+            get => Configuration.Current.Regions.Loaded;
+            set => Configuration.Current.Regions.Loaded = value;
         }
 
-        public static ERatioType GetRatioType(int clientWidth, int clientHeight)
-        {
-            const double EPSILON = 0.005;
-            double ratio = (double)clientWidth / clientHeight;
-
-            if (Math.Abs(ratio - 16.0 / 9) < EPSILON)
-                return ERatioType.E16_9;
-            else if (Math.Abs(ratio - 16.0 / 10) < EPSILON)
-                return ERatioType.E16_10;
-            else if (Math.Abs(ratio - 64.0 / 27) < EPSILON)
-                return ERatioType.E64_27;
-            else if (Math.Abs(ratio - 43.0 / 18) < EPSILON)
-                return ERatioType.E43_18;
-            else if (Math.Abs(ratio - 12.0 / 5) < EPSILON)
-                return ERatioType.E12_5;
-
-            Configuration.Logger.LogDebug($"[GetRatioType] Current client rect's ratio is unsupported: {clientWidth} / {clientHeight} = {ratio}");
-            return ERatioType.E16_9; // Default
-        }
-
-        public static Vec4f Get(ERatioType ratioType, ERegionType regionType)
-        {
-            Debug.Assert(ratioType < ERatioType.NumRatioTypes && regionType < ERegionType.NumRegionTypes);
-            return _Regions[(int)ratioType, (int)regionType];
-        }
+        public static ERatioType GetRatioType(int clientWidth, int clientHeight) => Configuration.Current.Regions.GetRatioType(clientWidth, clientHeight);
+        public static Vec4f Get(ERatioType ratioType, ERegionType regionType) => Configuration.Current.Regions.Get(ratioType, regionType);
     }
 }
-
-
-

@@ -156,7 +156,7 @@ namespace LumiTracker.Services
             return styledDialog;
         }
 
-        private readonly string noticesUrl = $"https://gitee.com/LumiOwO/LumiTracker-Beta/raw/master/notices.md";
+        private readonly string noticesUrl = Configuration.Constants.NoticesUrl;
         private async Task<StyledContentDialog?> GetNoticesDialog()
         {
             string body = "";

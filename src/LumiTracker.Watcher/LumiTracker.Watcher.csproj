@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <UseWPF>false</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <Version>$(VersionNumber)</Version>
@@ -27,8 +28,8 @@
     <ProjectReference Include="..\LumiTracker.Config\LumiTracker.Config.csproj" />
   </ItemGroup>
 
-  <Target Name="PreBuild" BeforeTargets="PreBuildEvent">
-    <Exec Command="if not exist &quot;$(TargetDir)watcher&quot; (&#xD;&#xA;    mklink /j $(TargetDir)watcher $(ProjectDir)watcher&#xD;&#xA;)&#xD;&#xA;&#xD;&#xA;if not exist &quot;$(TargetDir)python&quot; (&#xD;&#xA;    mklink /j $(TargetDir)python $(SolutionDir)python&#xD;&#xA;)" />
+  <Target Name="PreBuild" BeforeTargets="PreBuildEvent" Condition="'$(CreateRuntimeJunctions)' == 'true'">
+    <Exec Command="if not exist &quot;$(TargetDir)watcher&quot; mklink /j &quot;$(TargetDir)watcher&quot; &quot;$(ProjectDir)watcher&quot;" />
+    <Exec Command="if not exist &quot;$(TargetDir)python&quot; mklink /j &quot;$(TargetDir)python&quot; &quot;$(RepoRoot)python&quot;" />
   </Target>
-
 </Project>

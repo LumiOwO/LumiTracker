@@ -1,0 +1,169 @@
+param(
+    [string]$BaselineReport,
+    [ValidateSet('fast', 'all')][string]$Suite = 'fast',
+    [switch]$Benchmark,
+    [ValidateRange(1, 2147483647)][int]$Repeat = 1,
+    [switch]$CompareSubset,
+    [switch]$SkipBuild,
+    [switch]$CheckClean
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+if ($BaselineReport) { $BaselineReport = [IO.Path]::GetFullPath($BaselineReport) }
+
+function Invoke-Checked {
+    param([string]$Executable, [string[]]$Arguments, [int[]]$Accepted = @(0))
+    Write-Host ('> ' + $Executable + ' ' + ($Arguments -join ' '))
+    & $Executable @Arguments
+    if ($LASTEXITCODE -notin $Accepted) { throw "$Executable exited with code $LASTEXITCODE" }
+}
+
+function Find-MSBuild {
+    $command = Get-Command MSBuild.exe -ErrorAction SilentlyContinue
+    if ($command -and [Diagnostics.FileVersionInfo]::GetVersionInfo($command.Source).FileMajorPart -eq 17) {
+        return $command.Source
+    }
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (Test-Path -LiteralPath $vswhere) {
+        $found = & $vswhere -latest -version '[17.0,18.0)' -products '*' -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe'
+        if ($LASTEXITCODE -eq 0 -and $found) { return @($found)[0] }
+    }
+    throw 'Visual Studio 2022 MSBuild.exe was not found via PATH or vswhere.'
+}
+
+function Get-AppOutputSnapshot {
+    $snapshot = @{}
+    foreach ($configuration in @('Debug', 'Release')) {
+        $pattern = Join-Path $repoRoot "bin\x64\$configuration\LumiTrackerApp-*"
+        foreach ($app in @(Get-ChildItem -Path $pattern -Directory -ErrorAction SilentlyContinue)) {
+            foreach ($entry in @(Get-ChildItem -LiteralPath $app.FullName -Force -ErrorAction SilentlyContinue)) {
+                $length = if ($entry -is [IO.FileInfo]) { $entry.Length } else { -1 }
+                $isLink = (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+                $snapshot[$entry.FullName] = "$length|$($entry.LastWriteTimeUtc.Ticks)|$isLink"
+            }
+        }
+    }
+    return $snapshot
+}
+
+function Assert-TestIsolation {
+    param([hashtable]$BeforeAppSnapshot)
+    $testDlls = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'bin\tests') -Filter LumiTracker.Tests.dll -Recurse -File)
+    if ($testDlls.Count -eq 0) { throw 'Missing isolated test output under bin\tests.' }
+    foreach ($configuration in @('Debug', 'Release')) {
+        $apps = @(Get-ChildItem -Path (Join-Path $repoRoot "bin\x64\$configuration\LumiTrackerApp-*") -Directory -ErrorAction SilentlyContinue)
+        foreach ($app in $apps) {
+            $leaked = @(Get-ChildItem -LiteralPath $app.FullName -File | Where-Object {
+                $_.Name -eq 'LumiTracker.Tests.dll' -or $_.Name -like 'xunit.*.dll'
+            })
+            if ($leaked.Count) { throw "Test assemblies leaked into $($app.FullName): $($leaked.Name -join ', ')" }
+        }
+    }
+    $afterSnapshot = Get-AppOutputSnapshot
+    if ($null -ne $BeforeAppSnapshot) {
+        foreach ($key in $afterSnapshot.Keys) {
+            if (-not $BeforeAppSnapshot.ContainsKey($key)) {
+                throw "Isolated test build created unexpected entry in app output: $key"
+            }
+            if ($BeforeAppSnapshot[$key] -ne $afterSnapshot[$key]) {
+                throw "Isolated test build modified app output entry: $key"
+            }
+        }
+    }
+    $junctions = @(Get-ChildItem -LiteralPath (Join-Path $repoRoot 'bin\tests') -Recurse -Force |
+        Where-Object { $_.Attributes -band [IO.FileAttributes]::ReparsePoint })
+    if ($junctions.Count) { throw 'Test outputs contain runtime junctions.' }
+    Write-Host 'Test output isolation: PASS'
+}
+
+function Invoke-ResourceSmoke {
+    $smokeRoot = Join-Path $repoRoot ('agent\temp\smoke-resources\' + [Guid]::NewGuid().ToString('N'))
+    $oldDataRoot = $env:LUMITRACKER_DATA_ROOT
+    $oldInstanceId = $env:LUMITRACKER_INSTANCE_ID
+    try {
+        foreach ($configuration in @('Debug', 'Release')) {
+            $apps = @(Get-ChildItem -Path (Join-Path $repoRoot "bin\x64\$configuration\LumiTrackerApp-*") -Directory)
+            if ($apps.Count -ne 1) { throw "Expected one $configuration application directory; found $($apps.Count)." }
+            foreach ($name in @('LumiTrackerApp.exe', 'LumiTrackerOB.exe')) {
+                $env:LUMITRACKER_DATA_ROOT = Join-Path $smokeRoot "$configuration-$name"
+                $env:LUMITRACKER_INSTANCE_ID = [Guid]::NewGuid().ToString('N')
+                $executable = Join-Path $apps[0].FullName $name
+                if (-not (Test-Path -LiteralPath $executable)) { throw "Missing $executable" }
+                $process = Start-Process -FilePath $executable -ArgumentList '--smoke-resources' -WorkingDirectory $apps[0].FullName -WindowStyle Hidden -PassThru
+                if (-not $process.WaitForExit(60000)) {
+                    $process.Kill()
+                    $process.WaitForExit()
+                    throw "$configuration $name resource smoke timed out."
+                }
+                if ($process.ExitCode -ne 0) { throw "$configuration $name resource smoke exited $($process.ExitCode)." }
+                $process.Dispose()
+                Write-Host "$configuration $name --smoke-resources: PASS"
+            }
+        }
+    }
+    finally {
+        $env:LUMITRACKER_DATA_ROOT = $oldDataRoot
+        $env:LUMITRACKER_INSTANCE_ID = $oldInstanceId
+        $allowedRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'agent\temp\smoke-resources')) + [IO.Path]::DirectorySeparatorChar
+        if (-not [IO.Path]::GetFullPath($smokeRoot).StartsWith($allowedRoot, [StringComparison]::OrdinalIgnoreCase)) {
+            throw 'Refusing to remove a smoke directory outside agent/temp/smoke-resources.'
+        }
+        if (Test-Path -LiteralPath $smokeRoot) { Remove-Item -LiteralPath $smokeRoot -Recurse -Force }
+    }
+}
+
+Push-Location -LiteralPath $repoRoot
+try {
+    if (-not $SkipBuild) {
+        $msbuild = Find-MSBuild
+        foreach ($configuration in @('Debug', 'Release')) {
+            Invoke-Checked $msbuild @('LumiTracker.sln', '/restore', '/m', "/p:Configuration=$configuration", '/p:Platform=x64', '/verbosity:minimal')
+        }
+    }
+    $beforeAppSnapshot = Get-AppOutputSnapshot
+    Invoke-Checked 'dotnet' @('test', 'tests\LumiTracker.Tests\LumiTracker.Tests.csproj', '-p:Configuration=Debug', '-p:Platform=x64', '-p:LumiTestBuild=true', '--verbosity', 'normal')
+    Assert-TestIsolation -BeforeAppSnapshot $beforeAppSnapshot
+    Invoke-ResourceSmoke
+
+    $python = Join-Path $repoRoot 'python\python.exe'
+    $pipeline = 'src\LumiTracker.Watcher\watcher\test\run_pipeline.py'
+    Invoke-Checked $python @('-E', '-B', 'src\LumiTracker.Watcher\watcher\test\pipeline\test_pipeline.py')
+    Invoke-Checked $python @('-E', '-B', $pipeline, 'validate', '--all')
+    $arguments = @('-E', '-B', $pipeline, 'run', '--suite', $Suite)
+    if ($Benchmark) { $arguments += @('--benchmark', '--repeat', [string]$Repeat) }
+    Write-Host ('> ' + $python + ' ' + ($arguments -join ' '))
+    # Stage 1A emits one JSON report to stdout and its human summary to stderr.
+    $reportJson = & $python @arguments
+    if ($LASTEXITCODE -notin @(0, 3)) { throw "Stage 1A run exited with code $LASTEXITCODE" }
+    $report = ($reportJson -join "`n") | ConvertFrom-Json
+    $results = @($report.results)
+    if ($results.Count -eq 0) { throw "Stage 1A suite '$Suite' produced zero results." }
+    $disallowed = @($results | Where-Object { $_.status -notin @('PASS', 'XFAIL', 'OBSERVED') })
+    if ($disallowed.Count -gt 0) {
+        $summary = ($disallowed | ForEach-Object { "$($_.id)=$($_.status)" }) -join ', '
+        throw "Stage 1A suite '$Suite' reported disallowed statuses: $summary"
+    }
+    $reportPath = Join-Path $report.run_dir 'report.json'
+    Write-Host "Stage 1A report: $reportPath"
+    if ($BaselineReport) {
+        $compare = @('-E', '-B', 'cicd\compare_runs.py', '--base', $BaselineReport, '--target', $reportPath)
+        if ($CompareSubset -or $Suite -eq 'fast') { $compare += '--allow-subset' }
+        if (-not $Benchmark) { $compare += '--skip-latency' }
+        Invoke-Checked $python $compare
+    }
+    if ($CheckClean) {
+        $status = & git status --porcelain
+        if ($LASTEXITCODE -ne 0) { throw 'git status failed.' }
+        if ($status) { throw "Working tree is not clean:`n$($status -join "`n")" }
+    }
+    Write-Host 'Milestone verification: PASS'
+}
+catch {
+    Write-Error $_ -ErrorAction Continue
+    exit 1
+}
+finally {
+    Pop-Location
+}

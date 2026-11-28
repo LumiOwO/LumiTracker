@@ -7,6 +7,15 @@ namespace LumiTracker
 {
     public class AppSingleInstanceGuard
     {
+        private static string InstanceName
+        {
+            get
+            {
+                string? id = Environment.GetEnvironmentVariable("LUMITRACKER_INSTANCE_ID");
+                return Configuration.AppName + (string.IsNullOrEmpty(id) ? "" : "_" + id);
+            }
+        }
+
         private Mutex? mutex = null;
 
         private Application? App = null;
@@ -18,7 +27,7 @@ namespace LumiTracker
             App = app;
 
             bool createdNew;
-            mutex = new Mutex(true, Configuration.AppName, out createdNew);
+            mutex = new Mutex(true, InstanceName, out createdNew);
             if (!createdNew)
             {
                 // Application is already running
@@ -36,7 +45,7 @@ namespace LumiTracker
         {
             try
             {
-                using (NamedPipeClientStream client = new NamedPipeClientStream(".", "Pipe_" + Configuration.AppName, PipeDirection.Out))
+                using (NamedPipeClientStream client = new NamedPipeClientStream(".", "Pipe_" + InstanceName, PipeDirection.Out))
                 {
                     client.Connect(1000); // Try to connect for 1 second
                     using (StreamWriter writer = new StreamWriter(client))
@@ -55,7 +64,7 @@ namespace LumiTracker
         {
             while (true)
             {
-                using (NamedPipeServerStream server = new NamedPipeServerStream("Pipe_" + Configuration.AppName, PipeDirection.In))
+                using (NamedPipeServerStream server = new NamedPipeServerStream("Pipe_" + InstanceName, PipeDirection.In))
                 {
                     await server.WaitForConnectionAsync();
 

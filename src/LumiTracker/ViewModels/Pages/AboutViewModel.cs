@@ -1,4 +1,5 @@
-﻿using Wpf.Ui.Controls;
+﻿using LumiTracker.UI.Services;
+using Wpf.Ui.Controls;
 using LumiTracker.Config;
 
 namespace LumiTracker.ViewModels.Pages
@@ -29,13 +30,13 @@ namespace LumiTracker.ViewModels.Pages
         [RelayCommand]
         public async Task OnLocateLogFile()
         {
-            await Configuration.RevealInExplorerAsync(Configuration.LogFilePath);
+            await ShellHelper.RevealInExplorerAsync(Configuration.LogFilePath);
         }
 
         [RelayCommand]
         public async Task OnLocateAppDir()
         {
-            await Configuration.RevealInExplorerAsync(Configuration.AppDir);
+            await ShellHelper.RevealInExplorerAsync(Configuration.AppDir);
         }
     }
 }

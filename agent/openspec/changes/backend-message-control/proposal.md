@@ -1,3 +1,5 @@
+Status: Absorbed by [code-structure-refactor](../code-structure-refactor/proposal.md).
+
 # Stage 2a: Reliable backend messaging, unified control, and frontend/OB isolation
 
 Status: proposed follow-up design (code-audited; sequenced right after Stage 1A on frozen recognition logic). Implementation is not yet authorized.

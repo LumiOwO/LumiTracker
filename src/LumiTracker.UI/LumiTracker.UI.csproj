@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../LumiTracker.Core/LumiTracker.Core.csproj" />
+    <ProjectReference Include="../LumiTracker.Config/LumiTracker.Config.csproj" />
+  </ItemGroup>
+</Project>

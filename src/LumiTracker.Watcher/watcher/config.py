@@ -18,6 +18,8 @@ def dict_to_simplenamespace(d):
 _data = None
 with open("assets/config.json", 'r', encoding='utf-8') as f:
     _data = json.load(f)
+for _key, _value in {"DEBUG": False, "DEBUG_SAVE": False, "debug_dir": "temp", "cards_dir": "cards"}.items():
+    _data.setdefault(_key, _value)
 cfg = dict_to_simplenamespace(_data)
 
 import logging

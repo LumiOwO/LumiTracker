@@ -1,7 +1,4 @@
 {
-  "DEBUG": true,
-  "DEBUG_SAVE": false,
-  "debug_dir": "temp",
   "LOG_INTERVAL": 10,
   "proc_watch_interval": 1,
   "frame_limit": 50,
@@ -30,18 +27,17 @@
   "assets_dir": "assets",
   "database_dir": "assets/database",
   "db_filename": "db.json",
-  "cards_dir": "cards",
   "hash_size": 10,
   "threshold": 26,
   "strict_threshold": 19,
   "ann_metric": "hamming",
   "ann_n_trees": 20,
   "lang": "FollowSystem",
-  "closing_behavior": "Quit",
+  "closing_behavior": "Minimize",
   "theme": "Dark",
   "client_type": "YuanShen",
   "capture_type": "BitBlt",
-  "show_ui_outside": true,
+  "show_ui_outside": false,
   "show_closing_dialog": true,
   "check_updates_on_startup": true,
   "subscribe_to_beta_updates": false,
@@ -49,5 +45,22 @@
   "deck_window_width_ratio": 0.18,
   "deck_window_height_ratio": 0.47,
   "ob_host": "",
-  "ob_port": 25251
+  "ob_port": 25251,
+  "update_feeds": {
+    "release_meta_url": "https://gitee.com/api/v5/repos/LumiOwO/LumiTracker/releases/latest",
+    "release_packages_url": "https://github.com/LumiOwO/LumiTracker/releases/download/Packages",
+    "beta_meta_url": "https://gitee.com/api/v5/repos/LumiOwO/LumiTracker-Beta/releases/latest",
+    "beta_packages_url": "https://github.com/LumiOwO/LumiTracker/releases/download/Packages-Beta",
+    "ghproxy_url": "https://gitee.com/LumiOwO/LumiTracker-Beta/raw/master/ghproxy.txt",
+    "download_test_md5": "18b5491df4f3abef7dfc25f52f508d58"
+  },
+  "notices_url": "https://gitee.com/LumiOwO/LumiTracker-Beta/raw/master/notices.md",
+  "tracked_cards": [
+    "CalledInForCleanup",
+    "UnderseaTreasure",
+    "AwakenMyKindred",
+    "ForbiddenKnowledge",
+    "BonecrunchersEnergyBlock",
+    "TaroumarusSavings"
+  ]
 }

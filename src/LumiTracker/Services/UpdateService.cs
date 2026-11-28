@@ -279,13 +279,13 @@ namespace LumiTracker.Services
             ContentDialogService.ClearUpdateDialog();
         }
 
-        private readonly string releaseMetaUrl     = $"https://gitee.com/api/v5/repos/LumiOwO/LumiTracker/releases/latest";
+        private readonly string releaseMetaUrl     = Configuration.Constants.UpdateFeeds.ReleaseMetaUrl;
 
-        private readonly string releasePackagesUrl = $"https://github.com/LumiOwO/LumiTracker/releases/download/Packages";
+        private readonly string releasePackagesUrl = Configuration.Constants.UpdateFeeds.ReleasePackagesUrl;
         
-        private readonly string betaMetaUrl        = $"https://gitee.com/api/v5/repos/LumiOwO/LumiTracker-Beta/releases/latest";
+        private readonly string betaMetaUrl        = Configuration.Constants.UpdateFeeds.BetaMetaUrl;
 
-        private readonly string betaPackagesUrl    = $"https://github.com/LumiOwO/LumiTracker/releases/download/Packages-Beta";
+        private readonly string betaPackagesUrl    = Configuration.Constants.UpdateFeeds.BetaPackagesUrl;
 
         private readonly HttpClient mainClient;
 
@@ -694,7 +694,7 @@ namespace LumiTracker.Services
             }
         }
 
-        private readonly string ghproxyUrl = $"https://gitee.com/LumiOwO/LumiTracker-Beta/raw/master/ghproxy.txt";
+        private readonly string ghproxyUrl = Configuration.Constants.UpdateFeeds.GhproxyUrl;
 
         private async Task<string> GetBestDownloadUrl(bool isBeta)
         {
@@ -787,7 +787,7 @@ namespace LumiTracker.Services
                         md5.TransformFinalBlock(buffer, 0, 0);
 
                         string hash = UpdateUtils.HashBytesToString(md5.Hash);
-                        success = string.Equals(hash, "18b5491df4f3abef7dfc25f52f508d58", StringComparison.OrdinalIgnoreCase);
+                        success = string.Equals(hash, Configuration.Constants.UpdateFeeds.DownloadTestMd5, StringComparison.OrdinalIgnoreCase);
                     }
                 }
                 else

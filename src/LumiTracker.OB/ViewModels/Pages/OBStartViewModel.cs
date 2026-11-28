@@ -1,4 +1,5 @@
-﻿using LumiTracker.Config;
+﻿using LumiTracker.UI.Services;
+using LumiTracker.Config;
 using Microsoft.Extensions.Logging;
 using LumiTracker.OB.Services;
 using Swordfish.NET.Collections;
@@ -144,20 +145,20 @@ namespace LumiTracker.OB.ViewModels.Pages
         [RelayCommand]
         public async Task OnLocateLogFile()
         {
-            await Configuration.RevealInExplorerAsync(Configuration.LogFilePath);
+            await ShellHelper.RevealInExplorerAsync(Configuration.LogFilePath);
         }
 
         [RelayCommand]
         public async Task OnLocateAppDir()
         {
-            await Configuration.RevealInExplorerAsync(Configuration.AppDir);
+            await ShellHelper.RevealInExplorerAsync(Configuration.AppDir);
         }
 
         [RelayCommand]
         private async Task OnOpenClientDataDir(string guid)
         {
             string dir = Path.Combine(Configuration.OBWorkingDir, guid);
-            await Configuration.RevealInExplorerAsync(dir);
+            await ShellHelper.RevealInExplorerAsync(dir);
         }
     }
 }

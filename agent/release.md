@@ -38,7 +38,7 @@ Follow [the card workflow](scripts/README.md) through runtime generation. The `c
 
 The agreed version-update workflow is CSV-first: update and review CSVs, manually synchronize changes to the collaborative online Excel workbook, download it again, then export in isolation and require zero CSV differences against the reviewed pre-export snapshot. This checks synchronization, not game-data correctness, and does not require the intended version changes to disappear from Git diff. Follow the [synchronization checkpoint](scripts/README.md#3-synchronize-the-collaborative-workbook); dataset users have additional schema and procedure details in their separate `cards/README.md`.
 
-`cards/generate.py` exports the local workbook; it does not synchronize online. The legacy `dev_assets/[2] update_database.bat` invokes spreadsheet generation before runtime generation and can overwrite unreconciled CSV changes. Use the explicit steps and human checkpoints in the card guide. Spreadsheet-first updating is the historical workflow; online synchronization and round-trip verification are currently supervised manual steps.
+`cards/generate.py` exports the local workbook; it does not synchronize online. The legacy `[2] update_database.bat` has been removed; it combined spreadsheet export with runtime generation and could overwrite unreconciled CSV changes. Use the explicit steps and human checkpoints in the card guide. Spreadsheet-first updating is the historical workflow; online synchronization and round-trip verification are currently supervised manual steps.
 
 [Directory.Build.props](../Directory.Build.props) defines `VersionNumber`, `BetaNumber` and `PatchNumber`. The informational version and output directory include the base version and optional beta suffix; `PatchNumber` is assembly metadata rather than part of the output directory name. [AppVersion](../src/LumiTracker.Config/Version.cs) and [Configuration](../src/LumiTracker.Config/Configuration.cs) determine the running version.
 
@@ -54,14 +54,24 @@ The existing solution build command, using Release for distribution, is:
 msbuild .\LumiTracker.sln /restore /m /p:Configuration=Release /p:Platform=x64
 ```
 
-From a shell where `msbuild` is not on PATH, use Visual Studio Developer PowerShell or the installed VS 2022 `MSBuild.exe` directly. Building the solution supplies `SolutionDir`. A direct project invocation must supply the absolute repository root with a trailing directory separator as `SolutionDir`; output paths and custom hooks depend on it.
+From a shell where `msbuild` is not on PATH, use Visual Studio Developer PowerShell or the installed VS 2022 `MSBuild.exe` directly. Managed projects use `RepoRoot` from `Directory.Build.props`. Build the native launcher through the solution. Run `cicd/verify.ps1` for automated build, isolated xUnit, WPF resource, and Stage 1A checks; interactive acceptance remains separate.
 
 For command-line publishing, the existing main project target is `Publish`, with `Configuration=Release`, `Platform=x64` and `PublishProfile=publish-x64`. The [publish profile](../src/LumiTracker/Properties/PublishProfiles/publish-x64.pubxml) is framework-dependent (`SelfContained=false`). [The main project](../src/LumiTracker/LumiTracker.csproj) then invokes `PublishOB` and `CopyFiles` to:
 
 1. Publish OB alongside the main application in `publish/LumiTracker/LumiTrackerApp-<InformationalVersion>/`.
 2. Replace staged watcher/Python/assets directories with copies from the build output.
-3. Run [publish_reset_config.py](../dev_assets/publish_reset_config.py) on the staged main/OB configs to apply release defaults.
+3. Copy the shipped main/OB configs, which already contain published defaults. `publish_reset_config.py` is removed; Publish does not rewrite source or staged settings.
 4. Copy launcher, INI, utility scripts and README files into the distribution layout.
+
+For isolated staging, pass a trailing-separator `PublishDir` under `agent/temp/`; the main target forwards `PublishDir`, `Configuration`, `Platform`, `VersionNumber`, `BetaNumber`, and `PatchNumber` into OB Publish. For example:
+
+```powershell
+$staging = Join-Path $PWD 'agent/temp/publish-smoke/LumiTracker/LumiTrackerApp-1.3.15/'
+msbuild LumiTracker.sln /restore /p:Configuration=Release /p:Platform=x64
+msbuild src/LumiTracker/LumiTracker.csproj /t:Publish /p:Configuration=Release /p:Platform=x64 /p:VersionNumber=1.3.15 "/p:PublishDir=$staging"
+```
+
+Keep the existing native launcher toolchain available; no launcher source/project changes are part of M1. Never stage into another worktree or modify `_shared`.
 
 Publishing here means preparing local files, not uploading. It changes staging contents. The build output has junctions to source/runtime directories; those are not independent copies.
 
@@ -73,7 +83,7 @@ The documented commands and build targets were reviewed against the project conf
 
 ## Packaging Contract
 
-[package.py](../dev_assets/package.py) uses tooling Python with `py7zr`, `sortedcontainers` and `tqdm`; see [tooling initialization](README.md#optional-maintenance-and-test-tools). Full packaging also needs Inno Setup at the path configured in the script; that path is machine-specific and must be checked on another machine. It reads `publish/LumiTracker/` and writes artifacts under `publish/`. The full batch wrapper invokes normal mode; `dev_assets/[3] package_patch_only.bat` passes `skip_full`.
+[package.py](../cicd/packaging/package.py) uses tooling Python with `py7zr`, `sortedcontainers` and `tqdm`; see [tooling initialization](README.md#optional-maintenance-and-test-tools). Full packaging needs Inno Setup: discovery uses `--iscc`, then `INNO_SETUP_COMPILER`, PATH, and the standard Program Files (x86)/Program Files Inno Setup 6 locations, in that order. Missing scripts/compiler or compiler failure stops packaging; compiler exit codes propagate. It reads `publish/LumiTracker/` and writes artifacts under `publish/`. The full batch wrapper invokes normal mode; `cicd/packaging/package_patch_only.bat` passes `skip_full`.
 
 | Artifact | Contents or purpose |
 | --- | --- |
@@ -82,7 +92,7 @@ The documented commands and build targets were reviewed against the project conf
 | `Package-Patch-<id>.zip` | Remaining versioned app files, including database/indexes, watcher, configs and app binaries |
 | `Package-<type>-<id>-<size>-<checksum>.txt` | Empty attachment whose filename carries package identity, ZIP byte size and ZIP MD5 checksum |
 | `LumiTracker_v<version>.7z` | Full portable distribution |
-| `LumiTracker_v<version>_Setup.exe` | Installer produced with [setup.iss](../dev_assets/setup.iss) |
+| `LumiTracker_v<version>_Setup.exe` | Installer produced with [setup.iss](../cicd/packaging/setup.iss) |
 
 Assets and Patch IDs are MD5s derived from the ordered file-content hashes; they are distinct from the ZIP checksum. New Python packages use an MD5 fingerprint of sorted relative paths and content hashes, excluding regenerable bytecode. Reusing an existing Python package preserves its original ID, including legacy IDs that counted caches. Full mode writes all three IDs into the staged `LumiTracker.ini` before making the portable archive and invoking Inno Setup. `skip_full` still processes all three update package types and metadata; it skips that INI update, the portable archive and the installer.
 
@@ -95,17 +105,17 @@ The comparison reads the published Python files and streams meaningful ZIP entri
 If multiple baselines have matching contents but different IDs, select the previously released package explicitly. The explicit option also supports a baseline outside the publish directory; a reused ZIP and its metadata are copied into publish without changing their bytes:
 
 ```powershell
-python -B dev_assets/package.py publish --python-baseline 'D:\releases\Package-Python-<id>.zip'
-python -B dev_assets/package.py publish skip_full --python-baseline 'D:\releases\Package-Python-<id>.zip'
+python -B cicd/packaging/package.py publish --python-baseline 'agent/temp/baseline/Package-Python-<id>.zip'
+python -B cicd/packaging/package.py publish skip_full --python-baseline 'agent/temp/baseline/Package-Python-<id>.zip'
 ```
 
 Both batch wrappers forward these optional arguments and propagate failure exit codes. An explicitly selected baseline must exist and validate. If it differs meaningfully from the staged runtime, a new package is generated and the differences are reported. New Python ZIPs omit regenerable caches. Keep the baseline ZIP and matching metadata available for subsequent builds; no persistent fingerprint cache is used.
 
 Current limitations to check:
 
-- The packager selects the first `LumiTrackerApp*` directory encountered. Ensure staging identifies the intended version; it does not automatically select the newest.
+- The packager rejects zero or ambiguous `LumiTrackerApp*` directories. Use `--version <version>` to select exactly `LumiTrackerApp-<version>`. Version parsing uses the basename, so hyphenated worktree paths are supported.
 - Old artifacts can remain in `publish/`. Their presence alone does not show that the current run succeeded.
-- The Inno Setup path is machine-specific in `package.py`. Missing compiler/script or compiler failure may only print an error, so confirm the expected installer was produced.
+- `--repo-root` defaults to the packager's repository root and locates `cicd/packaging/setup.iss`; it is independent of the staging directory. `--python-baseline` accepts any concrete file path.
 - The card updater has no transactional rollback, and the release workflow has no comprehensive automated artifact/acceptance verification.
 - Database debug modes use legacy local fixtures. Follow the card guide's debug-setting handling rather than treating generation as a read-only test.
 

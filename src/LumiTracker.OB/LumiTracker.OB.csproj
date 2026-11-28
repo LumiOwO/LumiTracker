@@ -3,14 +3,14 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>$(SolutionDir)src\LumiTracker\Assets\LumiTracker.ico</ApplicationIcon>
+    <ApplicationIcon>$(RepoRoot)src\LumiTracker\Assets\LumiTracker.ico</ApplicationIcon>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <Copyright>Copyright (c) 2024 LumiOwO</Copyright>
     <Authors>LumiOwO@hotmail.com</Authors>
     <PackageProjectUrl>https://github.com/LumiOwO/LumiTracker</PackageProjectUrl>
-    <PublishDir>$(SolutionDir)publish\LumiTracker\LumiTrackerApp-$(InformationalVersion)\</PublishDir>
+    <PublishDir>$(RepoRoot)publish\LumiTracker\LumiTrackerApp-$(InformationalVersion)\</PublishDir>
     <AssemblyName>LumiTrackerOB</AssemblyName>
   </PropertyGroup>
 

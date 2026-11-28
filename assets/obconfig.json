@@ -1,13 +1,11 @@
 {
-  "DEBUG": true,
-  "closing_behavior": "Quit",
+  "closing_behavior": "Minimize",
   "update_retries": 3,
   "show_closing_dialog": true,
   "check_updates_on_startup": true,
   "subscribe_to_beta_updates": false,
   "lang": "FollowSystem",
   "theme": "Dark",
-
   "nat_id": "",
   "port": 25251,
   "max_tracked_tokens": 3,

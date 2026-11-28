@@ -27,11 +27,11 @@ Game window -> Python capture -> FrameManager -> states/tasks -> JSON events
 | Configuration or localization | `src/LumiTracker.Config/Configuration.cs`, `Localization.cs`, `Lang*.resx`; `assets/config.json`, `assets/obconfig.json` |
 | Observer connections | `src/LumiTracker/Services/OBClientService.cs`; `src/LumiTracker.OB/Services/OBServerService.cs`, `Models/OBGameWatcherProxy.cs` |
 | Card data and generated enums | [Card-update workflow](scripts/README.md); `src/LumiTracker.Watcher/watcher/database.py` |
-| Updates, launcher, release | [Release pipeline and current boundaries](release.md); `src/LumiTracker/Services/UpdateService.cs`, `src/LumiTracker.Launcher/`, `Directory.Build.props`, `dev_assets/` |
+| Updates, launcher, release | [Release pipeline and current boundaries](release.md); `src/LumiTracker/Services/UpdateService.cs`, `src/LumiTracker.Launcher/`, `Directory.Build.props`, `cicd/` |
 
 ## Fresh-Clone Setup
 
-Clone [LumiTracker](https://github.com/LumiOwO/LumiTracker) into a local Windows directory. Prefer a path without spaces because several existing build hooks contain unquoted paths. All commands below run from that checkout's root unless explicitly stated otherwise; no maintainer-local files are assumed.
+Clone [LumiTracker](https://github.com/LumiOwO/LumiTracker) into a local Windows directory. Managed build and Publish hooks quote paths; the unchanged native launcher still requires the existing Visual Studio toolchain. All commands below run from that checkout's root unless explicitly stated otherwise; no maintainer-local files are assumed.
 
 | Goal | Setup needed |
 | --- | --- |
@@ -63,10 +63,10 @@ The clone includes `python/python.exe`, the Python 3.9 standard library, and the
 From the repository root, use the existing setup script:
 
 ```powershell
-& '.\dev_assets\[1] setup.bat'
+& '.\cicd\setup_python.bat'
 ```
 
-It first removes `python/Scripts`, `python/Lib` and `python/images`, then bootstraps pip and installs the runtime requirements with `--no-deps`. It is suitable for initialization, but rerunning it resets an existing bundled environment, including extra packages. It pauses for input before exiting. Read its output and verify imports afterward:
+It first removes `python/Scripts`, `python/Lib` and `python/images`, then bootstraps pip and installs the runtime requirements with `--no-deps`. It is suitable for initialization, but rerunning it resets an existing bundled environment, including extra packages. It rejects junction/reparse paths or paths into `_shared` unless explicitly authorized with `--allow-shared-write`, and returns a non-zero code on failure. Read its output and verify imports afterward:
 
 ```powershell
 .\python\python.exe --version
@@ -120,15 +120,28 @@ From the repository root in Developer PowerShell:
 msbuild .\LumiTracker.sln /restore /m /p:Configuration=Debug /p:Platform=x64
 ```
 
-This restores NuGet packages and builds all projects. Use `Release` when release behavior matters. Building the solution supplies `SolutionDir`, which shared properties and custom hooks require. `Directory.Build.props` determines the output at `bin/x64/Debug/LumiTrackerApp-<InformationalVersion>/`; a nonempty `BetaNumber` adds a beta suffix.
+This restores NuGet packages and builds all projects. Use `Release` when release behavior matters. `Directory.Build.props` supplies `RepoRoot` independently of solution invocation for managed projects; the unchanged native launcher is built through the solution. `Directory.Build.props` determines the output at `bin/x64/Debug/LumiTrackerApp-<InformationalVersion>/`; a nonempty `BetaNumber` adds a beta suffix.
 
 Check the versioned output for `LumiTrackerApp.exe`, `LumiTrackerOB.exe`, and the `assets`, `python` and `watcher` junctions. The launcher hook also creates the parent `LumiTracker.ini` and launcher files. These are generated during the build, not inputs to copy from the maintainer's machine. Changing files through output junctions changes their targets.
 
-After steps 2-3, run `LumiTrackerApp.exe` or `LumiTrackerOB.exe` from that output directory. Alternatively, open `LumiTracker.sln` in Visual Studio and select the desired startup project with Debug/x64. Live recognition requires a supported game/client window. User configuration, deck builds and logs are created under the Windows Documents special folder's `LumiTracker` directory; see `Configuration.cs`. The error log is `log/error.log`.
+After steps 2-3, run `LumiTrackerApp.exe` or `LumiTrackerOB.exe` from that output directory. Alternatively, open `LumiTracker.sln` in Visual Studio and select the desired startup project with Debug/x64. Live recognition requires a supported game/client window. User configuration, deck builds and logs are created under the Windows Documents special folder's `LumiTracker` directory; see `AppPaths.cs` and `AppEnvironment.cs`. `LUMITRACKER_DATA_ROOT` overrides this root for isolated runs; `LUMITRACKER_INSTANCE_ID` adds a mutex/pipe suffix. Main logs use `log/error.log`; OB uses `ob/error.log`.
 
 ### Without Internet
 
 Building/publishing offline requires installed tools, restored packages valid for the selected configuration, and the runtime/assets needed for that operation. With a valid restore, omit `/restore` from the build command. Local card generation and packaging can also use local inputs; API fetching, missing dependency downloads and upload require network access. See [release verification limits](release.md#internet-and-verification-limits): this guide has not been validated by a complete clean-machine installation/build/publish run.
+
+## Isolated Milestone Verification
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\cicd\verify.ps1
+dotnet test tests/LumiTracker.Tests/LumiTracker.Tests.csproj -p:Configuration=Debug -p:Platform=x64 -p:LumiTestBuild=true
+```
+
+`verify.ps1` discovers VS 2022 MSBuild, builds Debug/Release x64, checks test output isolation, runs both EXEs with `--smoke-resources` in both configurations, then runs Stage 1A framework tests, `validate --all`, and the selected suite (default `fast`). Smoke mode initializes resources/configuration and exits without windows, watchers, or network activity. Temporary user roots are created and removed under `agent/temp/smoke-resources/`.
+
+Use `-Suite all -Benchmark -Repeat 3 -BaselineReport <report.json>` for benchmark comparison. `cicd/compare_runs.py` enforces identical case sets unless `--allow-subset` is explicit, preserves PASS/XFAIL/OBSERVED status and normalized semantics, and limits p95 regression to the larger of 25% or 2 ms. Verification enables subset comparison for `fast` (or `-CompareSubset`) and skips latency unless `-Benchmark` is set. `-SkipBuild` reuses existing EXEs; `-CheckClean` requires an empty Git status.
+
+Bare-root worktrees share immutable inputs through junctions. Use `cicd/worktree_init.ps1` for initialization, leave `_shared` and other worktrees untouched, and keep per-worktree output under `bin/` or `agent/temp/`. The direct test property redirects all referenced project outputs to `bin/tests/` and disables runtime junctions. Full solution builds also keep test/xUnit binaries out of app output.
 
 ## Optional Maintenance and Test Tools
 
@@ -177,10 +190,10 @@ These tools have no repository-wide version lock; the commands describe required
 | `cards/` | Not public for now; it may be made public in the future. The maintainer's dataset is a separate nested Git repository, ignored by the parent and not a registered submodule. Review its changes independently when available |
 | `cards/generate.py` and its spreadsheet | Rewrites `cards/generated/*.csv`; this is the spreadsheet workflow, distinct from the agent CSV-update workflow |
 | `agent/scripts/update_cards_db.py` | Updates card CSVs and copies art into `cards/`; does not rebuild runtime recognition data |
-| `watcher.database` | Reads card CSVs/images; writes `assets/database/db.json`, `.ann` indexes, `Enums.gen.cs`, `_enums_gen.py`, and `assets/config.json`; `image` also exports runtime images |
+| `watcher.database` | Reads card CSVs/images; writes `assets/database/db.json`, `.ann` indexes, `Enums.gen.cs`, `_enums_gen.py`; `image` also exports runtime images |
 | `src/LumiTracker.Config/Lang.resx` | Base localization resources; Visual Studio's `PublicResXFileCodeGenerator` produces `Lang.Designer.cs` |
 | `Lang.zh-HANS.resx`, `Lang.ja-JP.resx` | Translated resources; maintain corresponding keys when changing UI text |
-| `Directory.Build.props`, publish profile, `dev_assets/` | Version/build/package configuration; `bin/` and `publish/` contain generated output |
+| `Directory.Build.props`, publish profile, `cicd/` | Version/build/package configuration; `bin/` and `publish/` contain generated output |
 
 ### Private and Local Dependencies
 
@@ -240,7 +253,7 @@ For parsing changes, exercise at least English, French, Russian, and German cult
 
 ### Checks by Area
 
-There is no tracked C# test project or CI workflow. Legacy `watcher/test/*.py` scripts are interactive image-debugging tools; the separate `watcher/test/pipeline/` package now provides synthetic framework checks and configured offline fixture runs. Choose checks that exercise the changed behavior and report any missing prerequisites or unreviewed expectations.
+The eight-project solution includes non-WPF `LumiTracker.Tests`, the Core foundation, and shared WPF UI services. `AppEnvironment` owns configuration/log/cache lifetime and preserves the existing static facade. Legacy `watcher/test/*.py` scripts are interactive image-debugging tools; the separate `watcher/test/pipeline/` package now provides synthetic framework checks and configured offline fixture runs. Choose checks that exercise the changed behavior and report any missing prerequisites or unreviewed expectations.
 
 | Change | Useful validation |
 | --- | --- |
@@ -262,7 +275,7 @@ The existing image scripts require local captures and `matplotlib`, which is not
 
 Card-pipeline edge cases are described in [the testing spec](openspec/specs/testing/spec.md). Its version-specific examples and `.bak` fixtures are historical: adapt them to isolated data under `agent/temp/`, not the live card database.
 
-Publishing invokes additional copy/reset hooks and publishes OB. Packaging uses system Python plus `py7zr`, `sortedcontainers`, and `tqdm`; inspect `dev_assets/package.py` for its local Inno Setup compiler path. These operations are separate from a normal build and are not routine smoke tests.
+Publishing invokes copy hooks and publishes OB with the same explicit `PublishDir`. Shipped configs already contain release defaults; `publish_reset_config.py` is retired. Packaging uses tooling Python plus `py7zr`, `sortedcontainers`, and `tqdm`; `cicd/packaging/package.py` discovers Inno Setup or accepts `--iscc`. These operations are separate from a normal build and are not routine smoke tests.
 
 ## Keeping Guidance Small
 

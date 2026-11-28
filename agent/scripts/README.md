@@ -70,9 +70,9 @@ Dataset users can read `cards/README.md` in their separately obtained checkout f
 
 ### 4. Rebuild Runtime Data
 
-For this CSV workflow, run the database generator directly. **Do not run `cards/generate.py` or `dev_assets/[2] update_database.bat` after applying the CSV update unless the spreadsheet has also been reconciled.** The batch file regenerates CSVs from the spreadsheet first and can replace the changes just applied.
+For this CSV workflow, run the database generator directly. **Do not run `cards/generate.py` after applying the CSV update unless the spreadsheet has also been reconciled.** The old `[2] update_database.bat` has been removed; it exported spreadsheets before runtime generation and could replace reviewed changes.
 
-Review `assets/config.json` before generation. With `DEBUG` enabled, the generator reads legacy local test images (including `temp/test/game_start_frame.png`); `DEBUG_SAVE` enables additional image tests/output. Use `DEBUG: false` and `DEBUG_SAVE: false` for generation without those fixtures; preserve the original settings and restore them afterward. Keep any agent-created diagnostic output under `agent/temp/`.
+Shipped `assets/config.json` contains no development keys. Python supplies safe missing-key defaults (`DEBUG=false`, `DEBUG_SAVE=false`, `debug_dir="temp"`, `cards_dir="cards"`). Database generation no longer rewrites configuration. Legacy debug blocks still require local fixtures if explicitly enabled; keep agent diagnostics under `agent/temp/`. In bare-root worktrees, do not mutate the shared card/image dataset during refactoring.
 
 With those prerequisites satisfied, from the repository root:
 
@@ -85,7 +85,6 @@ This command changes files; it is not a read-only validation. It regenerates:
 - `assets/database/db.json` and recognition `.ann` indexes.
 - `src/LumiTracker.Config/Enums.gen.cs` and `src/LumiTracker.Watcher/watcher/_enums_gen.py`.
 - Runtime art under `assets/images/` because `image` was supplied.
-- `assets/config.json`, reserialized from the loaded configuration. Review its diff and restore temporary settings afterward.
 
 The spreadsheet exporter also produces localization data and asks for `.resx` updates; it does not apply those updates itself. Direct export from inside `cards/` overwrites tracked CSVs. Use the isolated round-trip checkpoint above for the current version-update workflow.
 
@@ -111,3 +110,5 @@ Review both repositories' diffs, generated enum alignment, share-code and talent
 [Testing scenarios](../openspec/specs/testing/spec.md), [fetch requirements](../openspec/specs/fetch-cards-data/spec.md), and [update requirements](../openspec/specs/update-cards-db/spec.md) provide additional context. Use isolated inputs under `agent/temp/` for negative tests; the historical testing spec's removal/replay example is not an instruction to delete live card data.
 
 `yatta_mapping.py` supplies API-to-local enum mappings to the fetcher; it is not a separate pipeline command.
+
+Build/test automation lives in `cicd/verify.ps1`, and packaging in `cicd/packaging/`. `publish_reset_config.py` is retired because public configs now match published defaults. Direct C# tests use `dotnet test tests/LumiTracker.Tests/LumiTracker.Tests.csproj -p:Configuration=Debug -p:Platform=x64 -p:LumiTestBuild=true`; this keeps the dependency graph and runtime junctions isolated.

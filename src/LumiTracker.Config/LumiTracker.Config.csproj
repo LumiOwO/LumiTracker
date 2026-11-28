@@ -1,6 +1,7 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
+    <UseWPF>false</UseWPF>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -33,8 +34,7 @@
     </EmbeddedResource>
   </ItemGroup>
 
-  <Target Name="PreBuild" BeforeTargets="PreBuildEvent">
-    <Exec Command="if not exist &quot;$(TargetDir)assets&quot; (&#xD;&#xA;    mklink /j $(TargetDir)assets $(SolutionDir)assets&#xD;&#xA;)" />
+  <Target Name="PreBuild" BeforeTargets="PreBuildEvent" Condition="'$(CreateRuntimeJunctions)' == 'true'">
+    <Exec Command="if not exist &quot;$(TargetDir)assets&quot; mklink /j &quot;$(TargetDir)assets&quot; &quot;$(RepoRoot)assets&quot;" />
   </Target>
-
 </Project>

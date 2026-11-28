@@ -1,8 +1,8 @@
 @echo off
 setlocal
 
-cd /d "%~dp0\.."
-python.exe -B dev_assets\package.py "%~dp0\..\publish" skip_full %*
+cd /d "%~dp0..\.."
+python.exe -B cicd\packaging\package.py "%~dp0..\..\publish" skip_full %*
 set "PACKAGE_EXIT_CODE=%errorlevel%"
 
 pause

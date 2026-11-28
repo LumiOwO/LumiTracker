@@ -614,8 +614,6 @@ class Database:
         with open(os.path.join(cfg.database_dir, cfg.db_filename), 'w', encoding='utf-8') as f:
             json.dump(self.data, f, indent=None, ensure_ascii=False)
         
-        with open("assets/config.json", 'w') as f:
-            json.dump(vars(cfg), f, indent=2, ensure_ascii=False)
 
     def Load(self):
         n_anns = EAnnType.ANN_COUNT.value

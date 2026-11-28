@@ -10,7 +10,7 @@
     <Copyright>Copyright (c) 2024 LumiOwO</Copyright>
     <Authors>LumiOwO@hotmail.com</Authors>
     <PackageProjectUrl>https://github.com/LumiOwO/LumiTracker</PackageProjectUrl>
-    <PublishDir>$(SolutionDir)publish\LumiTracker\LumiTrackerApp-$(InformationalVersion)\</PublishDir>
+    <PublishDir>$(RepoRoot)publish\LumiTracker\LumiTrackerApp-$(InformationalVersion)\</PublishDir>
     <AssemblyName>LumiTrackerApp</AssemblyName>
   </PropertyGroup>
 
@@ -34,8 +34,10 @@
   </ItemGroup>
 
   <ItemGroup>
-	<ProjectReference Include="..\LumiTracker.Config\LumiTracker.Config.csproj" />
-	<ProjectReference Include="..\LumiTracker.Launcher\LumiTracker.Launcher.vcxproj" />
+    <ProjectReference Include="..\LumiTracker.Config\LumiTracker.Config.csproj" />
+    <ProjectReference Include="..\LumiTracker.Launcher\LumiTracker.Launcher.vcxproj" />
+    <ProjectReference Include="..\LumiTracker.Core\LumiTracker.Core.csproj" />
+    <ProjectReference Include="..\LumiTracker.UI\LumiTracker.UI.csproj" />
     <ProjectReference Include="..\LumiTracker.Watcher\LumiTracker.Watcher.csproj" />
   </ItemGroup>
 
@@ -48,33 +50,31 @@
   </ItemGroup>
 
   <Target Name="PublishOB" AfterTargets="Publish">
-    <MSBuild Projects="$(SolutionDir)src\LumiTracker.OB\LumiTracker.OB.csproj" Targets="Publish" />
+    <MSBuild Projects="$(RepoRoot)src\LumiTracker.OB\LumiTracker.OB.csproj" Targets="Publish" Properties="PublishDir=$(PublishDir);Configuration=$(Configuration);Platform=$(Platform);VersionNumber=$(VersionNumber);BetaNumber=$(BetaNumber);PatchNumber=$(PatchNumber)" />
   </Target>
 
   <Target Name="CopyFiles" AfterTargets="PublishOB">
     <RemoveDir Directories="$(PublishDir)watcher" Condition="Exists('$(PublishDir)watcher')" />
-    <Exec Command="xcopy /E /I /Y $(TargetDir)watcher $(PublishDir)watcher &gt; nul" />
+    <Exec Command="xcopy /E /I /Y &quot;$(TargetDir)watcher&quot; &quot;$(PublishDir)watcher&quot; &gt; nul" />
     <Message Text="Copy of 'watcher' directory to publish folder completed successfully." Importance="high" />
 
     <RemoveDir Directories="$(PublishDir)python" Condition="Exists('$(PublishDir)python')" />
-    <Exec Command="xcopy /E /I /Y $(TargetDir)python $(PublishDir)python &gt; nul" />
+    <Exec Command="xcopy /E /I /Y &quot;$(TargetDir)python&quot; &quot;$(PublishDir)python&quot; &gt; nul" />
     <Message Text="Copy of 'python' directory to publish folder completed successfully." Importance="high" />
 
     <RemoveDir Directories="$(PublishDir)assets" Condition="Exists('$(PublishDir)assets')" />
-    <Exec Command="xcopy /E /I /Y $(TargetDir)assets $(PublishDir)assets &gt; nul" />
+    <Exec Command="xcopy /E /I /Y &quot;$(TargetDir)assets&quot; &quot;$(PublishDir)assets&quot; &gt; nul" />
     <Message Text="Copy of 'assets' directory to publish folder completed successfully." Importance="high" />
 
-    <Exec Command="$(SolutionDir)python\python.exe -E $(SolutionDir)dev_assets\publish_reset_config.py $(PublishDir)" />
-    <Message Text="Reset published config.json successfully." Importance="high" />
 
-    <Exec Command="copy /Y $(TargetDir)VersionSelector.exe $(PublishDir)VersionSelector.exe" />
-    <Exec Command="copy /Y $(TargetDir)VersionSelector.exe $(PublishDir)..\LumiTracker.exe" />
-    <Exec Command="copy /Y $(TargetDir)Utils.bat $(PublishDir)Utils.bat" />
-    <Exec Command="copy /Y $(TargetDir)Utils.bat $(PublishDir)..\Utils.bat" />
-    <Exec Command="copy /Y $(TargetDir)..\LumiTracker.ini $(PublishDir)..\LumiTracker.ini" />
-    <Exec Command="copy /Y $(SolutionDir)dev_assets\README.txt $(PublishDir)..\使用说明.txt" />
-    <Exec Command="copy /Y $(SolutionDir)dev_assets\README.txt $(PublishDir)..\README.txt" />
-    <Exec Command="copy /Y $(SolutionDir)dev_assets\info.bat $(PublishDir)info.bat" />
+    <Exec Command="copy /Y &quot;$(TargetDir)VersionSelector.exe&quot; &quot;$(PublishDir)VersionSelector.exe&quot;" />
+    <Exec Command="copy /Y &quot;$(TargetDir)VersionSelector.exe&quot; &quot;$(PublishDir)..\LumiTracker.exe&quot;" />
+    <Exec Command="copy /Y &quot;$(TargetDir)Utils.bat&quot; &quot;$(PublishDir)Utils.bat&quot;" />
+    <Exec Command="copy /Y &quot;$(TargetDir)Utils.bat&quot; &quot;$(PublishDir)..\Utils.bat&quot;" />
+    <Exec Command="copy /Y &quot;$(TargetDir)..\LumiTracker.ini&quot; &quot;$(PublishDir)..\LumiTracker.ini&quot;" />
+    <Exec Command="copy /Y &quot;$(RepoRoot)cicd\packaging\README.txt&quot; &quot;$(PublishDir)..\使用说明.txt&quot;" />
+    <Exec Command="copy /Y &quot;$(RepoRoot)cicd\packaging\README.txt&quot; &quot;$(PublishDir)..\README.txt&quot;" />
+    <Exec Command="copy /Y &quot;$(RepoRoot)cicd\packaging\info.bat&quot; &quot;$(PublishDir)info.bat&quot;" />
 
   </Target>
 

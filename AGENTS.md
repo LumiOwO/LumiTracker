@@ -16,8 +16,22 @@ Read [the working guide](agent/README.md) for task entry points, build/run instr
 | `src/LumiTracker.Config/` | Shared configuration, localization, logging, enums |
 | `src/LumiTracker.OB/` | Observer WPF app and network event reception |
 | `src/LumiTracker.Launcher/` | Native C++ launcher and version selection |
-| `assets/`, `dev_assets/` | Runtime data; setup and packaging tools |
+| `src/LumiTracker.Core/` | Non-WPF domain/protocol foundation; references Config only |
+| `src/LumiTracker.UI/` | Shared WPF presentation; references Core and Config |
+| `tests/LumiTracker.Tests/` | Non-WPF xUnit tests; references Config, Core, Watcher |
+| `assets/`, `cicd/` | Published runtime defaults; setup, verification, packaging tools |
 | `agent/` | Agent guidance, scripts, OpenSpec, temporary work |
+
+The solution has eight projects. M1 scaffolds Core/UI/Tests; later milestones move the domain and shared UI implementations and remove OB's legacy Main/Watcher dependencies. Config owns injectable `IAppPaths` and disposable `AppEnvironment`; the static `Configuration` facade remains compatible.
+
+## Worktree and Compatibility Rules
+
+- Bare-root layout: `{.git,_shared,develop,<milestone-worktrees>}`. Work only in the assigned worktree. Never modify `develop`, `develop/publish`, or `_shared` during refactoring. Keep relative Git pointers with `repositoryformatversion = 0`; use `cicd/worktree_init.ps1` for worktree initialization.
+- Junctions are writable aliases. `cicd/setup_python.bat` rejects reparse/shared Python paths unless explicitly authorized with `--allow-shared-write`. Never bypass this guard for routine setup or tests. Keep temporary output under `agent/temp/`.
+- Preserve recognition algorithms, thresholds, regions, generated IDs, IPC payloads, update feeds/package layout, INI/launcher behavior, user data formats, and OBS exports. Leave the native launcher unchanged. The first refactor release must use a distinct `InfoName` for old-client upgrade compatibility.
+- Published configs contain no development keys. C# user overrides and `LUMITRACKER_DATA_ROOT` provide isolation; Python missing-key defaults are safe in M1, with user-override propagation deferred to M2.
+- Do not commit when the task reserves commits for human review. When authorized, use author `ai-agent <agent@lumitracker.local>`, subject `[agent] <scope>: <summary>` (at most 72 characters), a concise bullet body, and one final `Model: <Full Model Name>` trailer. Preserve branch authors on human merges.
+- Never add machine-local absolute paths or personal identities to tracked files. Numeric parses in both `src/` and `tests/` must use `CultureInfo.InvariantCulture`; `RS0030` is an error.
 
 ## 1. Agent File Location Constraints
 
@@ -60,3 +74,5 @@ You MUST adhere to the project's established multi-language coding conventions.
 - Choose checks for the area changed using the working guide. Existing Python image-debugging scripts require local fixtures; do not report them as an automated test suite.
 - Setup, database generation, publishing, and packaging change files. Run them only when relevant to the task, and review their outputs separately from ordinary build checks.
 - Preserve unrelated working-tree changes. Report what was checked and any checks blocked by missing tools, assets, or a running game.
+
+Use `cicd/verify.ps1` for Debug/Release x64 builds, isolated xUnit tests, Main/OB resource smoke checks, and Stage 1A. Direct tests must pass `-p:LumiTestBuild=true` to isolate the entire dependency graph under `bin/tests/` and disable runtime junction hooks.

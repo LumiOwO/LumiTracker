@@ -69,8 +69,12 @@ namespace LumiTracker.OB
 
             }).Build();
 
+        private readonly bool _smokeResources = Environment.GetCommandLineArgs().Contains("--smoke-resources");
+        private string? _ephemeralSmokeDataRoot;
+
         public App()
         {
+            if (_smokeResources) return;
             SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
         }
 
@@ -92,20 +96,25 @@ namespace LumiTracker.OB
         /// </summary>
         private void OnStartup(object sender, StartupEventArgs e)
         {
-            // Configure custom file paths
-            if (!Directory.Exists(Configuration.OBWorkingDir))
+            if (_smokeResources)
             {
-                Directory.CreateDirectory(Configuration.OBWorkingDir);
+                string? dataRoot = Environment.GetEnvironmentVariable(AppPaths.DataRootEnvVar);
+                if (string.IsNullOrWhiteSpace(dataRoot))
+                {
+                    _ephemeralSmokeDataRoot = Path.Combine(Path.GetTempPath(), $"LumiTracker-smoke-{Guid.NewGuid():N}");
+                    dataRoot = _ephemeralSmokeDataRoot;
+                }
+                Configuration.Initialize(new AppEnvironment(new AppPaths(EAppFlavor.OB, userDataRoot: dataRoot)));
+                RunResourceSmoke();
+                return;
             }
-            Configuration.DefaultConfigPath = Path.Combine(Configuration.AssetsDir, "obconfig.json");
-            Configuration.UserConfigPath    = Path.Combine(Configuration.OBWorkingDir, "obconfig.json");
-            Configuration.LogFilePath       = Path.Combine(Configuration.OBWorkingDir, "error.log");
 
             SingleInstanceGuard.Init(this);
             if (!SingleInstanceGuard.IsAppRunning)
             {
                 return;
             }
+            Configuration.Initialize(new AppEnvironment(new AppPaths(EAppFlavor.OB)));
 
             if (e.Args.Length == 1 && e.Args[0] == "just_updated")
             {
@@ -121,6 +130,23 @@ namespace LumiTracker.OB
         /// </summary>
         private async void OnExit(object sender, ExitEventArgs e)
         {
+            if (_smokeResources)
+            {
+                _host.Dispose();
+                Configuration.Current.Dispose();
+                if (!string.IsNullOrEmpty(_ephemeralSmokeDataRoot) && Directory.Exists(_ephemeralSmokeDataRoot))
+                {
+                    try
+                    {
+                        Directory.Delete(_ephemeralSmokeDataRoot, recursive: true);
+                    }
+                    catch
+                    {
+                    }
+                }
+                return;
+            }
+
             if (!SingleInstanceGuard.IsAppRunning)
             {
                 return;
@@ -145,6 +171,7 @@ namespace LumiTracker.OB
                     Configuration.Logger.LogError("[Update] Failed to Restart app.");
                 }
             }
+            Configuration.Current.Dispose();
         }
 
         /// <summary>
@@ -155,6 +182,38 @@ namespace LumiTracker.OB
             // For more info see https://docs.microsoft.com/en-us/dotnet/api/system.windows.application.dispatcherunhandledexception?view=windowsdesktop-6.0
             Configuration.Logger.LogError($"[App] {e.Exception.ToString()}");
             MessageBox.Show($"App error occurred: {e.Exception.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+
+        private void RunResourceSmoke()
+        {
+            int exitCode = 0;
+            try
+            {
+                if (Resources == null || !Resources.MergedDictionaries.Any(d => d is Wpf.Ui.Markup.ThemesDictionary)
+                    || !Resources.MergedDictionaries.Any(d => d is Wpf.Ui.Markup.ControlsDictionary)
+                    || TryFindResource("ExpandCollapseToggleButtonStyle") is not Style)
+                {
+                    throw new InvalidOperationException("WPF-UI resources are missing.");
+                }
+                var constants = Configuration.Constants;
+                if (string.IsNullOrEmpty(Lang.ResourceManager.GetString("UnknownCard"))
+                    || string.IsNullOrEmpty(constants.UpdateFeeds.ReleaseMetaUrl)
+                    || string.IsNullOrEmpty(constants.UpdateFeeds.ReleasePackagesUrl)
+                    || string.IsNullOrEmpty(constants.UpdateFeeds.BetaMetaUrl)
+                    || string.IsNullOrEmpty(constants.UpdateFeeds.BetaPackagesUrl)
+                    || string.IsNullOrEmpty(constants.UpdateFeeds.GhproxyUrl)
+                    || string.IsNullOrEmpty(constants.UpdateFeeds.DownloadTestMd5)
+                    || string.IsNullOrEmpty(constants.NoticesUrl) || constants.TrackedCards.Count == 0)
+                {
+                    throw new InvalidOperationException("Localization or shared constants are missing.");
+                }
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "Resource smoke failed.");
+                exitCode = 1;
+            }
+            Shutdown(exitCode);
         }
 
         private void SystemEvents_SessionSwitch(object sender, SessionSwitchEventArgs e)

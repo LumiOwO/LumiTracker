@@ -49,14 +49,7 @@ namespace LumiTracker.ViewModels.Windows
         [ObservableProperty]
         private CardList _trackedCards;
 
-        static private readonly HashSet<EActionCard> CardsToTrack = [
-            EActionCard.CalledInForCleanup,
-            EActionCard.UnderseaTreasure,
-            EActionCard.AwakenMyKindred,
-            EActionCard.ForbiddenKnowledge,
-            EActionCard.BonecrunchersEnergyBlock,
-            EActionCard.TaroumarusSavings,
-        ];
+        private readonly HashSet<EActionCard> _cardsToTrack = new(Configuration.Constants.TrackedCards);
 
         // controls
         [ObservableProperty]
@@ -200,7 +193,7 @@ namespace LumiTracker.ViewModels.Windows
         private void OnMyCardsDrawn(int[] card_ids)
         {
             MyCards[(int)EMy.InDeck].Remove(card_ids);
-            var tracked = card_ids.Where(x => CardsToTrack.Contains((EActionCard)x)).ToArray();
+            var tracked = card_ids.Where(x => _cardsToTrack.Contains((EActionCard)x)).ToArray();
             if (tracked != null)
             {
                 TrackedCards.Remove(tracked);
@@ -210,7 +203,7 @@ namespace LumiTracker.ViewModels.Windows
         private void OnMyCardsCreateDeck(int[] card_ids)
         {
             MyCards[(int)EMy.InDeck].Add(card_ids);
-            var tracked = card_ids.Where(x => CardsToTrack.Contains((EActionCard)x)).ToArray();
+            var tracked = card_ids.Where(x => _cardsToTrack.Contains((EActionCard)x)).ToArray();
             if (tracked != null)
             {
                 TrackedCards.Add(card_ids);
