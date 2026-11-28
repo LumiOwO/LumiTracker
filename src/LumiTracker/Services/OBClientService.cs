@@ -1,73 +1,99 @@
 ﻿using LumiTracker.Config;
-using LumiTracker.Watcher;
+using LumiTracker.Core.Protocol;
 using Microsoft.Extensions.Logging;
-using Newtonsoft.Json;
 using System.IO;
 using System.Net.Sockets;
-using System.Text;
+using System.Threading.Channels;
 
 namespace LumiTracker.OB.Services
 {
     public delegate void OnServerDisconnectedCallback();
 
-    public class OBClientService
+    public sealed class OBClientService
     {
-        private readonly string _host;
-        private readonly int _port;
-        private readonly string _clientId;
-        private TcpClient? _client = null;
-        private NetworkStream? _stream = null;
-
+        private readonly string host;
+        private readonly int port;
+        private readonly CancellationTokenSource lifetime = new();
+        private readonly Channel<GameEventMessage> outbound = Channel.CreateBounded<GameEventMessage>(
+            new BoundedChannelOptions(512) { SingleReader = true, FullMode = BoundedChannelFullMode.Wait });
+        private TcpClient? client;
+        private NetworkStream? stream;
+        private Task? writer;
+        private Task? monitor;
+        private int closed;
         public event OnServerDisconnectedCallback? ServerDisconnected;
-
-        private Task? CheckTask = null;
 
         public OBClientService(string host, int port)
         {
-            _host = host;
-            _port = port;
-            // Use a persistent GUID strategy to identify the client
-            _clientId = Configuration.GetOrCreateGuid(out bool isNewlyCreated).ToString();
+            this.host = host;
+            this.port = port;
         }
 
-        // Connect to the server
         public async Task<bool> ConnectAsync()
         {
             try
             {
-                _client = new TcpClient();
-                Configuration.Logger.LogInformation($"[OBClientService] Connecting to {_host}:{_port}...");
-
-                await _client.ConnectAsync(_host, _port);
-                _stream = _client.GetStream();
-                _stream.ReadTimeout = 5000; // Set to 5 seconds
-                // Enable TCP Keep-Alive
-                _client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
-
-                // Send the client ID
-                byte[] idBytes = Encoding.UTF8.GetBytes(_clientId);
-                await _stream.WriteAsync(idBytes, 0, idBytes.Length);
-
-                // Wait for server response
-                byte[] responseBuffer = [0];
-                int bytesRead = await _stream.ReadAsync(responseBuffer, 0, responseBuffer.Length);
-                if (bytesRead == 0 || responseBuffer[0] != 1)
+                client = new TcpClient { NoDelay = true };
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                await client.ConnectAsync(host, port, timeout.Token).ConfigureAwait(false);
+                stream = client.GetStream();
+                await OBHandshake.WriteClientGuidAsync(stream, Configuration.GetOrCreateGuid(out _), timeout.Token).ConfigureAwait(false);
+                if (!await OBHandshake.ReadAckAsync(stream, ct: timeout.Token).ConfigureAwait(false))
                 {
-                    Configuration.Logger.LogError("[OBClientService] Connection rejected.");
                     Close();
                     return false;
                 }
-
-                CheckTask = CheckConnectionStatusAsync();
-
-                Configuration.Logger.LogInformation("[OBClientService] Connected to server.");
+                writer = WriteAsync();
+                monitor = CheckConnectionStatusAsync();
                 return true;
             }
             catch (Exception ex)
             {
-                Configuration.Logger.LogError($"[OBClientService] Connection failed.\n{ex.ToString()}");
+                Configuration.Logger.LogError(ex, "OB connection failed.");
                 Close();
                 return false;
+            }
+        }
+
+        public void Enqueue(GameEventMessage message)
+        {
+            if (!Connected())
+            {
+                return;
+            }
+            if (!outbound.Writer.TryWrite(message.Snapshot()))
+            {
+                Configuration.Logger.LogError("OB outbound QUEUE_OVERFLOW; connection closed to avoid incomplete tracking.");
+                Close();
+            }
+        }
+
+        public Task SendMessageAsync(GameEventMessage message)
+        {
+            Enqueue(message);
+            return Task.CompletedTask;
+        }
+
+        private async Task WriteAsync()
+        {
+            try
+            {
+                await foreach (var message in outbound.Reader.ReadAllAsync(lifetime.Token).ConfigureAwait(false))
+                {
+                    await OBTransportCodec.WriteEventAsync(stream!, message, lifetime.Token).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "OB writer failed.");
+            }
+            finally
+            {
+                Close();
             }
         }
 
@@ -75,101 +101,33 @@ namespace LumiTracker.OB.Services
         {
             try
             {
-                byte[] buffer = new byte[256]; // Adjust buffer size based on expected messages
-
-                while (_client?.Connected == true)
+                byte[] buffer = new byte[1];
+                while (await stream!.ReadAsync(buffer, lifetime.Token).ConfigureAwait(false) != 0)
                 {
-                    // Read from the stream to detect shutdown signal or disconnection
-                    int bytesRead = await _stream!.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false);
-                    if (bytesRead == 0)
-                    {
-                        // Server closed the connection gracefully
-                        Configuration.Logger.LogInformation("[OBClientService] Server closed the connection.");
-                        break;
-                    }
-
-                    // Add a small delay between checks to avoid tight looping
-                    await Task.Delay(500);
                 }
             }
-            catch (IOException)
+            catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
             {
-                Configuration.Logger.LogInformation("[OBClientService] Disconnected from server.");
-            }
-            catch (Exception ex)
-            {
-                Configuration.Logger.LogError($"[OBClientService] Unexpected error.\n{ex.ToString()}");
+                Configuration.Logger.LogDebug(ex, "OB connection ended.");
             }
             finally
             {
-                // In case of exception, need to call Close() here
-                // So, for a normal close in OnExit(), Close() will be called twice
-                Close(fromCheckTask: true);
+                Close();
             }
         }
 
-        // Send a message to the server
-        private readonly SemaphoreSlim _lock = new SemaphoreSlim(1, 1);  // Initialize with 1 available slot
-        public async Task SendMessageAsync(GameEventMessage message)
-        {
-            if (_client?.Connected != true)
-            {
-                Configuration.Logger.LogError("[OBClientService] Not connected to server.");
-                return;
-            }
+        public bool Connected() => Volatile.Read(ref closed) == 0 && stream != null && client?.Connected == true;
 
-            await _lock.WaitAsync();  // Asynchronous lock acquisition
-            try
-            {
-                string json = JsonConvert.SerializeObject(message) + "\n";
-                byte[] data = Encoding.UTF8.GetBytes(json);
-
-                await _stream!.WriteAsync(data, 0, data.Length);
-                // Configuration.Logger.LogDebug($"[OBClientService] Message sent to server: {json}");
-            }
-            catch (Exception ex)
-            {
-                Configuration.Logger.LogError($"[OBClientService] Error sending message: {ex.Message}");
-            }
-            finally
-            {
-                _lock.Release();  // Release the lock
-            }
-        }
-
-        public bool Connected()
-        {
-            return _stream != null && _client != null && _client.Connected;
-        }
-
-        // Close the connection
         public void Close(bool fromCheckTask = false)
         {
-            try
+            if (Interlocked.Exchange(ref closed, 1) != 0)
             {
-                if (_stream != null)
-                {
-                    _stream.Flush();
-                    _stream.Close();
-                    _stream = null;
-                }
-                if (_client != null)
-                {
-                    _client.Close();
-                    _client = null;
-                    ServerDisconnected?.Invoke();
-                    ServerDisconnected = null;
-                }
-                if (!fromCheckTask)
-                {
-                    CheckTask?.Wait();
-                }
-                CheckTask = null;
+                return;
             }
-            catch (Exception ex)
-            {
-                Configuration.Logger.LogError($"[OBClientService] Error closing connection.\n{ex.ToString()}");
-            }
+            outbound.Writer.TryComplete();
+            lifetime.Cancel();
+            client?.Dispose();
+            ServerDisconnected?.Invoke();
         }
     }
 }

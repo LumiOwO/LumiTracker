@@ -1,4 +1,5 @@
-﻿using Microsoft.Extensions.Logging;
+using LumiTracker.Core.Protocol;
+using Microsoft.Extensions.Logging;
 using LumiTracker.Config;
 using Newtonsoft.Json.Linq;
 using Newtonsoft.Json;
@@ -7,16 +8,6 @@ using Newtonsoft.Json.Converters;
 
 namespace LumiTracker.Watcher
 {
-    public class GameEventMessage
-    {
-        [JsonProperty("type")]
-        [JsonConverter(typeof(StringEnumConverter))]
-        public EGameEvent Event { get; set; } = EGameEvent.Invalid;
-
-        [JsonExtensionData] // Captures additional properties into this dictionary
-        public Dictionary<string, JToken> Data { get; set; } = [];
-    }
-
     public delegate void OnGenshinWindowFoundCallback();
 
     public delegate void OnWindowWatcherStartCallback(IntPtr hwnd);
@@ -57,6 +48,15 @@ namespace LumiTracker.Watcher
 
     public class GameEventHook
     {
+        public event Action<ulong, ulong>? SequenceGapDetected;
+        private int sequenceIncomplete;
+        public bool TrackingIncomplete => Volatile.Read(ref sequenceIncomplete) != 0;
+
+        protected void InvokeSequenceGapDetected(ulong expected, ulong actual)
+        {
+            Volatile.Write(ref sequenceIncomplete, 1);
+            SequenceGapDetected?.Invoke(expected, actual);
+        }
         public event OnGenshinWindowFoundCallback? GenshinWindowFound;
         public event OnWindowWatcherStartCallback? WindowWatcherStart;
         public event OnWindowWatcherExitCallback?  WindowWatcherExit;
@@ -79,6 +79,7 @@ namespace LumiTracker.Watcher
 
         protected void InvokeGenshinWindowFound()
         {
+            Volatile.Write(ref sequenceIncomplete, 0);
             GenshinWindowFound?.Invoke();
         }
 
@@ -174,6 +175,8 @@ namespace LumiTracker.Watcher
 
         public void HookTo(GameEventHook other)
         {
+            Volatile.Write(ref sequenceIncomplete, other.TrackingIncomplete ? 1 : 0);
+            other.SequenceGapDetected += InvokeSequenceGapDetected;
             other.GenshinWindowFound += InvokeGenshinWindowFound;
             other.WindowWatcherStart += InvokeWindowWatcherStart;
             other.WindowWatcherExit  += InvokeWindowWatcherExit;
@@ -197,6 +200,7 @@ namespace LumiTracker.Watcher
 
         public void UnhookFrom(GameEventHook other)
         {
+            other.SequenceGapDetected -= InvokeSequenceGapDetected;
             other.GenshinWindowFound -= InvokeGenshinWindowFound;
             other.WindowWatcherStart -= InvokeWindowWatcherStart;
             other.WindowWatcherExit  -= InvokeWindowWatcherExit;
@@ -221,7 +225,8 @@ namespace LumiTracker.Watcher
         public void ParseGameEventMessage(GameEventMessage message)
         {
             EGameEvent type = message.Event;
-            if (type >= EGameEvent.GameEventFirst && type <= EGameEvent.GameEventLast)
+            if ((type >= EGameEvent.GameEventFirst && type <= EGameEvent.GameEventLast)
+                || type is EGameEvent.MyCharacters or EGameEvent.OpCharacters or EGameEvent.InitialDeck)
             {
                 InvokeGameEventMessage(message);
             }
@@ -315,7 +320,7 @@ namespace LumiTracker.Watcher
                 int op_index = message.Data["op"].ToObject<int>()!;
                 InvokeActiveIndices(my_index, op_index);
             }
-            else if (type != EGameEvent.Invalid)
+            else if (type != EGameEvent.Invalid && type != EGameEvent.InitialDeck)
             {
                 string game_event_name = type.ToString();
                 string message_str = JsonConvert.SerializeObject(message.Data);

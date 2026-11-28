@@ -1,4 +1,5 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Core.Protocol;
+using LumiTracker.Config;
 using LumiTracker.Watcher;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
@@ -108,6 +109,7 @@ namespace LumiTracker.OB.Services
                 { 
                     foreach (var client in _connectedClients.Values)
                     {
+                        client.Proxy?.CompleteExports();
                         client.Close();
                     }
                 }
@@ -128,17 +130,8 @@ namespace LumiTracker.OB.Services
                 tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
 
                 NetworkStream stream = tcp.GetStream();
-                byte[] buffer = new byte[1024];
-
-                // Read the client ID
-                int bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length);
-                string guidStr = Encoding.UTF8.GetString(buffer, 0, bytesRead).TrimEnd('\0');
-                // Parse the GUID string into a Guid object
-                if (!Guid.TryParse(guidStr, out clientId))
-                {
-                    clientId = Guid.Empty;
-                    throw new ArgumentException("Client's Guid is invalid.");
-                }
+                clientId = await OBHandshake.ReadClientGuidExactAsync(stream);
+                string guidStr = clientId.ToString("D");
                 Configuration.Logger.LogInformation($"Client is trying to connect, Guid: {clientId}");
 
                 // Check if the client ID is valid
@@ -146,50 +139,19 @@ namespace LumiTracker.OB.Services
                 if (client != null)
                 {
                     // Connection accepted
-                    await stream.WriteAsync([1], 0, 1); // Send acceptance response
+                    await OBHandshake.WriteAckAsync(stream, true); // Send acceptance response
                 }
                 else
                 {
                     // Connection rejected
-                    await stream.WriteAsync([0], 0, 1); // Send rejection response
+                    await OBHandshake.WriteAckAsync(stream, false); // Send rejection response
                     throw new Exception("Connection rejected: client id conflict or OBClient not created.");
                 }
 
-                string messageBuffer = "";
-                while (tcp.Connected)
+                await foreach (var message in OBTransportCodec.ReadEventsAsync(stream,
+                    error => Configuration.Logger.LogWarning("OB {Code}: {Message}", error.Code, error.Message)))
                 {
-                    bytesRead = await stream.ReadAsync(buffer, 0, buffer.Length);
-                    if (bytesRead == 0)
-                    {
-                        Configuration.Logger.LogInformation("Client closed the connection.");
-                        break;
-                    }
-
-                    messageBuffer += Encoding.UTF8.GetString(buffer, 0, bytesRead);
-                    int endIdx;
-                    while ((endIdx = messageBuffer.IndexOf('\n')) != -1)
-                    {
-                        try
-                        {
-                            // Extract the message from the buffer
-                            string json = messageBuffer.Substring(0, endIdx);
-                            messageBuffer = messageBuffer.Substring(endIdx + 1); // Remove processed message
-
-                            var message = JsonConvert.DeserializeObject<GameEventMessage>(json);
-                            if (message == null)
-                            {
-                                throw new Exception($"Failed to deserialize GameEventMessage");
-                            }
-                            Configuration.Logger.LogInformation($"{LogHelper.AnsiMagenta}@{LogHelper.AnsiEnd} {json}");
-                            client.Proxy!.ParseGameEventTask(message);
-                        }
-                        catch (Exception ex)
-                        {
-                            Configuration.Logger.LogError($"Error when receiving message: {ex.Message}\nCurrent buffer: {messageBuffer}");
-                            // Clear the messageBuffer if failed, so it may process later messages
-                            messageBuffer = "";
-                        }
-                    }
+                    client.Proxy!.ParseGameEventTask(message);
                 }
             }
             catch (IOException)
@@ -203,6 +165,7 @@ namespace LumiTracker.OB.Services
             finally
             {
                 CloseClient(client, clientId);
+                tcp.Dispose();
             }
         }
 

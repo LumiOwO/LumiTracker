@@ -1,4 +1,4 @@
-﻿using LumiTracker.Views.Windows;
+using LumiTracker.Views.Windows;
 using LumiTracker.Config;
 using LumiTracker.Models;
 using Microsoft.Extensions.Logging;
@@ -218,30 +218,36 @@ namespace LumiTracker.ViewModels.Pages
 
         private void OnGenshinWindowFound()
         {
-            GameWatcherState = EGameWatcherState.StartingWindowWatcher;
+            Application.Current?.Dispatcher.InvokeAsync(() => GameWatcherState = EGameWatcherState.StartingWindowWatcher);
         }
 
         private void OnWindowWatcherStart(IntPtr hwnd)
         {
-            GameWatcherState = EGameWatcherState.WindowWatcherStarted;
-
-            _deckWindow.ShowWindow();
-            _deckWindow.AttachTo(hwnd);
-            _deckWindow.Snapper!.GenshinWindowResized += OnGenshinWindowResized;
+            Application.Current?.Dispatcher.InvokeAsync(() =>
+            {
+                GameWatcherState = EGameWatcherState.WindowWatcherStarted;
+                _deckWindow.ShowWindow();
+                _deckWindow.AttachTo(hwnd);
+                _deckWindow.Snapper!.GenshinWindowResized += OnGenshinWindowResized;
+            });
         }
 
         private void OnWindowWatcherExit()
         {
-            GameWatcherState = EGameWatcherState.NoWindowFound;
-
-            _deckWindow.Snapper!.GenshinWindowResized -= OnGenshinWindowResized;
-            _deckWindow.Detach();
-            _deckWindow.HideWindow();
+            Application.Current?.Dispatcher.InvokeAsync(() =>
+            {
+                GameWatcherState = EGameWatcherState.NoWindowFound;
+                if (_deckWindow.Snapper != null)
+                {
+                    _deckWindow.Snapper.GenshinWindowResized -= OnGenshinWindowResized;
+                }
+                _deckWindow.Detach();
+                _deckWindow.HideWindow();
+            });
         }
-
         private void OnGenshinWindowResized(int width, int height, bool isMinimized, float dpiScale)
         {
-            IsGenshinWindowMinimized = isMinimized;
+            Application.Current?.Dispatcher.InvokeAsync(() => IsGenshinWindowMinimized = isMinimized);
         }
 
         [RelayCommand]
@@ -297,7 +303,7 @@ namespace LumiTracker.ViewModels.Pages
 
         public void OnCaptureTestDone(string filename, int width, int height)
         {
-            Application.Current.Dispatcher.Invoke(() =>
+            Application.Current?.Dispatcher.InvokeAsync(() =>
             {
                 Task task = _contentDialogService.ShowCaptureTestDialogAsync(filename, width, height);
             });
@@ -305,7 +311,7 @@ namespace LumiTracker.ViewModels.Pages
 
         public void OnLogFPS(float fps)
         {
-            FPS = fps;
+            Application.Current?.Dispatcher.InvokeAsync(() => FPS = fps);
         }
 
         private void OnUnsupportedRatio()
@@ -314,10 +320,20 @@ namespace LumiTracker.ViewModels.Pages
             Debug.Assert(clientType != null);
             if (EnumHelpers.ShouldShowUnsupportedRatioWarning(clientType.Value))
             {
-                System.Windows.MessageBox.Show(
-                    $"{Lang.UnsupportedRatioWarning}\n{Lang.SupportedRatioInfo}",
-                    $"{Lang.AppName}",
-                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
+                Application.Current?.Dispatcher.InvokeAsync(() =>
+                {
+                    var window = new System.Windows.Window
+                    {
+                        Title = Lang.AppName,
+                        SizeToContent = SizeToContent.WidthAndHeight,
+                        Content = new System.Windows.Controls.TextBlock
+                        {
+                            Text = $"{Lang.UnsupportedRatioWarning}\n{Lang.SupportedRatioInfo}",
+                            Margin = new Thickness(24),
+                        },
+                    };
+                    window.Show();
+                });
             }
         }
     }

@@ -34,6 +34,14 @@ namespace LumiTracker.Tests
 
         public AppPaths Paths(EAppFlavor flavor = EAppFlavor.Test) => new(flavor, UserDataRoot, Path.Combine(Root, "app"));
 
+        public void InitializeConfiguration()
+        {
+            string databaseDir = Path.Combine(AssetsDir, "database");
+            Directory.CreateDirectory(databaseDir);
+            File.Copy(Path.Combine(RepoRoot, "assets", "database", "db.json"), Path.Combine(databaseDir, "db.json"));
+            Configuration.Initialize(new AppEnvironment(Paths()));
+        }
+
         public static void WriteJson(string path, JObject data)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);

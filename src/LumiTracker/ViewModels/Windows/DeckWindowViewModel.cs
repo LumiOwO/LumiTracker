@@ -1,4 +1,9 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Core.Protocol;
+using LumiTracker.Core.Abstractions;
+using LumiTracker.Core.State;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using LumiTracker.Config;
 using LumiTracker.Models;
 using LumiTracker.ViewModels.Pages;
 using LumiTracker.Services;
@@ -62,6 +67,16 @@ namespace LumiTracker.ViewModels.Windows
         private DeckViewModel _deckViewModel;
 
         private GameEventHook _hook;
+        public MatchEventCoordinator Coordinator { get; private set; }
+        private readonly SnapshotProvider snapshots = new();
+        private ObservableCollection<DeckItem>? observedDecks;
+        private readonly HashSet<DeckInfo> observedInfos = [];
+
+        private sealed class SnapshotProvider : IDeckSummaryProvider
+        {
+            public DeckSummarySnapshot Snapshot = DeckSummarySnapshot.Empty;
+            public DeckSummarySnapshot GetSnapshot() => Volatile.Read(ref Snapshot);
+        }
 
         public DeckWindowViewModel(DeckViewModel deckViewModel, GameEventHook hook)
         {
@@ -71,19 +86,6 @@ namespace LumiTracker.ViewModels.Windows
 
             _deckViewModel = deckViewModel;
             _hook = hook;
-
-            _hook.GameStarted        += OnGameStarted;
-            _hook.MyActionCardPlayed += OnMyActionCardPlayed;
-            _hook.OpActionCardPlayed += OnOpActionCardPlayed;
-            _hook.GameOver           += OnGameOver;
-            _hook.RoundDetected      += OnRoundDetected;
-            _hook.MyCardsDrawn       += OnMyCardsDrawn;
-            _hook.MyCardsCreateDeck  += OnMyCardsCreateDeck;
-            _hook.OpCardsCreateDeck  += OnOpCardsCreateDeck;
-
-            _hook.MyCharacters       += OnMyCharacters;
-            _hook.OpCharacters       += OnOpCharacters;
-            _hook.WindowWatcherStart += OnWindowWatcherStart;
 
             var my = new CardList[(int)EMy.NumLists];
             my[(int)EMy.Played] = new CardList(sortType: CardList.ESortType.TimestampDescending).SetName("SubTab_Played");
@@ -97,6 +99,109 @@ namespace LumiTracker.ViewModels.Windows
             _trackedCards = new CardList(sortType: CardList.ESortType.TimestampDescending);
 
             Reset(gameStart: false);
+            Coordinator = new MatchEventCoordinator(new MatchSessionState(Configuration.Constants),
+                hook is GameWatcher ? snapshots : null);
+            Coordinator.EventReceived += OnCoordinatedEvent;
+            Coordinator.DeckMatched += match => Application.Current?.Dispatcher.InvokeAsync(() =>
+            {
+                if (match.DeckIndex >= 0 && match.DeckIndex < DeckViewModel.DeckItems.Count)
+                {
+                    DeckViewModel.ActiveDeckIndex = match.DeckIndex;
+                    DeckViewModel.DeckItems[match.DeckIndex].Info.CurrentVersionIndex = match.VersionIndex;
+                }
+            });
+            hook.GameEventMessage += Coordinator.Process;
+            hook.SequenceGapDetected += (_, _) => Coordinator.State.TrackingIncomplete = true;
+            hook.WindowWatcherStart += hwnd =>
+            {
+                Coordinator.State.Reset(false);
+                Application.Current?.Dispatcher.InvokeAsync(() => OnWindowWatcherStart(hwnd));
+            };
+            DeckViewModel.PropertyChanged += (_, e) =>
+            {
+                if (e.PropertyName == nameof(DeckViewModel.DeckItems))
+                {
+                    RefreshSnapshot();
+                }
+            };
+            DeckViewModel.SelectedCurrentVersionIndexChanged += _ => RefreshSnapshot();
+            DeckViewModel.BuildVersionListChanged += _ => RefreshSnapshot();
+            RefreshSnapshot();
+        }
+
+        private void DecksChanged(object? sender, NotifyCollectionChangedEventArgs e) => RefreshSnapshot();
+        private void DeckInfoChanged(object? sender, PropertyChangedEventArgs e) => RefreshSnapshot();
+
+        private void RefreshSnapshot()
+        {
+            if (Application.Current?.Dispatcher.CheckAccess() == false)
+            {
+                Application.Current.Dispatcher.InvokeAsync(RefreshSnapshot);
+                return;
+            }
+            if (observedDecks != DeckViewModel.DeckItems)
+            {
+                if (observedDecks != null)
+                {
+                    observedDecks.CollectionChanged -= DecksChanged;
+                }
+                observedDecks = DeckViewModel.DeckItems;
+                observedDecks.CollectionChanged += DecksChanged;
+            }
+            foreach (var info in observedInfos)
+            {
+                info.PropertyChanged -= DeckInfoChanged;
+            }
+            observedInfos.Clear();
+            var entries = new List<DeckSummary>();
+            for (int index = 0; index < observedDecks.Count; index++)
+            {
+                var item = observedDecks[index];
+                observedInfos.Add(item.Info);
+                item.Info.PropertyChanged += DeckInfoChanged;
+                int selected = item.Info.CurrentVersionIndex ?? 0;
+                var versions = item.Stats.AllBuildStats;
+                string selectedKey = selected >= 0 && selected < versions.Count
+                    ? DeckUtils.CharacterIdsToKey(versions[selected].CharacterIds)
+                    : DeckUtils.UnknownCharactersKey;
+                // Preserve selected-build priority, then newest alternate version.
+                foreach (int version in Enumerable.Range(0, versions.Count)
+                    .OrderByDescending(x => x == selected).ThenByDescending(x => x))
+                {
+                    var build = versions[version];
+                    if (build.Cards.Length == 33 && DeckUtils.CharacterIdsToKey(build.CharacterIds) == selectedKey)
+                    {
+                        entries.Add(new DeckSummary(build.CharacterIds, build.Cards.Skip(3), build.Edit.ShareCode,
+                            build.Edit.Name, index, version, item.Info.LastModified));
+                    }
+                }
+            }
+            Volatile.Write(ref snapshots.Snapshot, new DeckSummarySnapshot(entries));
+        }
+
+        private void OnCoordinatedEvent(GameEventMessage message)
+        {
+            Coordinator.State.TrackingIncomplete |= _hook.TrackingIncomplete;
+            if (_hook is GameWatcher watcher)
+            {
+                watcher.EnqueueServerEvent(message);
+            }
+            int[] remaining = Coordinator.State.MyInDeck.Cards
+                .SelectMany(x => Enumerable.Repeat(x.Key, x.Value)).ToArray();
+            Application.Current?.Dispatcher.InvokeAsync(() =>
+            {
+                switch (message.Event)
+                {
+                    case EGameEvent.GameStart: OnGameStarted(); break;
+                    case EGameEvent.GameOver: OnGameOver(message.Data); break;
+                    case EGameEvent.MyPlayed: OnMyActionCardPlayed(message.Data["card_id"].Value<int>()); break;
+                    case EGameEvent.OpPlayed: OnOpActionCardPlayed(message.Data["card_id"].Value<int>()); break;
+                    case EGameEvent.Round: OnRoundDetected(message.Data["round"].Value<int>()); break;
+                    case EGameEvent.MyDrawn: OnMyCardsDrawn(message.Data["cards"].ToObject<int[]>()!); break;
+                    case EGameEvent.MyCreateDeck: OnMyCardsCreateDeck(message.Data["cards"].ToObject<int[]>()!); break;
+                    case EGameEvent.InitialDeck: MyCards[(int)EMy.InDeck].Reset(remaining); break;
+                }
+            });
         }
 
         private void Reset(bool gameStart)
@@ -134,16 +239,12 @@ namespace LumiTracker.ViewModels.Windows
 
         public void InitDeckOnGameStart(int[] action_cards)
         {
-            var MyDeck = MyCards[(int)EMy.InDeck];
-            if (!MyDeck.InGame || !MyDeck.Data.Keys.All(x => x == -1))
+            Coordinator.Process(new GameEventMessage
             {
-                return;
-            }
-
-            // Update the initial deck
-            MyDeck.Reset(action_cards);
+                Event = EGameEvent.InitialDeck,
+                Data = new() { ["cards"] = JArray.FromObject(action_cards) },
+            });
         }
-
         private void UpdatePlayedActionCard(int card_id, bool is_op)
         {
             CardList ActionCardsPlayed = is_op ? OpCards[(int)EOp.Played] : MyCards[(int)EMy.Played];
@@ -194,7 +295,7 @@ namespace LumiTracker.ViewModels.Windows
         {
             MyCards[(int)EMy.InDeck].Remove(card_ids);
             var tracked = card_ids.Where(x => _cardsToTrack.Contains((EActionCard)x)).ToArray();
-            if (tracked != null)
+            if (tracked.Length > 0)
             {
                 TrackedCards.Remove(tracked);
             }
@@ -204,87 +305,15 @@ namespace LumiTracker.ViewModels.Windows
         {
             MyCards[(int)EMy.InDeck].Add(card_ids);
             var tracked = card_ids.Where(x => _cardsToTrack.Contains((EActionCard)x)).ToArray();
-            if (tracked != null)
+            if (tracked.Length > 0)
             {
-                TrackedCards.Add(card_ids);
+                TrackedCards.Add(tracked);
             }
         }
 
         private void OnOpCardsCreateDeck(int[] card_ids)
         {
 
-        }
-
-        private void OnMyCharacters(int[] card_ids)
-        {
-            if (card_ids.Length != 3)
-            {
-                Configuration.Logger.LogError($"Number of my characters is not 3!");
-                return;
-            }
-
-            bool found = FindMatchedDeckBuildAndSetActive(card_ids, out string sharecode);
-            if (!found)
-            {
-                Configuration.Logger.LogInformation($"Characters tuple ({card_ids[0]}, {card_ids[1]}, {card_ids[2]}) is not found in the deck list.");
-            }
-            else
-            {
-                // Try to message to server
-                if (_hook is GameWatcher gameWatcher)
-                {
-                    Task.Run(() => gameWatcher.SendMessageToServer(new GameEventMessage
-                    {
-                        Event = EGameEvent.InitialDeck,
-                        Data = new() { ["sharecode"] = JToken.FromObject(sharecode) },
-                    }));
-                }
-            }
-        }
-
-        private bool FindMatchedDeckBuildAndSetActive(int[] cids, out string sharecode)
-        {
-            sharecode = "";
-            var sortedDeckItemWrappers = DeckViewModel.DeckItems
-                .Select((item, index) => new
-                {
-                    Index = index,
-                    Item  = item,
-                    LastModified = item.Info.LastModified,
-                })
-                .OrderByDescending(x => x.LastModified);
-
-            string sortedKey = DeckUtils.CharacterIdsToKey(cids[0], cids[1], cids[2], ignoreOrder: true);
-            if (sortedKey == DeckUtils.UnknownCharactersKey)
-                return false;
-
-            string originKey = DeckUtils.CharacterIdsToKey(cids[0], cids[1], cids[2], ignoreOrder: false);
-            foreach (var data in sortedDeckItemWrappers)
-            {
-                var item = data.Item;
-                int matchedIndex = item.Stats.FindMatchedBuildVersionIndex(sortedKey, originKey);
-                if (matchedIndex != -1)
-                {
-                    Configuration.Logger.LogInformation($"Set deck[{data.Index}] as active deck.");
-                    // UI related
-                    Application.Current.Dispatcher.Invoke(() =>
-                    {
-                        DeckViewModel.ActiveDeckIndex = data.Index;
-                        if (matchedIndex != (item.Info.CurrentVersionIndex ?? 0))
-                        {
-                            item.Info.CurrentVersionIndex = matchedIndex;
-                        }
-                    });
-
-                    var build = DeckViewModel.DeckItems[data.Index].Stats.AllBuildStats[matchedIndex];
-                    InitDeckOnGameStart(build.Cards[3..]);
-                    sharecode = build.Edit.ShareCode;
-
-                    return true;
-                }
-            }
-
-            return false;
         }
 
         private void OnOpCharacters(int[] card_ids)

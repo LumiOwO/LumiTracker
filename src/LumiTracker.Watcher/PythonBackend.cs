@@ -1,0 +1,353 @@
+using LumiTracker.Config;
+using LumiTracker.Core.Abstractions;
+using LumiTracker.Core.Protocol;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Net.Sockets;
+using System.Threading.Channels;
+using Windows.Foundation.Metadata;
+
+namespace LumiTracker.Watcher
+{
+    public sealed class PythonBackend : IBackend, IRecognitionBackend
+    {
+        private readonly Func<string, ProcessStartInfo>? startInfoFactory;
+        private readonly SemaphoreSlim writeGate = new(1, 1);
+        private readonly ConcurrentDictionary<string, TaskCompletionSource<AckPayload>> requests = new();
+        private CancellationTokenSource? lifetime;
+        private BoundedEventDispatcher? dispatcher;
+        private TaskCompletionSource<ReadyPayload>? ready;
+        private TaskCompletionSource? eventDelivery;
+        private SessionProtocolTracker? tracker;
+        private Process? process;
+        private TcpClient? client;
+        private Task[] workers = [];
+        private InitConfig? init;
+        private string? initFilePath;
+        public event OnMessageReceivedCallback? MessageReceived;
+        public event Action<ulong, ulong>? SequenceGapDetected;
+        public long DroppedTelemetryCount => dispatcher?.DroppedTelemetryCount ?? 0;
+        public long DroppedDiagnosticCount => dispatcher?.DroppedDiagnosticCount ?? 0;
+        public long StaleSessionCount => tracker?.StaleSessionCount ?? 0;
+        public bool TrackingIncomplete => tracker?.TrackingIncomplete ?? false;
+
+        public PythonBackend(Func<string, ProcessStartInfo>? startInfoFactory = null)
+        {
+            this.startInfoFactory = startInfoFactory;
+        }
+
+        public bool Init(CaptureInfo info)
+        {
+            init = new InitConfig
+            {
+                SessionId = Guid.NewGuid().ToString("D"),
+                Hwnd = info.hwnd.ToInt64(),
+                ClientType = info.ClientType.ToString(),
+                CaptureType = (EnumHelpers.BitBltUnavailable(info.ClientType)
+                    ? ECaptureType.WindowsCapture : info.CaptureType).ToString(),
+                CanHideBorder = ApiInformation.IsPropertyPresent(
+                    "Windows.Graphics.Capture.GraphicsCaptureSession", "IsBorderRequired") ? 1 : 0,
+                LogDir = Configuration.LogDir,
+                UserConfigPath = Configuration.UserConfigPath,
+            };
+            initFilePath = Path.Combine(Configuration.DocumentsDir, "init-" + init.SessionId + ".json");
+            return Configuration.SaveJObject(JObject.FromObject(init), initFilePath);
+        }
+
+        public Task<bool> StartAsync() => StartAsync(CancellationToken.None);
+
+        public async Task<bool> StartAsync(CancellationToken ct)
+        {
+            if (init == null || initFilePath == null)
+            {
+                throw new InvalidOperationException("Init must precede StartAsync.");
+            }
+            if (process != null && !process.HasExited)
+            {
+                throw new InvalidOperationException("Backend is already running.");
+            }
+            process?.Dispose();
+            lifetime?.Dispose();
+            dispatcher?.Dispose();
+            init.SessionId = Guid.NewGuid().ToString("D");
+            if (File.Exists(initFilePath))
+            {
+                File.Delete(initFilePath);
+            }
+            initFilePath = Path.Combine(Configuration.DocumentsDir, "init-" + init.SessionId + ".json");
+            if (!Configuration.SaveJObject(JObject.FromObject(init), initFilePath))
+            {
+                return false;
+            }
+            lifetime = new CancellationTokenSource();
+            dispatcher = new BoundedEventDispatcher();
+            ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            eventDelivery = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            tracker = new(init.SessionId);
+            tracker.SequenceGapDetected += (expected, actual) => SequenceGapDetected?.Invoke(expected, actual);
+            Task gameplay = ConsumeAsync(dispatcher.Gameplay, lifetime.Token);
+            Task telemetry = ConsumeAsync(dispatcher.Telemetry, lifetime.Token);
+            workers = [gameplay, telemetry];
+            try
+            {
+                process = new Process
+                {
+                    StartInfo = startInfoFactory?.Invoke(initFilePath) ?? new ProcessStartInfo
+                    {
+                        FileName = Path.Combine(Configuration.AppDir, "python", "python.exe"),
+                        Arguments = $"-E -B -m watcher.window_watcher \"{initFilePath}\"",
+                        UseShellExecute = false,
+                        RedirectStandardError = true,
+                        CreateNoWindow = true,
+                        WorkingDirectory = Configuration.AppDir,
+                    },
+                };
+                if (!process.Start())
+                {
+                    throw new IOException("Failed to launch backend.");
+                }
+                ChildProcessTracker.AddProcess(process);
+                Task reader = ReadStderrAsync(process.StandardError.BaseStream, lifetime.Token);
+                workers = [gameplay, telemetry, reader];
+                var announcement = await ready.Task.WaitAsync(TimeSpan.FromSeconds(15), ct).ConfigureAwait(false);
+                client = new TcpClient { NoDelay = true };
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
+                await client.ConnectAsync("127.0.0.1", announcement.Port, timeout.Token).ConfigureAwait(false);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "Backend startup failed.");
+                await StopAsync().ConfigureAwait(false);
+                return false;
+            }
+        }
+
+        public void ActivateEventDelivery() => eventDelivery?.TrySetResult();
+
+        private async Task ReadStderrAsync(Stream stream, CancellationToken ct)
+        {
+            try
+            {
+                await foreach (var frame in new FramedNdjsonReader().ReadAsync(stream, ct).ConfigureAwait(false))
+                {
+                    if (frame.Error != null)
+                    {
+                        Configuration.Logger.LogWarning("{Code}: {Message}", frame.Error.Code, frame.Error.Message);
+                        continue;
+                    }
+                    if (!EnvelopeCodec.TryDecode(frame.Line!, out var envelope, out var error))
+                    {
+                        // Older emitters wrap semantic events in level/data.
+                        try
+                        {
+                            var legacy = JObject.Parse(frame.Line!);
+                            if (legacy["protocol_version"] == null && legacy["data"] is JObject data)
+                            {
+                                envelope = new ProtocolEnvelope
+                                {
+                                    Kind = legacy.Value<string>("level") == "INFO" && data["type"] != null ? "event" : "diagnostic",
+                                    Payload = data,
+                                };
+                                await dispatcher!.DispatchAsync(envelope, ct).ConfigureAwait(false);
+                                continue;
+                            }
+                        }
+                        catch (JsonException)
+                        {
+                        }
+                        Configuration.Logger.LogWarning("[python] {Code}: {Line}", error?.Code, frame.Line);
+                        continue;
+                    }
+                    if (!tracker!.Accept(envelope!, out error))
+                    {
+                        Configuration.Logger.LogWarning("{Code}: {Message}", error?.Code, error?.Message);
+                        continue;
+                    }
+                    await dispatcher!.DispatchAsync(envelope!, ct).ConfigureAwait(false);
+                }
+                ready!.TrySetException(new EndOfStreamException("Backend exited before ready."));
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                ready!.TrySetException(ex);
+                MessageReceived?.Invoke(null, ex);
+                Kill();
+            }
+            finally
+            {
+                foreach (var request in requests.Values)
+                {
+                    request.TrySetException(new EndOfStreamException("Backend stream closed."));
+                }
+            }
+        }
+
+        private async Task ConsumeAsync(ChannelReader<ProtocolEnvelope> reader, CancellationToken ct)
+        {
+            try
+            {
+                await foreach (var envelope in reader.ReadAllAsync(ct).ConfigureAwait(false))
+                {
+                    if (envelope.Kind == "lifecycle" && envelope.Payload.Value<string>("event") == "ready")
+                    {
+                        var payload = envelope.Payload.ToObject<ReadyPayload>()!;
+                        if (payload.Port is < 1 or > 65535 || payload.Mode is not ("live" or "replay"))
+                        {
+                            ready!.TrySetException(new InvalidDataException("Invalid ready payload."));
+                        }
+                        else
+                        {
+                            ready!.TrySetResult(payload);
+                        }
+                    }
+                    else if (envelope.Kind == "ack")
+                    {
+                        var ack = envelope.Payload.ToObject<AckPayload>()!;
+                        ack.Error = envelope.Error;
+                        if (ack.Stage is "applied" or "completed" or "rejected"
+                            && requests.TryGetValue(envelope.RequestId!, out var request))
+                        {
+                            request.TrySetResult(ack);
+                        }
+                    }
+                    else if (envelope.Kind is "event" or "telemetry")
+                    {
+                        await eventDelivery!.Task.WaitAsync(ct).ConfigureAwait(false);
+                        MessageReceived?.Invoke(new JObject { ["level"] = "INFO", ["data"] = envelope.Payload }, null);
+                    }
+                    else if (envelope.Kind == "diagnostic")
+                    {
+                        Configuration.Logger.LogInformation("[python] {Diagnostic}", envelope.Payload.ToString(Formatting.None));
+                    }
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+            }
+            catch (Exception ex)
+            {
+                ready!.TrySetException(ex);
+                MessageReceived?.Invoke(null, ex);
+                Kill();
+            }
+        }
+
+        public async Task<AckPayload> SendCommandAsync(string commandName, JObject? args = null,
+            string? requestId = null, CancellationToken ct = default)
+        {
+            if (client == null || init == null)
+            {
+                throw new InvalidOperationException("Backend is not connected.");
+            }
+            requestId ??= Guid.NewGuid().ToString("D");
+            var completion = new TaskCompletionSource<AckPayload>(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (!requests.TryAdd(requestId, completion))
+            {
+                throw new InvalidOperationException("Request is already pending.");
+            }
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct, lifetime!.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            try
+            {
+                byte[] bytes = EnvelopeCodec.Encode(new ProtocolEnvelope
+                {
+                    SessionId = init.SessionId,
+                    Kind = "command",
+                    RequestId = requestId,
+                    TimestampMs = Environment.TickCount64,
+                    Payload = JObject.FromObject(new CommandPayload { Name = commandName, Args = args ?? new() }),
+                });
+                await writeGate.WaitAsync(timeout.Token).ConfigureAwait(false);
+                try
+                {
+                    await client.GetStream().WriteAsync(bytes, timeout.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    writeGate.Release();
+                }
+                return await completion.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                requests.TryRemove(requestId, out _);
+            }
+        }
+
+        public async Task Send(object message_obj)
+        {
+            var message = JObject.FromObject(message_obj);
+            await SendCommandAsync(message.Value<string>("input_type") ?? message.Value<string>("name")
+                ?? throw new ArgumentException("Missing command name."), message["args"] as JObject).ConfigureAwait(false);
+        }
+
+        public bool HasExited() => process == null || process.HasExited;
+
+        public void Kill()
+        {
+            lifetime?.Cancel();
+            client?.Dispose();
+            try
+            {
+                if (process != null && !process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+            }
+        }
+
+        public async Task StopAsync(CancellationToken ct = default)
+        {
+            try
+            {
+                if (client != null && !HasExited())
+                {
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(1));
+                    await SendCommandAsync("stop", ct: timeout.Token).ConfigureAwait(false);
+                    await process!.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or InvalidOperationException)
+            {
+                Configuration.Logger.LogDebug(ex, "Backend graceful stop fell back to termination.");
+            }
+            finally
+            {
+                Kill();
+                dispatcher?.Dispose();
+            }
+            try
+            {
+                await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                Configuration.Logger.LogWarning("Backend reader shutdown timed out.");
+            }
+            if (initFilePath != null && File.Exists(initFilePath))
+            {
+                File.Delete(initFilePath);
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await StopAsync().ConfigureAwait(false);
+            process?.Dispose();
+            lifetime?.Dispose();
+            writeGate.Dispose();
+        }
+    }
+}

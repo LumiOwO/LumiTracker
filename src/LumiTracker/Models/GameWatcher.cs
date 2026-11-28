@@ -1,4 +1,5 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Core.Protocol;
+using LumiTracker.Config;
 using LumiTracker.OB.Services;
 using LumiTracker.Watcher;
 using System.Diagnostics;
@@ -28,10 +29,11 @@ namespace LumiTracker.Models
 
         public GameWatcher()
         {
-            GameEventMessage += async message =>
-            {
-                await SendMessageToServer(message);
-            };
+        }
+
+        public void EnqueueServerEvent(GameEventMessage message)
+        {
+            client?.Enqueue(message);
         }
 
         public void Start(EClientType clientType, ECaptureType captureType)

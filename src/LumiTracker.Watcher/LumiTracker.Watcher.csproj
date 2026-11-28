@@ -26,6 +26,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LumiTracker.Config\LumiTracker.Config.csproj" />
+    <ProjectReference Include="..\LumiTracker.Core\LumiTracker.Core.csproj" />
   </ItemGroup>
 
   <Target Name="PreBuild" BeforeTargets="PreBuildEvent" Condition="'$(CreateRuntimeJunctions)' == 'true'">

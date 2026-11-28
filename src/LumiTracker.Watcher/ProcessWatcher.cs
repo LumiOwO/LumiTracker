@@ -1,4 +1,5 @@
-﻿using System.Diagnostics;
+using LumiTracker.Core.Protocol;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -172,6 +173,7 @@ namespace LumiTracker.Watcher
         }
 
         private Task? _processWatcherTask;
+        private readonly CancellationTokenSource lifetime = new();
 
         private Task? _windowWatcherTask;
 
@@ -180,6 +182,7 @@ namespace LumiTracker.Watcher
         public async ValueTask DisposeAsync()
         {
             ShouldCancel = true;
+            lifetime.Cancel();
 
             if (_windowWatcherTask != null)
             {
@@ -215,8 +218,11 @@ namespace LumiTracker.Watcher
                             break;
                         }
                     }
-                    await Task.Delay(interval);
+                    await Task.Delay(interval, lifetime.Token);
                 }
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+            {
             }
             catch (Exception ex)
             {
@@ -228,40 +234,65 @@ namespace LumiTracker.Watcher
         public async Task RunBackend(CaptureInfo info, int interval)
         {
             Configuration.Logger.LogInformation($"Begin to start window watcher, hwnd = {info.hwnd}");
-
-            // Start backend
-            bool success = true;
-            backend = BackendFactory.Create(EBackend.Python);
-            success = backend.Init(info);
-            if (!success) return;
-            success = await backend.StartAsync();
-            if (!success) return;
-            backend.MessageReceived += BackendMessageHandler;
-
-            // Main loop
-            Configuration.Logger.LogDebug("[Processwatcher] OnWindowWatcherStart");
-            InvokeWindowWatcherStart(info.hwnd);
-
-            while (!backend.HasExited())
+            var running = BackendFactory.Create(EBackend.Python);
+            backend = running;
+            bool started = false;
+            running.MessageReceived += BackendMessageHandler;
+            if (running is PythonBackend python)
             {
-                if (ShouldCancel)
-                {
-                    backend.Kill();
-                    break;
-                }
-                await Task.Delay(interval);
+                python.SequenceGapDetected += InvokeSequenceGapDetected;
             }
-
-            Configuration.Logger.LogInformation($"Backend terminated, hwnd = {info.hwnd}");
-            Configuration.Logger.LogDebug("[Processwatcher] OnWindowWatcherExit");
-            InvokeWindowWatcherExit();
+            try
+            {
+                if (!running.Init(info))
+                {
+                    return;
+                }
+                bool ready = running is PythonBackend starting
+                    ? await starting.StartAsync(lifetime.Token)
+                    : await running.StartAsync();
+                if (!ready || ShouldCancel)
+                {
+                    return;
+                }
+                InvokeWindowWatcherStart(info.hwnd);
+                started = true;
+                (running as PythonBackend)?.ActivateEventDelivery();
+                while (!running.HasExited() && !ShouldCancel)
+                {
+                    await Task.Delay(interval, lifetime.Token);
+                }
+            }
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+            {
+            }
+            finally
+            {
+                if (running is IAsyncDisposable disposable)
+                {
+                    await disposable.DisposeAsync();
+                }
+                else
+                {
+                    running.Kill();
+                }
+                running.MessageReceived -= BackendMessageHandler;
+                if (running is PythonBackend stopped)
+                {
+                    stopped.SequenceGapDetected -= InvokeSequenceGapDetected;
+                }
+                backend = null;
+                if (started)
+                {
+                    InvokeWindowWatcherExit();
+                }
+            }
         }
-
         public async Task DumpToBackend(object message_obj)
         {
-            Debug.Assert(message_obj != null && backend != null);
-            if (backend.HasExited()) return;
-            await backend.Send(message_obj);
+            var running = backend;
+            if (running == null || running.HasExited()) return;
+            await running.Send(message_obj);
         }
 
         private void BackendMessageHandler(JObject? message, Exception? exception)

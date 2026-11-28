@@ -1,4 +1,5 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Core.Protocol;
+using LumiTracker.Config;
 using LumiTracker.Models;
 using LumiTracker.OB.ViewModels.Pages;
 using LumiTracker.ViewModels.Pages;
@@ -32,127 +33,71 @@ namespace LumiTracker.OB
 
             ResetOBData();
 
-            Hook.GameStarted        += OnGameStarted;
-            Hook.GameOver           += OnGameOver;
-            Hook.MyCardsDrawn       += OnMyCardsDrawn;
-            Hook.MyCardsCreateDeck  += OnMyCardsCreateDeck;
-            Hook.WindowWatcherStart += OnWindowWatcherStart;
+            DeckWindowViewModel.Coordinator.EventReceived += message =>
+            {
+                if (message.Event is EGameEvent.GameStart or EGameEvent.GameOver or EGameEvent.MyDrawn or EGameEvent.MyCreateDeck)
+                {
+                    UpdateOBData();
+                    bool started = DeckWindowViewModel.Coordinator.State.GameStarted;
+                    Application.Current?.Dispatcher.InvokeAsync(() => ClientInfo.GameStarted = started);
+                }
+            };
+            snapshotWriter = Task.Run(WriteSnapshotsAsync);
         }
 
         public void ParseGameEventTask(GameEventMessage message)
         {
-            if (message.Event == EGameEvent.InitialDeck)
-            {
-                string sharecode = message.Data["sharecode"].ToString();
-                int[]? cards = DeckUtils.DecodeShareCode(sharecode);
-                if (cards == null)
-                {
-                    Configuration.Logger.LogWarning($"Invalid share code: {sharecode}");
-                }
-                else
-                {
-                    DeckWindowViewModel.InitDeckOnGameStart(cards[3..]);
-                }
-            }
-            else
-            {
-                Hook.ParseGameEventMessage(message);
-            }
+            Hook.ParseGameEventMessage(message);
         }
+        private sealed record ExportSnapshot(KeyValuePair<int, int>[] Cards, int Maximum, string IconDirectory);
+        private readonly System.Threading.Channels.Channel<ExportSnapshot> snapshots =
+            System.Threading.Channels.Channel.CreateBounded<ExportSnapshot>(new System.Threading.Channels.BoundedChannelOptions(256)
+            {
+                SingleReader = true,
+                FullMode = System.Threading.Channels.BoundedChannelFullMode.DropOldest,
+            });
+        private readonly Task snapshotWriter;
 
-        private void ResetOBData()
-        {
-            // When this called, the tracked card list is already empty
-            // so this will set all tracked images to empty.png
-            try
-            {
-                if (!Directory.Exists(WorkingDir))
-                {
-                    Directory.CreateDirectory(WorkingDir);
-                }
-                UpdateOBData();
-                Configuration.Logger.LogInformation($"OB data reset done at {WorkingDir}");
-            }
-            catch (Exception ex)
-            {
-                Configuration.Logger.LogError($"OB data reset failed at {WorkingDir}, you can delete it manually. Error: {ex.Message}");
-            }
-        }
+        private void ResetOBData() => UpdateOBData();
 
         private void UpdateOBData()
         {
-            var tracked = DeckWindowViewModel.TrackedCards.Data;
-            var it = tracked.GetEnumerator();
-            int max_cnt = ClientInfo.ViewModel.MaxTrackedTokens;
-            string tokens_dir = ClientInfo.ViewModel.TokensIconDir;
-            bool has_tokens_dir = Directory.Exists(tokens_dir);
+            var cards = DeckWindowViewModel.Coordinator.State.GameStarted
+                ? DeckWindowViewModel.Coordinator.State.TrackedCards.Cards.ToArray() : [];
+            snapshots.Writer.TryWrite(new(cards, ClientInfo.ViewModel.MaxTrackedTokens, ClientInfo.ViewModel.TokensIconDir));
+        }
 
-            for (int i = 1; i <= max_cnt; i++)
+        private async Task WriteSnapshotsAsync()
+        {
+            await foreach (var snapshot in snapshots.Reader.ReadAllAsync().ConfigureAwait(false))
             {
-                int token_id = -1;
-                if (it.MoveNext())
-                {
-                    token_id = it.Current.Key - (int)EActionCard.NumSharables;
-                }
-
-                string imageFileForOBS = Path.Combine(WorkingDir, $"token{i}.png");
-                string countFileForOBS = Path.Combine(WorkingDir, $"token{i}.txt");
-                string imageSrcPath = Path.Combine(Configuration.AssetsDir, "images", "empty.png");
-                if (token_id >= 0 && has_tokens_dir)
-                {
-                    string path = Path.Combine(tokens_dir, $"{token_id}.png");
-                    if (File.Exists(path))
-                    {
-                        imageSrcPath = path;
-                    }
-                }
-
                 try
                 {
-                    File.Copy(imageSrcPath, imageFileForOBS, overwrite: true);
-                    Configuration.Logger.LogDebug($"[File.Copy] {imageSrcPath} --> {imageFileForOBS} success.");
+                    Directory.CreateDirectory(WorkingDir);
+                    for (int i = 0; i < snapshot.Maximum; i++)
+                    {
+                        int token = i < snapshot.Cards.Length ? snapshot.Cards[i].Key - (int)EActionCard.NumSharables : -1;
+                        string source = Path.Combine(Configuration.AssetsDir, "images", "empty.png");
+                        if (token >= 0)
+                        {
+                            string icon = Path.Combine(snapshot.IconDirectory, $"{token}.png");
+                            if (File.Exists(icon))
+                            {
+                                source = icon;
+                            }
+                        }
+                        File.Copy(source, Path.Combine(WorkingDir, $"token{i + 1}.png"), overwrite: true);
+                        string count = token >= 0 ? snapshot.Cards[i].Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : "";
+                        await File.WriteAllTextAsync(Path.Combine(WorkingDir, $"token{i + 1}.txt"), count).ConfigureAwait(false);
+                    }
                 }
                 catch (Exception ex)
                 {
-                    Configuration.Logger.LogError($"[File.Copy] {imageSrcPath} --> {imageFileForOBS} failed: {ex.Message}");
-                }
-
-                using (StreamWriter writer = new StreamWriter(countFileForOBS, append: false))
-                {
-                    if (token_id >= 0)
-                    {
-                        writer.Write($"{it.Current.Value.Count}");
-                    }
+                    Configuration.Logger.LogError(ex, "OBS snapshot export failed.");
                 }
             }
         }
 
-        private void OnGameStarted()
-        {
-            ResetOBData();
-            ClientInfo.GameStarted = true;
-        }
-
-        private void OnGameOver(Dictionary<string, JToken> record)
-        {
-            ResetOBData();
-            ClientInfo.GameStarted = false;
-        }
-
-        private void OnWindowWatcherStart(IntPtr hwnd)
-        {
-            ResetOBData();
-        }
-
-        private void OnMyCardsDrawn(int[] card_ids)
-        {
-            UpdateOBData();
-        }
-
-        private void OnMyCardsCreateDeck(int[] card_ids)
-        {
-            UpdateOBData();
-        }
-
+        public void CompleteExports() => snapshots.Writer.TryComplete();
     }
 }
