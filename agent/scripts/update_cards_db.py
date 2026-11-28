@@ -1,8 +1,12 @@
 import argparse
 import csv
+import io
 import os
 import shutil
+import stat
 import sys
+from pathlib import Path
+from typing import NamedTuple, Optional
 from PIL import Image
 
 def get_next_id(csv_path):
@@ -21,15 +25,20 @@ def validate_data(file_path, required_fields, is_token=False):
             return []
         print(f"Error: Required file not found: {file_path}")
         sys.exit(1)
-        
+
     with open(file_path, "r", encoding="utf-8") as f:
         reader = csv.DictReader(f)
+        missing = set(required_fields) - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"Missing CSV headers in {file_path}: {', '.join(sorted(missing))}")
         rows = list(reader)
-        
+
     if is_token and not rows:
         return []
-        
+
     for i, row in enumerate(rows):
+        if None in row:
+            raise ValueError(f"Unexpected extra CSV cells in {file_path} at row {i+2}")
         for field in required_fields:
             if not row.get(field) or not str(row.get(field)).strip():
                 print(f"Validation Error in {file_path} at row {i+2}: '{field}' is missing or blank.")
@@ -63,41 +72,60 @@ def validate_images(images_dir, characters, actions, tokens):
         print("Image validation failed. No database files were changed. Please fix the images and try again.")
         sys.exit(1)
 
-def append_to_csv(csv_path, rows, headers):
-    file_exists = os.path.exists(csv_path)
-    with open(csv_path, "a", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=headers, extrasaction='ignore')
-        if not file_exists:
-            writer.writeheader()
-        for row in rows:
-            writer.writerow(row)
+CHAR_HEADERS = ["id", "zh-HANS", "zh-HANS_short", "ja-JP", "ja-JP_short", "en-US", "en-US_short", "element", "is_monster", "talent_id", "share_id"]
+ACTION_HEADERS = ["id", "zh-HANS", "ja-JP", "en-US", "type", "element", "cost", "snapshot_top", "share_id"]
+TOKEN_HEADERS = ["id", "zh-HANS", "ja-JP", "en-US", "type", "element", "cost", "snapshot_top"]
+SHARE_HEADERS = ["share_id", "name", "is_character", "internal_id"]
 
-def append_share_code(csv_path, share_code_rows):
-    file_exists = os.path.exists(csv_path)
-    headers = ["share_id", "name", "is_character", "internal_id"]
-    with open(csv_path, "a", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=headers, extrasaction='ignore')
-        if not file_exists:
-            writer.writeheader()
-        for row in share_code_rows:
-            writer.writerow(row)
 
-def main():
-    parser = argparse.ArgumentParser(description="Update cards database with manually corrected data")
-    parser.add_argument("version", type=str, help="Target version number (e.g. v6.4)")
-    args = parser.parse_args()
+class PlannedWrite(NamedTuple):
+    destination: Path
+    source: Optional[Path] = None
+    content: Optional[bytes] = None
 
-    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    update_dir = os.path.join(repo_root, "agent", "temp", "updates", args.version)
-    images_dir = os.path.join(update_dir, "images")
-    generated_dir = os.path.join(repo_root, "cards", "generated")
-    
+
+class UpdatePlan(NamedTuple):
+    cards_dir: Path
+    writes: tuple
+    has_artifact: bool
+
+
+def check_write(path, allow_shared_write=False):
+    resolved = Path(path).resolve()
+    if not allow_shared_write and "_shared" in [part.lower() for part in resolved.parts]:
+        raise PermissionError("Refusing shared output without --allow-shared-write: " + str(path))
+    return resolved
+
+
+def csv_bytes(rows, headers, include_header=True):
+    stream = io.StringIO(newline="")
+    writer = csv.DictWriter(stream, fieldnames=headers, extrasaction="ignore")
+    if include_header:
+        writer.writeheader()
+    writer.writerows(rows)
+    return stream.getvalue().encode("utf-8")
+
+
+def plan_csv_append(path, rows, headers):
+    path = Path(path)
+    existing = path.read_bytes() if path.exists() else b""
+    return PlannedWrite(path, content=existing + csv_bytes(rows, headers, not path.exists()))
+
+
+def plan_update(cards_dir, update_dir):
+    """Validate the entire batch and prepare final CSV bytes and image copies without writes."""
+    cards_dir = Path(cards_dir).resolve()
+    update_dir = Path(update_dir).resolve()
+    images_dir = update_dir / "images"
+    generated_dir = cards_dir / "generated"
+    writes = []
+
     char_temp = os.path.join(update_dir, "characters.csv")
     action_temp = os.path.join(update_dir, "actions.csv")
     token_temp = os.path.join(update_dir, "tokens.csv")
 
     print(f"Validating CSVs in {update_dir}...")
-    
+
     characters = validate_data(char_temp, ["share_id", "zh-HANS", "icon_name", "avatar_name"])
     actions = validate_data(action_temp, ["share_id", "zh-HANS", "type", "icon_name"])
     tokens = validate_data(token_temp, ["zh-HANS", "type", "icon_name"], is_token=True)
@@ -141,7 +169,7 @@ def main():
             reader = csv.DictReader(f)
             for row in reader:
                 if row.get("share_id"):
-                    existing_share_ids.add(row["share_id"].strip())
+                    existing_share_ids.add(int(row["share_id"].strip()))
 
     share_code_updates = []
     has_artifact = False
@@ -150,19 +178,19 @@ def main():
     for card_list in [characters, actions]:
         for row in card_list:
             sid = str(row.get("share_id", "")).strip()
-            if sid and sid in existing_share_ids:
+            if sid and int(sid) in existing_share_ids:
                 print(f"Fatal Error: Duplicate share_id '{sid}' found for card '{row.get('zh-HANS')}'.")
                 print("This share_id already exists in share_code.csv. Please check the database manually.")
                 sys.exit(1)
             if sid:
-                existing_share_ids.add(sid) # Prevent duplicates within the same batch
+                existing_share_ids.add(int(sid))
 
     # Update Characters
     char_csv = os.path.join(generated_dir, "characters.csv")
     action_csv = os.path.join(generated_dir, "actions.csv")
 
     # Read existing characters so new talents can be appended to their talent_id
-    char_headers = ["id", "zh-HANS", "zh-HANS_short", "ja-JP", "ja-JP_short", "en-US", "en-US_short", "element", "is_monster", "talent_id", "share_id"]
+    char_headers = CHAR_HEADERS
     existing_char_rows = []
     if os.path.exists(char_csv):
         with open(char_csv, "r", encoding="utf-8") as f:
@@ -212,21 +240,19 @@ def main():
             icon = row.get("icon_name")
             zh_name = row.get("zh-HANS")
             share_id = row.get("share_id")
-            
+
             row["id"] = next_char_id
             row["talent_id"] = ",".join(str(t) for t in talent_ids_by_character.get(str(share_id), []))
-            
+
             # Migrate Image
             if icon and zh_name:
                 src_img = os.path.join(images_dir, f"{icon}.png")
-                dest_img = os.path.join(repo_root, "cards", "characters", f"character_{next_char_id}_{zh_name}.png")
-                shutil.copy2(src_img, dest_img)
-                print(f"  Migrated image to {dest_img}".encode('gbk', 'replace').decode('gbk'))
-                
+                dest_img = os.path.join(cards_dir, "characters", f"character_{next_char_id}_{zh_name}.png")
+                writes.append(PlannedWrite(Path(dest_img), source=Path(src_img)))
+
                 src_avatar = os.path.join(images_dir, f"{row.get('avatar_name')}.png")
-                dest_avatar = os.path.join(repo_root, "cards", "avatars", f"avatar_{next_char_id}_{zh_name}.png")
-                shutil.copy2(src_avatar, dest_avatar)
-                print(f"  Migrated avatar image to {dest_avatar}".encode('gbk', 'replace').decode('gbk'))
+                dest_avatar = os.path.join(cards_dir, "avatars", f"avatar_{next_char_id}_{zh_name}.png")
+                writes.append(PlannedWrite(Path(dest_avatar), source=Path(src_avatar)))
 
             share_code_updates.append({
                 "share_id": share_id,
@@ -239,10 +265,7 @@ def main():
     # Write back all character rows (existing rows may have updated talent_id)
     all_char_rows = existing_char_rows + characters
     if all_char_rows:
-        with open(char_csv, "w", encoding="utf-8", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=char_headers, extrasaction='ignore')
-            writer.writeheader()
-            writer.writerows(all_char_rows)
+        writes.append(PlannedWrite(Path(char_csv), content=csv_bytes(all_char_rows, char_headers)))
 
     # Update Actions
     if actions:
@@ -254,18 +277,17 @@ def main():
             zh_name = row.get("zh-HANS")
             share_id = row.get("share_id")
             type_val = row.get("type", "")
-            
+
             if type_val == "Artifact":
                 has_artifact = True
-                
+
             row["id"] = next_id
-            
+
             # Migrate Image
             if icon and zh_name:
                 src_img = os.path.join(images_dir, f"{icon}.png")
-                dest_img = os.path.join(repo_root, "cards", "actions", f"action_{next_id}_{zh_name}.png")
-                shutil.copy2(src_img, dest_img)
-                print(f"  Migrated image to {dest_img}".encode('gbk', 'replace').decode('gbk'))
+                dest_img = os.path.join(cards_dir, "actions", f"action_{next_id}_{zh_name}.png")
+                writes.append(PlannedWrite(Path(dest_img), source=Path(src_img)))
 
             share_code_updates.append({
                 "share_id": share_id,
@@ -275,8 +297,7 @@ def main():
             })
             next_id += 1
 
-        action_headers = ["id", "zh-HANS", "ja-JP", "en-US", "type", "element", "cost", "snapshot_top", "share_id"]
-        append_to_csv(action_csv, actions, action_headers)
+        writes.append(plan_csv_append(action_csv, actions, ACTION_HEADERS))
 
     # Update Tokens
     if tokens:
@@ -286,33 +307,154 @@ def main():
         for row in tokens:
             icon = row.get("icon_name")
             zh_name = row.get("zh-HANS")
-            
+
             row["id"] = next_id
-            
+
             # Migrate Image
             if icon and zh_name:
                 src_img = os.path.join(images_dir, f"{icon}.png")
-                dest_img = os.path.join(repo_root, "cards", "actions", "tokens", f"token_{next_id}_{zh_name}.png")
-                os.makedirs(os.path.dirname(dest_img), exist_ok=True)
-                shutil.copy2(src_img, dest_img)
-                print(f"  Migrated image to {dest_img}".encode('gbk', 'replace').decode('gbk'))
+                dest_img = os.path.join(cards_dir, "actions", "tokens", f"token_{next_id}_{zh_name}.png")
+                writes.append(PlannedWrite(Path(dest_img), source=Path(src_img)))
             next_id += 1
 
-        token_headers = ["id", "zh-HANS", "ja-JP", "en-US", "type", "element", "cost", "snapshot_top"]
-        append_to_csv(token_csv, tokens, token_headers)
+        writes.append(plan_csv_append(token_csv, tokens, TOKEN_HEADERS))
 
     if share_code_updates:
-        share_code_updates.sort(key=lambda r: int(r["share_id"]))
-        append_share_code(share_code_csv, share_code_updates)
-        print(f"Appended {len(share_code_updates)} entries to share_code.csv")
+        share_code_updates.sort(key=lambda row: int(row["share_id"]))
+        writes.append(plan_csv_append(share_code_csv, share_code_updates, SHARE_HEADERS))
 
-    print("Database update complete.")
-    
-    if has_artifact:
-        print("\n" + "="*60)
+    # Copy every image before committing CSVs so rollback covers both kinds of output.
+    writes.sort(key=lambda write: write.source is None)
+    destinations = set()
+    for write in writes:
+        destination = write.destination.resolve()
+        if destination in destinations:
+            raise ValueError("Duplicate planned destination: " + str(destination))
+        destinations.add(destination)
+        if destination.exists() and not destination.is_file():
+            raise ValueError("Destination is not a file: " + str(destination))
+        for parent in destination.parents:
+            if parent.exists() and not parent.is_dir():
+                raise ValueError("Destination parent is not a directory: " + str(parent))
+    return UpdatePlan(cards_dir, tuple(writes), has_artifact)
+
+
+def create_parents(directory, created_dirs):
+    missing = []
+    while not directory.exists():
+        missing.append(directory)
+        directory = directory.parent
+    for directory in reversed(missing):
+        directory.mkdir()
+        created_dirs.append(directory)
+
+
+def apply_planned_writes(plan, allow_shared_write=False, on_before_write=None):
+    """Apply a plan, restoring file bytes, modes and timestamps on failure.
+
+    Backups stay in memory; no staging directory is needed. The optional hook
+    receives each PlannedWrite immediately before its destination is modified.
+    """
+    check_write(plan.cards_dir, allow_shared_write)
+    writes = [write._replace(destination=check_write(write.destination, allow_shared_write))
+              for write in plan.writes]
+    backups = {}
+    touched = []
+    created_dirs = []
+    try:
+        # Snapshot all existing files before modifying the first destination.
+        for write in writes:
+            path = write.destination
+            if path.exists():
+                metadata = path.stat()
+                backups[path] = (path.read_bytes(), metadata)
+        for write in writes:
+            if on_before_write is not None:
+                on_before_write(write)
+            path = write.destination
+            create_parents(path.parent, created_dirs)
+            touched.append(path)
+            if write.source is not None:
+                shutil.copy2(write.source, path)
+            else:
+                path.write_bytes(write.content)
+    except BaseException:
+        rollback_errors = []
+        for path in reversed(touched):
+            try:
+                if path in backups:
+                    content, metadata = backups[path]
+                    if path.exists():
+                        path.chmod(stat.S_IWRITE | stat.S_IREAD)
+                    path.write_bytes(content)
+                    path.chmod(stat.S_IMODE(metadata.st_mode))
+                    os.utime(path, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+                elif path.exists():
+                    path.chmod(stat.S_IWRITE | stat.S_IREAD)
+                    path.unlink()
+            except OSError as error:
+                rollback_errors.append(str(error))
+        for directory in reversed(created_dirs):
+            try:
+                directory.rmdir()
+            except OSError as error:
+                rollback_errors.append(str(error))
+        print("Database update failed; rolling back CSV and PNG writes.", file=sys.stderr)
+        for error in rollback_errors:
+            print("Rollback error: " + error, file=sys.stderr)
+        raise
+
+
+def print_plan(plan, dry_run=False, allow_shared_write=False):
+    images = sum(write.source is not None for write in plan.writes)
+    print(f"{'Dry run' if dry_run else 'Planned update'}: {len(plan.writes) - images} CSV edits, {images} PNG writes.")
+    for write in plan.writes:
+        operation = "overwrite" if write.destination.exists() else "create"
+        kind = "PNG" if write.source is not None else "CSV"
+        print(f"  {operation} {kind}: {write.destination}")
+    if dry_run:
+        try:
+            check_write(plan.cards_dir, allow_shared_write)
+            for write in plan.writes:
+                check_write(write.destination, allow_shared_write)
+        except PermissionError:
+            print("Shared output: applying this plan requires --allow-shared-write.")
+        print("Dry run complete. No files or directories changed.")
+    if plan.has_artifact:
+        print("\n" + "=" * 60)
         print("WARNING: Artifact card(s) detected in the update!")
-        print("Please manually update './cards/generated/artifacts.csv' to maintain the correct sequential ordering of artifacts.")
-        print("="*60 + "\n")
+        print(f"Please manually update '{plan.cards_dir / 'generated/artifacts.csv'}' "
+              "to maintain the correct sequential ordering of artifacts.")
+        print("=" * 60 + "\n")
+
+
+def main(argv=None):
+    repo_root = Path(__file__).resolve().parents[2]
+    parser = argparse.ArgumentParser(description="Update cards database with manually corrected data")
+    parser.add_argument("version", help="Target version number (e.g. v6.4)")
+    parser.add_argument("--cards-dir", type=Path, default=repo_root / "cards",
+                        help="Cards root to update (default: <repo_root>/cards)")
+    parser.add_argument("--updates-dir", type=Path,
+                        help="Exact update batch input directory; version is not appended "
+                             "(default: <repo_root>/agent/temp/updates/<version>)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Validate and list all planned CSV/PNG writes without filesystem mutations")
+    parser.add_argument("--allow-shared-write", action="store_true",
+                        help="Explicitly allow writes resolving into _shared; not needed for dry-run")
+    args = parser.parse_args(argv)
+    try:
+        if not args.dry_run:
+            check_write(args.cards_dir, args.allow_shared_write)
+        plan = plan_update(args.cards_dir, args.updates_dir or repo_root / "agent/temp/updates" / args.version)
+        print_plan(plan, args.dry_run, args.allow_shared_write)
+        if not args.dry_run:
+            apply_planned_writes(plan, args.allow_shared_write)
+            print("Database update complete.")
+    except (OSError, ValueError, csv.Error) as error:
+        print(f"Error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

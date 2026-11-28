@@ -25,24 +25,40 @@ $env:PYTHONIOENCODING = 'utf-8'
 python -B agent/scripts/fetch_cards_data.py $cardVersion
 ```
 
-The script compares current Yatta API data against local card names and downloads art. The version argument names the output folder; it does not select a historical API snapshot.
+The script compares current Yatta API data against local card names and downloads art. The version argument names the default output folder; it does not select a historical API snapshot. `--cards-dir` selects the cards root to read (default: `<repo_root>/cards`). `--updates-dir` selects the **exact batch directory**, without appending the version (default: `<repo_root>/agent/temp/updates/<version>`). Both scripts use these same path semantics.
+
+The fetcher permits read-only inputs through `_shared` junctions. Output paths are resolved before creating directories or writing; output into `_shared` requires explicit `--allow-shared-write`. During refactoring, use isolated output under `agent/temp/` and never enable shared writes against the live dataset.
 
 The fetcher proposes share IDs by continuing the local sequence, assigning characters before actions. These are provisional: a consecutive sequence does not prove the IDs match the game. Talent ownership and token discovery are also partly inferred. Human review must confirm IDs, relationships, token/action classification, translations, and image selection.
 
 Name-based discovery of new cards does not comprehensively detect changes to existing cards or new mechanics. Review the game update's scope separately; a completed fetch is not proof that the update is fully covered.
 
-Output is `agent/temp/updates/<version>/`: temporary CSVs, `new_cards_api_data.json`, `TODO-list.md`, and `images/`. Re-fetching the same label rewrites the temporary CSVs, so preserve manual corrections first.
+Output is the selected batch directory: temporary CSVs, `new_cards_api_data.json`, `TODO-list.md`, and `images/`. Re-fetching into the same directory rewrites the temporary CSVs, so preserve manual corrections first.
 
 - Read `TODO-list.md`; fill missing fields, share IDs, and talent `character_share_id` references. Review translated names, costs, elements, and card types.
-- Put every card image, including manually supplied token art, in `agent/temp/updates/<version>/images/<icon_name>.png`.
+- Put every card image, including manually supplied token art, in `<updates-dir>/images/<icon_name>.png`.
 - Put character avatars in that same directory as `<avatar_name>.png`; the fetcher normally sets `avatar_name` to `avatar_<icon_name>`.
 - Resolve failed downloads and invalid images before applying.
 
 ### 2. Apply to the Card Dataset
 
 ```powershell
+python -B agent/scripts/update_cards_db.py $cardVersion --dry-run
 python -B agent/scripts/update_cards_db.py $cardVersion
 ```
+
+For isolated fixtures, pass the same overrides to both scripts:
+
+```powershell
+$cardsDir = 'agent/temp/card-fixture'
+$updatesDir = 'agent/temp/reviewed-batch'
+python -B agent/scripts/fetch_cards_data.py $cardVersion --cards-dir $cardsDir --updates-dir $updatesDir
+python -B agent/scripts/update_cards_db.py $cardVersion --cards-dir $cardsDir --updates-dir $updatesDir --dry-run
+# Complete the manual review above before applying.
+python -B agent/scripts/update_cards_db.py $cardVersion --cards-dir $cardsDir --updates-dir $updatesDir
+```
+
+`--dry-run` validates the entire batch and lists every planned CSV edit and PNG creation/overwrite, including the artifact warning, with zero file or directory mutations. It can inspect `_shared` inputs without permission and reports when applying would require `--allow-shared-write`. Applying checks the resolved cards root and every planned destination (including nested junctions) before any mutation; shared writes require that explicit flag.
 
 Stop if any step exits unsuccessfully. The updater validates required CSV cells, consecutive/unique new share IDs, conflicts with existing share IDs, and talent-character references before applying rows. Missing or header-only `tokens.csv` is accepted.
 
@@ -51,7 +67,7 @@ Stop if any step exits unsuccessfully. The updater validates required CSV cells,
 - Sorts new characters and actions numerically by `share_id` before assigning internal IDs and talent references. Tokens retain their manual CSV order; existing card IDs are preserved.
 - Fetched CSVs omit `snapshot_top`. The updater defaults missing or blank values to `250` for actions and tokens, while preserving explicit values in older or manually extended CSVs.
 
-This step rewrites `cards/generated/characters.csv`, appends action/token/share-code rows as applicable, and copies art to `cards/characters/`, `cards/actions/`, `cards/actions/tokens/`, and `cards/avatars/`. Existing character talent references may also change. There is no dry-run option or transactional rollback; inspect the CSVs and images before running it. A successful update is not intended to be rerun on the same batch.
+This step computes complete final CSV contents in memory, rewrites `characters.csv` and numerically sorted `share_code.csv`, appends action/token rows as applicable, and copies art to `characters/`, `actions/`, `actions/tokens/`, and `avatars/` under the selected cards root. Existing character talent references may also change. Applying is transactional for reported Python failures: in-memory backups restore overwritten CSVs and PNGs (bytes, modes and timestamps), new files are deleted, and newly created empty directories are removed in reverse order. This is not crash recovery for a killed process or power loss. Inspect the CSVs and images before applying; a successful update is not intended to be rerun on the same batch.
 
 If artifact cards were added, update `cards/generated/artifacts.csv` as the script's warning instructs. Review card IDs and talent/share-code mappings before proceeding.
 

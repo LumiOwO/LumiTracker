@@ -7,6 +7,7 @@ import urllib.request
 import urllib.error
 import time
 import concurrent.futures
+from pathlib import Path
 from tqdm import tqdm
 from yatta_mapping import ELEMENT_TAGS, TYPE_TAGS, COST_PROPS, MONSTER_TAGS
 
@@ -99,10 +100,23 @@ def download_image(url, output_path, max_retries=3, delay_after=0.1):
                 time.sleep(2)
     return False
 
-def main():
+def check_write(path, allow_shared_write=False):
+    resolved = Path(path).resolve()
+    if not allow_shared_write and "_shared" in [part.lower() for part in resolved.parts]:
+        raise PermissionError("Refusing shared output without --allow-shared-write: " + str(path))
+    return resolved
+
+
+def main(argv=None):
     parser = argparse.ArgumentParser(description="Fetch new TCG cards data from Yatta API")
     parser.add_argument("version", type=str, help="Target version number (e.g. v6.4)")
-    args = parser.parse_args()
+    parser.add_argument("--cards-dir", type=Path, help="Cards root to read (default: <repo_root>/cards)")
+    parser.add_argument("--updates-dir", type=Path,
+                        help="Exact update batch output directory; version is not appended "
+                             "(default: <repo_root>/agent/temp/updates/<version>)")
+    parser.add_argument("--allow-shared-write", action="store_true",
+                        help="Explicitly allow output resolving into _shared")
+    args = parser.parse_args(argv)
 
     # Use system proxy if set in environment variables
     http_proxy = os.environ.get('http_proxy') or os.environ.get('HTTP_PROXY')
@@ -122,8 +136,16 @@ def main():
 
     # Determine paths
     repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
-    cards_generated_dir = os.path.join(repo_root, "cards", "generated")
-    output_dir = os.path.join(repo_root, "agent", "temp", "updates", args.version)
+    cards_generated_dir = (args.cards_dir or Path(repo_root) / "cards") / "generated"
+    output_dir = args.updates_dir or Path(repo_root) / "agent/temp/updates" / args.version
+    try:
+        output_dir = check_write(output_dir, args.allow_shared_write)
+        # Existing child junctions must not bypass the output-root guard.
+        for name in ("images", "characters.csv", "actions.csv", "tokens.csv",
+                     "new_cards_api_data.json", "TODO-list.md"):
+            check_write(output_dir / name, args.allow_shared_write)
+    except PermissionError as error:
+        parser.error(str(error))
     images_dir = os.path.join(output_dir, "images")
     os.makedirs(images_dir, exist_ok=True)
 
@@ -329,6 +351,8 @@ def main():
             })
 
     if images_to_download:
+        for _, path in images_to_download:
+            check_write(path, args.allow_shared_write)
         print(f"Downloading {len(images_to_download)} images...")
         def download_worker(item):
             url, path = item

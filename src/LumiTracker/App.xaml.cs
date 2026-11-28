@@ -22,6 +22,7 @@ using LumiTracker.Watcher;
 using LumiTracker.Core.Abstractions;
 using LumiTracker.Core.Decks;
 using LumiTracker.Core.State;
+using LumiTracker.Core.Updating;
 
 namespace LumiTracker
 {
@@ -230,6 +231,8 @@ namespace LumiTracker
                 }
             }
 
+            GetService<UpdateService>()?.CancelAndWaitForRollback(TimeSpan.FromSeconds(10));
+
             try
             {
                 using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -241,19 +244,17 @@ namespace LumiTracker
             }
             _host.Dispose();
 
+            SingleInstanceGuard.Release();
+
             if (Configuration.Get<bool>("restart"))
             {
-                string arguments = "--delay=1.5";
-                if (Configuration.Get<string>("updated_to") is string version && !string.IsNullOrEmpty(version))
-                {
-                    arguments += " --just_updated";
-                }
-
-                string launcherPath = Path.Combine(Configuration.RootDir, "LumiTracker.exe");
+                string version = Configuration.Get<string>("updated_to") ?? "";
+                var plan = UpdateRestartPlan.Build(EAppFlavor.Main, Configuration.RootDir, version);
                 ProcessStartInfo startInfo = new ProcessStartInfo
                 {
-                    FileName = launcherPath,
-                    Arguments = arguments,
+                    FileName = plan.Executable,
+                    Arguments = plan.Arguments,
+                    WorkingDirectory = plan.WorkingDirectory,
                     UseShellExecute = false,  // Required to set CreateNoWindow to true
                     CreateNoWindow = true,   // Hides the console window
                 };

@@ -1,4 +1,5 @@
 using LumiTracker.Config;
+using LumiTracker.Core.Updating;
 using LumiTracker.OB.ViewModels.Pages;
 using LumiTracker.OB.ViewModels.Windows;
 using LumiTracker.OB.Views.Pages;
@@ -128,7 +129,7 @@ namespace LumiTracker.OB
         /// <summary>
         /// Occurs when the application is closing.
         /// </summary>
-        private async void OnExit(object sender, ExitEventArgs e)
+        private void OnExit(object sender, ExitEventArgs e)
         {
             if (_smokeResources)
             {
@@ -152,16 +153,30 @@ namespace LumiTracker.OB
                 return;
             }
 
-            await _host.StopAsync();
+            GetService<UpdateService>()?.CancelAndWaitForRollback(TimeSpan.FromSeconds(10));
+
+            try
+            {
+                using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                Task.Run(() => _host.StopAsync(stopCts.Token)).Wait(TimeSpan.FromSeconds(5));
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "[App] Failed while stopping host during exit.");
+            }
             _host.Dispose();
+
+            // Release the single-instance mutex before spawning the replacement OB process.
+            SingleInstanceGuard.Release();
 
             if (Configuration.Get<string>("updated_to") is string version && !string.IsNullOrEmpty(version))
             {
-                // Start server app
-                string launcherPath = Path.Combine(Configuration.RootDir, $"LumiTrackerApp-{version}", "LumiTrackerOB.exe");
+                var plan = UpdateRestartPlan.Build(EAppFlavor.OB, Configuration.RootDir, version);
                 ProcessStartInfo startInfo = new ProcessStartInfo
                 {
-                    FileName = launcherPath,
+                    FileName = plan.Executable,
+                    Arguments = plan.Arguments,
+                    WorkingDirectory = plan.WorkingDirectory,
                 };
 
                 var process = new Process();

@@ -105,7 +105,7 @@ namespace LumiTracker.Views.Windows
                 // Will only do this when just updated
                 if (Configuration.Get<bool>("just_updated"))
                 {
-                    UpdateUtils.CleanCacheAndOldFiles();
+                    UpdateUtils.CleanupObsoleteVersions();
                 }
                 if (Configuration.Get<bool>("check_updates_on_startup"))
                 {

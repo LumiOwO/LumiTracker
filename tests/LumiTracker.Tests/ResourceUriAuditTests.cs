@@ -33,7 +33,8 @@ namespace LumiTracker.Tests
                     Assert.DoesNotContain("System.Windows", source, StringComparison.Ordinal);
                     Assert.DoesNotContain("CommunityToolkit.Mvvm", source, StringComparison.Ordinal);
                     Assert.DoesNotContain("Swordfish", source, StringComparison.Ordinal);
-                    Assert.DoesNotContain("LumiTracker.Watcher", source, StringComparison.Ordinal);
+                    Assert.False(Regex.IsMatch(source, @"\bLumiTracker\.Watcher\b(?!\.dll)", RegexOptions.CultureInvariant),
+                        $"Unexpected LumiTracker.Watcher code reference in {file}");
                 }
             }
         }

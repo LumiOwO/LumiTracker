@@ -1,0 +1,205 @@
+using System.Net;
+using LumiTracker.Config;
+using LumiTracker.Core.Updating;
+using Newtonsoft.Json;
+using Xunit;
+
+namespace LumiTracker.Tests.Updating;
+
+public sealed class UpdateLifecycleTests
+{
+    [Fact]
+    public void CleanupRetainsCurrentAndIniPredecessorEvenWhenAnotherVersionIsNewer()
+    {
+        using var workspace = new UpdateWorkspace("1.3.15-Patch1");
+        string previous = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.15");
+        string obsolete = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.13");
+        UpdateWorkspace.Write(Path.Combine(previous, "keep"), "previous");
+        UpdateWorkspace.Write(Path.Combine(obsolete, "remove"), "obsolete");
+        Directory.SetLastWriteTimeUtc(previous, new DateTime(2020, 1, 1));
+        Directory.SetLastWriteTimeUtc(obsolete, new DateTime(2021, 1, 1));
+        File.WriteAllText(workspace.Paths.IniFilePath + ".bak", "[Application]\nVersion = 1.3.15\n");
+        UpdateWorkspace.Write(Path.Combine(workspace.Paths.CacheDir, "cached.zip"), "cache");
+        string staging = Path.Combine(workspace.Root, ".staging-leftover");
+        UpdateWorkspace.Write(Path.Combine(staging, "partial"), "staging");
+        var installer = new ReleaseInstaller(workspace.Paths);
+        var before = UpdateWorkspace.Snapshot(workspace.Root);
+        using (var held = UpdateInstallLock.TryAcquire(workspace.Root))
+        {
+            Assert.NotNull(held);
+            installer.CleanupObsoleteVersions();
+            // The held lock is intentionally excluded from the file snapshot.
+            Assert.Equal(before.OrderBy(pair => pair.Key), SnapshotWithoutLock(workspace.Root).OrderBy(pair => pair.Key));
+        }
+        installer.CleanupObsoleteVersions();
+        Assert.True(Directory.Exists(workspace.Paths.AppDir));
+        Assert.True(File.Exists(Path.Combine(workspace.Paths.AppDir, "LumiTrackerApp.exe")));
+        Assert.True(Directory.Exists(previous));
+        Assert.False(Directory.Exists(obsolete));
+        Assert.False(Directory.Exists(staging));
+        Assert.False(Directory.Exists(workspace.Paths.CacheDir));
+        Assert.Equal("[Application]\nVersion = 1.3.15\n", File.ReadAllText(workspace.Paths.IniFilePath + ".bak"));
+        installer.CleanupObsoleteVersions();
+        Assert.True(Directory.Exists(previous));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("[Application]\nVersion = missing\n")]
+    [InlineData("[Application]\nVersion = ../../outside\n")]
+    [InlineData("[Application]\nVersion = 1.3.15\n")]
+    [InlineData("[OtherSection]\nVersion = 1.3.13\n")]
+    public void CleanupFallsBackToMostRecentOtherVersion(string? backup)
+    {
+        using var workspace = new UpdateWorkspace("1.3.15");
+        string previous = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.14");
+        string obsolete = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.13");
+        Directory.CreateDirectory(previous);
+        Directory.CreateDirectory(obsolete);
+        Directory.SetLastWriteTimeUtc(previous, new DateTime(2022, 1, 1));
+        Directory.SetLastWriteTimeUtc(obsolete, new DateTime(2021, 1, 1));
+        if (backup != null)
+        {
+            File.WriteAllText(workspace.Paths.IniFilePath + ".bak", backup);
+        }
+        new ReleaseInstaller(workspace.Paths).CleanupObsoleteVersions();
+        Assert.True(Directory.Exists(workspace.Paths.AppDir));
+        Assert.True(Directory.Exists(previous));
+        Assert.False(Directory.Exists(obsolete));
+        if (backup != null)
+        {
+            Assert.Equal(backup, File.ReadAllText(workspace.Paths.IniFilePath + ".bak"));
+        }
+    }
+
+    [Fact]
+    public async Task CoordinatorHoldsLockThroughDownloadAndActivationThenDefersCleanup()
+    {
+        using var workspace = new UpdateWorkspace();
+        var patch = workspace.Package();
+        byte[] zip = File.ReadAllBytes(patch.ZipPath);
+        var beganDownload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continueDownload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        string oldVersion = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.12");
+        Directory.CreateDirectory(oldVersion);
+        string leftover = Path.Combine(workspace.Root, ".staging-old");
+        Directory.CreateDirectory(leftover);
+        using var client = new HttpClient(new MockUpdateHttp(async (request, token) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/stable")
+            {
+                return MockUpdateHttp.Text(JsonConvert.SerializeObject(new
+                {
+                    tag_name = "v1.3.15",
+                    assets = new[] { new { name = FormattableString.Invariant($"Package-Patch-newid-{zip.Length}-{patch.Checksum}.txt"), browser_download_url = "https://feed.test/unused", size = 0 } }
+                }));
+            }
+            if (request.RequestUri.AbsolutePath == "/proxies")
+            {
+                return MockUpdateHttp.Text("");
+            }
+            if (request.RequestUri.AbsolutePath.EndsWith("DownloadTest", StringComparison.Ordinal))
+            {
+                return MockUpdateHttp.Text("verified");
+            }
+            beganDownload.TrySetResult();
+            await continueDownload.Task.WaitAsync(token);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(zip) };
+        }));
+        var installer = new ReleaseInstaller(workspace.Paths, beforeStep: _ => Assert.Null(UpdateInstallLock.TryAcquire(workspace.Root)));
+        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
+            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client), installer, workspace.Paths);
+        var release = await coordinator.DiscoverAsync(false, "fallback");
+        var states = new List<EUpdateState>();
+        var current = AppVersion.Parse("1.3.14");
+        var pending = coordinator.InstallAsync(current, release, workspace.Ids, stages: new InlineProgress<EUpdateState>(states.Add));
+        await beganDownload.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(UpdateInstallLock.TryAcquire(workspace.Root));
+        await Assert.ThrowsAsync<IOException>(() => coordinator.InstallAsync(current, release, workspace.Ids));
+        installer.CleanupObsoleteVersions();
+        Assert.True(Directory.Exists(oldVersion));
+        continueDownload.TrySetResult();
+        var result = await pending;
+        Assert.Equal("1.3.15", result.ActivatedDirectoryToken);
+        Assert.Equal(new[] { EUpdateState.ProcessMetadata, EUpdateState.Download, EUpdateState.UnzipAndCopy, EUpdateState.UpdateLauncher, EUpdateState.ReadyToRestart }, states);
+        Assert.True(Directory.Exists(oldVersion));
+        Assert.True(Directory.Exists(leftover));
+        Assert.True(Directory.Exists(workspace.Paths.CacheDir));
+        Assert.True(Directory.Exists(workspace.Paths.AppDir));
+        using var released = UpdateInstallLock.TryAcquire(workspace.Root);
+        Assert.NotNull(released);
+    }
+
+    [Fact]
+    public async Task CoordinatorCancellationReleasesLockAndDoesNotActivate()
+    {
+        using var workspace = new UpdateWorkspace();
+        var stream = new BlockingReadStream();
+        using var cancellation = new CancellationTokenSource();
+        using var client = new HttpClient(new MockUpdateHttp((request, _) => Task.FromResult(
+            request.RequestUri!.AbsolutePath == "/proxies" ? MockUpdateHttp.Text("")
+            : request.RequestUri.AbsolutePath.EndsWith("DownloadTest", StringComparison.Ordinal) ? MockUpdateHttp.Text("verified")
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream) })));
+        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
+            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client), new ReleaseInstaller(workspace.Paths), workspace.Paths);
+        byte[] ini = File.ReadAllBytes(workspace.Paths.IniFilePath);
+        var release = new ReleaseMeta
+        {
+            version = AppVersion.Parse("1.3.15"),
+            assets = [new AttachMeta { name = "Package-Patch-id-2-00000000000000000000000000000000.txt" }]
+        };
+        var task = coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids, cancellationToken: cancellation.Token);
+        await stream.Blocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+        Assert.Equal(ini, File.ReadAllBytes(workspace.Paths.IniFilePath));
+        Assert.Empty(Directory.GetDirectories(workspace.Root, ".staging-*"));
+        Assert.Empty(Directory.GetFiles(workspace.Paths.CacheDir, "*.part"));
+        using var released = UpdateInstallLock.TryAcquire(workspace.Root);
+        Assert.NotNull(released);
+    }
+
+    [Fact]
+    public void CleanupSkipsWhenLiveIniAlreadyPointsToNewerInstallation()
+    {
+        using var workspace = new UpdateWorkspace("1.3.14");
+        string versionC = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.15");
+        string versionD = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.16");
+        UpdateWorkspace.Write(Path.Combine(versionC, "LumiTrackerApp.exe"), "c");
+        UpdateWorkspace.Write(Path.Combine(versionD, "LumiTrackerApp.exe"), "d");
+        File.WriteAllText(workspace.Paths.IniFilePath, "[Application]\r\nVersion = 1.3.16\r\n");
+        File.WriteAllText(workspace.Paths.IniFilePath + ".bak", "[Application]\r\nVersion = 1.3.15\r\n");
+        new ReleaseInstaller(workspace.Paths).CleanupObsoleteVersions();
+        Assert.True(Directory.Exists(workspace.Paths.AppDir));
+        Assert.True(Directory.Exists(versionC));
+        Assert.True(Directory.Exists(versionD));
+    }
+
+    [Fact]
+    public async Task CoordinatorRevalidatesLiveIniUnderLockAndAvoidsOverwritingPredecessorBackup()
+    {
+        using var workspace = new UpdateWorkspace("1.3.14");
+        string installedNewer = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.16");
+        UpdateWorkspace.Write(Path.Combine(installedNewer, "LumiTrackerApp.exe"), "newer");
+        File.WriteAllText(workspace.Paths.IniFilePath, "[Application]\r\nVersion = 1.3.16\r\nPatch = p16\r\nAssets = assets\r\nPython = python\r\n");
+        File.WriteAllText(workspace.Paths.IniFilePath + ".bak", "[Application]\r\nVersion = 1.3.14\r\n");
+        int httpCalls = 0;
+        using var client = new HttpClient(new MockUpdateHttp((_, _) =>
+        {
+            httpCalls++;
+            throw new InvalidOperationException("HTTP must not be called when live INI already has equal or newer version.");
+        }));
+        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
+            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client), new ReleaseInstaller(workspace.Paths), workspace.Paths);
+        var staleRelease = new ReleaseMeta { version = AppVersion.Parse("1.3.15"), assets = [] };
+        var result = await coordinator.InstallAsync(AppVersion.Parse("1.3.14"), staleRelease, workspace.Ids);
+        Assert.True(result.AlreadyInstalledByAnotherProcess);
+        Assert.Equal("1.3.16", result.ActivatedDirectoryToken);
+        Assert.Equal(0, httpCalls);
+        Assert.Contains("Version = 1.3.14", File.ReadAllText(workspace.Paths.IniFilePath + ".bak"));
+    }
+
+    private static Dictionary<string, string> SnapshotWithoutLock(string root) => Directory.GetFiles(root, "*", SearchOption.AllDirectories)
+        .Where(path => Path.GetFileName(path) != ".update.lock")
+        .ToDictionary(path => Path.GetRelativePath(root, path), path => Convert.ToBase64String(File.ReadAllBytes(path)));
+}

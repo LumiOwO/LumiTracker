@@ -139,6 +139,12 @@ try {
             Invoke-Checked $python @('-E', '-B', $extraTest)
         }
     }
+    $cardScriptTest = Join-Path $repoRoot 'src\LumiTracker.Watcher\watcher\test\test_card_scripts.py'
+    if (Test-Path -LiteralPath $cardScriptTest) {
+        $toolingPython = Get-Command python -ErrorAction SilentlyContinue
+        if (-not $toolingPython) { throw 'Tooling python is required to run test_card_scripts.py.' }
+        Invoke-Checked $toolingPython.Source @('-B', 'src\LumiTracker.Watcher\watcher\test\test_card_scripts.py')
+    }
     Invoke-Checked $python @('-E', '-B', $pipeline, 'validate', '--all')
     $arguments = @('-E', '-B', $pipeline, 'run', '--suite', $Suite)
     if ($Benchmark) { $arguments += @('--benchmark', '--repeat', [string]$Repeat) }

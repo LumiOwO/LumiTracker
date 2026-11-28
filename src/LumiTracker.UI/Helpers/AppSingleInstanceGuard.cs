@@ -18,6 +18,8 @@ namespace LumiTracker
 
         private Mutex? mutex = null;
 
+        private CancellationTokenSource? _pipeCts = null;
+
         private Application? App = null;
 
         public bool IsAppRunning { get; private set; } = false;
@@ -36,9 +38,39 @@ namespace LumiTracker
                 return;
             }
 
+            _pipeCts = new CancellationTokenSource();
             // Start listening for pipe messages asynchronously
-            Task.Run(() => ListenForPipeMessagesAsync());
+            Task.Run(() => ListenForPipeMessagesAsync(_pipeCts.Token));
             IsAppRunning = true;
+        }
+
+        public void Release()
+        {
+            IsAppRunning = false;
+            if (_pipeCts != null)
+            {
+                try
+                {
+                    _pipeCts.Cancel();
+                }
+                catch
+                {
+                }
+                _pipeCts.Dispose();
+                _pipeCts = null;
+            }
+            if (mutex != null)
+            {
+                try
+                {
+                    mutex.ReleaseMutex();
+                }
+                catch
+                {
+                }
+                mutex.Dispose();
+                mutex = null;
+            }
         }
 
         private void SignalFirstInstance()
@@ -60,21 +92,35 @@ namespace LumiTracker
             }
         }
 
-        private async Task ListenForPipeMessagesAsync()
+        private async Task ListenForPipeMessagesAsync(CancellationToken cancellationToken)
         {
-            while (true)
+            while (!cancellationToken.IsCancellationRequested)
             {
-                using (NamedPipeServerStream server = new NamedPipeServerStream("Pipe_" + InstanceName, PipeDirection.In))
+                try
                 {
-                    await server.WaitForConnectionAsync();
-
-                    using (StreamReader reader = new StreamReader(server))
+                    using (NamedPipeServerStream server = new NamedPipeServerStream("Pipe_" + InstanceName, PipeDirection.In))
                     {
-                        string? message = await reader.ReadLineAsync();
-                        if (message != null && message == "Activate")
+                        await server.WaitForConnectionAsync(cancellationToken);
+
+                        using (StreamReader reader = new StreamReader(server))
                         {
-                            App!.Dispatcher.Invoke(() => BringToFront());
+                            string? message = await reader.ReadLineAsync(cancellationToken);
+                            if (message != null && message == "Activate")
+                            {
+                                App!.Dispatcher.Invoke(() => BringToFront());
+                            }
                         }
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch
+                {
+                    if (cancellationToken.IsCancellationRequested)
+                    {
+                        break;
                     }
                 }
             }
