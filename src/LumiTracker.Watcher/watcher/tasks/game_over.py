@@ -12,7 +12,7 @@ import logging
 import os
 import cv2
 import enum
-from datetime import datetime
+from .. import clock
 
 class EGameResult(enum.Enum):
     Null = 0
@@ -48,7 +48,7 @@ class GameOverTask(TaskBase):
         if res != EGameResult.Null:
             self.fm.game_started = False
 
-            game_end_time = datetime.now()
+            game_end_time = clock.Now()
             duration = (game_end_time - self.fm.game_start_time).total_seconds()
             starts_first = (self.fm.first_turn == ETurn.My) if self.fm.first_turn != ETurn.Null else None
             LogInfo(

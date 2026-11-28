@@ -79,7 +79,7 @@ class Database:
         self.rounds_ann = None
 
         Path(cfg.database_dir).mkdir(parents=True, exist_ok=True)
-        if cfg.DEBUG:
+        if cfg.DEBUG and cfg.debug_dir:
             Path(cfg.debug_dir).mkdir(parents=True, exist_ok=True)
 
     def __getitem__(self, key):
@@ -120,19 +120,22 @@ class Database:
             CheckHashDistances("ctrls", features, name_func=lambda i: ECtrlType(i).name.lower())
 
             game_start_test_path = "temp/test/game_start_frame.png"
-            image = LoadImage(game_start_test_path)
-            feature = ExtractFeature_Control(image)
-            ctrl_ids, dists = self.SearchByFeature(feature, EAnnType.CTRLS)
-            LogDebug(info=f'{game_start_test_path}, {dists[0]=}, {ECtrlType(ctrl_ids[0]).name}')
+            if os.path.exists(game_start_test_path):
+                image = LoadImage(game_start_test_path)
+                feature = ExtractFeature_Control(image)
+                ctrl_ids, dists = self.SearchByFeature(feature, EAnnType.CTRLS)
+                LogDebug(info=f'{game_start_test_path}, {dists[0]=}, {ECtrlType(ctrl_ids[0]).name}')
 
             # Game over test
-            from .tasks import GameOverTask
-            image = LoadImage(os.path.join(cfg.debug_dir, f"GameOverTest.png"))
-            main_content, valid = GameOverTask.CropMainContent(image)
-            feature = ExtractFeature_Control(main_content)
-            ctrl_ids, dists = self.SearchByFeature(feature, EAnnType.CTRLS)
-            LogDebug(info=f"GameOverTest, {dists[0]=}, {ECtrlType(ctrl_ids[0]).name}")
-            SaveImage(main_content, os.path.join(cfg.debug_dir, f"GameOverTest_MainContent.png"))
+            game_over_test_path = os.path.join(cfg.debug_dir, "GameOverTest.png")
+            if os.path.exists(game_over_test_path):
+                from .tasks import GameOverTask
+                image = LoadImage(game_over_test_path)
+                main_content, valid = GameOverTask.CropMainContent(image)
+                feature = ExtractFeature_Control(main_content)
+                ctrl_ids, dists = self.SearchByFeature(feature, EAnnType.CTRLS)
+                LogDebug(info=f"GameOverTest, {dists[0]=}, {ECtrlType(ctrl_ids[0]).name}")
+                SaveImage(main_content, os.path.join(cfg.debug_dir, f"GameOverTest_MainContent.png"))
 
 
     def _UpdateActionCards(self, ctx: DatabaseUpdateContext):

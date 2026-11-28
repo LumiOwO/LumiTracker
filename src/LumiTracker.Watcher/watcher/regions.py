@@ -1,6 +1,7 @@
 from .enums import ERegionType, ERatioType, EGameEvent
 from .config import LogInfo, LogWarning
 import json
+import copy
 
 def GetRatioType(client_width, client_height):
     ratio = client_width / client_height
@@ -36,6 +37,28 @@ with open("assets/regions.json", 'r', encoding='utf-8') as f:
         }
         for key, value in loaded_data.items()
     }
+
+_DEFAULT_REGIONS = copy.deepcopy(_REGIONS)
+
+def ResetOverrides():
+    global _REGIONS
+    _REGIONS = copy.deepcopy(_DEFAULT_REGIONS)
+
+def ApplyOverride(overrides):
+    ResetOverrides()
+    try:
+        for ratio, entries in overrides.items():
+            ratio = ERatioType[ratio] if isinstance(ratio, str) else ratio
+            if ratio not in _DEFAULT_REGIONS:
+                raise ValueError(f"Unknown ratio: {ratio}")
+            for region, value in entries.items():
+                region = ERegionType[region] if isinstance(region, str) else region
+                if region not in _DEFAULT_REGIONS[ERatioType.E16_9]:
+                    raise ValueError(f"Unknown region: {region}")
+                _REGIONS[ratio][region] = copy.deepcopy(value)
+    except (KeyError, ValueError) as exc:
+        ResetOverrides()
+        raise ValueError(f"Unknown ratio or region: {exc}") from exc
 
 class _RegionOfRatio:
     def __init__(self, ratio_type):

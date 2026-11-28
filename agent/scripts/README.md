@@ -96,7 +96,15 @@ git status --short
 git diff --check
 git -C cards status --short
 git -C cards diff --check
+
+$pipeline = '.\src\LumiTracker.Watcher\watcher\test\run_pipeline.py'
+# Standard post-DB-update check (~4s): checks all source PNGs in cards/ + curated frames/crops
+.\python\python.exe -E -B $pipeline run --suite fast
+# Optional thorough pre-release check (~1.5-2 min): includes all local gameplay recordings
+.\python\python.exe -E -B $pipeline run --suite all --jobs 4
 ```
+
+The offline backend pipeline uses canonical repo imports (no root `watcher/` junction required). In `--suite fast`, confirm `audit-runtime` (`source_art.mismatched == 0`) and all asserted cases report `PASS` with zero `FAIL`/`ERROR` (exit `3` simply indicates remaining `OBSERVED` cases). If any case fails, inspect it visually with `run --case <id> --visualization --open`.
 
 Review both repositories' diffs, generated enum alignment, share-code and talent references, and image presence. Parent Git status does not cover the ignored card dataset or runtime images. Build the app after generation, then check new-card display, deck import, and relevant recognition behavior when the game is available. Continue with [the release guide](../release.md) for app versioning, publishing, packaging, manual upload, and final verification.
 

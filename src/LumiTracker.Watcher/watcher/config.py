@@ -25,11 +25,24 @@ logging.basicConfig(level=logging.DEBUG if cfg.DEBUG else logging.INFO,
                     format='{"level":"%(levelname)s", "data":%(message)s}')
 logging.getLogger("PIL.PngImagePlugin").setLevel(logging.WARNING)
 
+_log_listener = None
+_suppress_logging = False
+
+def SetLogListener(listener, suppress_logging=False):
+    global _log_listener, _suppress_logging
+    _log_listener = listener
+    _suppress_logging = suppress_logging
+
+def ResetLogListener():
+    SetLogListener(None)
+
 def _Log(log_func, message_dict, indent, **kwargs):
-    if message_dict is None:
-        message_dict = {}
-    message_dict.update(kwargs)
-    log_func(json.dumps(message_dict, indent=indent, ensure_ascii=False))
+    payload = {} if message_dict is None else dict(message_dict)
+    payload.update(kwargs)
+    if _log_listener is not None:
+        _log_listener(log_func.__name__.upper(), payload)
+    if not _suppress_logging:
+        log_func(json.dumps(payload, indent=indent, ensure_ascii=False))
 
 def LogDebug(message_dict=None, indent=None, **kwargs):
     if not cfg.DEBUG:

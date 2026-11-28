@@ -198,6 +198,38 @@ Keep temporary scripts, captures, and logs for agent work under `agent/temp/`. S
 
 ## Validation by Change Type
 
+### Offline Backend Pipeline (Stage 1A)
+
+The [pipeline guide](../src/LumiTracker.Watcher/watcher/test/pipeline/README.md) covers the
+grouped private packs, four case kinds, reviewed expectations, timing and offline viewer.
+Execution reuses a cached database in-process; `--jobs N` provides persistent workers.
+Small clock/log/region/database seams preserve recognition logic and support Stage 2a tests.
+Canonical source imports do not require the root `watcher/` junction.
+
+```powershell
+.\python\python.exe -E -B .\src\LumiTracker.Watcher\watcher\test\pipeline\test_pipeline.py
+$pipeline = '.\src\LumiTracker.Watcher\watcher\test\run_pipeline.py'
+.\python\python.exe -E -B $pipeline doctor
+.\python\python.exe -E -B $pipeline validate --all
+.\python\python.exe -E -B $pipeline run --suite fast
+.\python\python.exe -E -B $pipeline run --suite smoke --visualization --open
+# Full local-corpus timing, when private media is available:
+.\python\python.exe -E -B $pipeline run --suite all --benchmark --repeat 3
+```
+
+The default pack is `cards/testcases/pack.json`; `--pack` selects another. Tier 1 `fast`
+contains the runtime/source-art audit and curated frames/crops with no videos (under-five-second
+local target). `smoke` adds a short recording; Tier 2 `videos` / `all` covers recorded gameplay.
+`--benchmark` detaches overlays and reports per-state latency; `perf-compare` compares saved runs.
+These commands are available to future CI/CD integration, not an installed hosted workflow.
+
+The independent cards repository tracks clean text manifests; its single root `cards/.gitignore`
+ignores `testcases/media/` and local overrides. Reports stay under `agent/temp/backend-tests/runs/`.
+`--visualization` adds one offline HTML file with local media links, named events, global overlays,
+interactive timelines and a performance dashboard. `--open` launches it only when HTML is enabled.
+Missing inputs are reported explicitly. `OBSERVED`/draft cases are not passes (exit 3); human
+video review and maintainer acceptance remain open. Legacy interactive scripts remain separate.
+
 ### Culture-Safe Numeric Parsing
 
 Use `CultureInfo.InvariantCulture` for numeric strings in XAML, version identifiers, and update metadata. Use an explicit `CultureInfo.CurrentCulture` for localized user input. Do not change thread cultures or enable invariant globalization to fix internal parsing; UI language selection and regional formatting remain separate.
@@ -208,7 +240,7 @@ For parsing changes, exercise at least English, French, Russian, and German cult
 
 ### Checks by Area
 
-There is no tracked C# test project or CI workflow. `watcher/test/` contains interactive image-debugging scripts, not a general automated test suite. Choose checks that exercise the changed behavior and report any missing prerequisites.
+There is no tracked C# test project or CI workflow. Legacy `watcher/test/*.py` scripts are interactive image-debugging tools; the separate `watcher/test/pipeline/` package now provides synthetic framework checks and configured offline fixture runs. Choose checks that exercise the changed behavior and report any missing prerequisites or unreviewed expectations.
 
 | Change | Useful validation |
 | --- | --- |

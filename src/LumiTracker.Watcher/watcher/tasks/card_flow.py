@@ -9,7 +9,7 @@ from ..stream_filter import StreamFilter
 
 from collections import deque, defaultdict
 import cv2
-import time
+from .. import clock
 import numpy as np
 
 class CenterCropTask(TaskBase):
@@ -353,7 +353,7 @@ class CardFlowTask(CenterCropTask):
         # LogDebug(num_cards=num_cards)
         if num_cards > 0:
             self.signaled_num_cards = num_cards
-            self.signaled_timestamp = time.perf_counter()
+            self.signaled_timestamp = clock.PerfCounter()
             LogDebug(info="[CardFlow]", t_start=self.signaled_timestamp)
 
         if (self.signaled_num_cards != 0) and self.filter.PrevSignalHasLeft():
@@ -362,7 +362,7 @@ class CardFlowTask(CenterCropTask):
             info = CardFlowTask.SignalInfo(
                 num_cards=num_cards, 
                 t_begin=self.signaled_timestamp, 
-                t_end=time.perf_counter(),
+                t_end=clock.PerfCounter(),
                 cards=cards,
                 valid=valid,
                 )
@@ -424,7 +424,7 @@ class CardFlowTask(CenterCropTask):
         if found:
             dst_queue = self.op_deck_queue if is_op else self.my_deck_queue
             LogDebug(drawn_detected=True, is_op=is_op)
-            timestamp = time.perf_counter()
+            timestamp = clock.PerfCounter()
             while len(dst_queue) > 0 and (timestamp - dst_queue[0] > self.QUEUE_TIME_RANGE):
                 dst_queue.popleft()
             dst_queue.append(timestamp)
@@ -464,7 +464,7 @@ class CardFlowTask(CenterCropTask):
             return True
 
         # op deck can be easily mis-detected, so we need to wait until time up
-        if (time.perf_counter() - info.t_end < self.WAIT_TIME):
+        if (clock.PerfCounter() - info.t_end < self.WAIT_TIME):
             return False
 
         idx = 0

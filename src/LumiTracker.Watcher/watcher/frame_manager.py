@@ -1,8 +1,7 @@
-import time
+from . import clock
 import logging
 import cv2
 import numpy as np
-from datetime import datetime
 import os
 
 from .config import cfg, LogDebug, LogInfo, LogWarning, LogError
@@ -13,10 +12,11 @@ from .regions import REGIONS, GetRatioType
 from .states import *
 
 class FrameManager:
-    def __init__(self, client_type=EClientType.YuanShen, log_dir="", test_on_resize=False):
+    def __init__(self, client_type=EClientType.YuanShen, log_dir="", test_on_resize=False, db=None):
         # database
-        db = Database()
-        db.Load()
+        if db is None:
+            db = Database()
+            db.Load()
         self.db = db
 
         # tasks
@@ -34,7 +34,7 @@ class FrameManager:
 
         # control signals
         self.game_started    = False
-        self.game_start_time = datetime.now()
+        self.game_start_time = clock.Now()
         self.round           = 0
         self.my_card_back    = np.zeros((0,))
         self.op_card_back    = np.zeros((0,))
@@ -44,7 +44,7 @@ class FrameManager:
         self.starting_hand   = []
 
         # logs
-        self.prev_log_time   = time.perf_counter()
+        self.prev_log_time   = clock.PerfCounter()
         self.prev_frame_time = self.prev_log_time
         self.frame_count     = 0
         self.fps_interval    = cfg.LOG_INTERVAL / 10
@@ -59,7 +59,7 @@ class FrameManager:
         self.content_not_found_warned = False
 
     def StartNewGame(self):
-        self.game_start_time = datetime.now()
+        self.game_start_time = clock.Now()
         self.round           = 0
         self.my_card_back    = np.zeros((0,))
         self.op_card_back    = np.zeros((0,))
@@ -102,7 +102,7 @@ class FrameManager:
             LogError(info="[CaptureTest] Capture save directory is not given!")
             return
 
-        filename = datetime.now().strftime("%Y-%m-%d_%H-%M-%S") + ".png"
+        filename = clock.Now().strftime("%Y-%m-%d_%H-%M-%S") + ".png"
         path = os.path.join(self.log_dir, filename)
 
         SaveImage(image, path, remove_alpha=True)
@@ -163,7 +163,7 @@ class FrameManager:
 
         # Logs
         self.frame_count += 1
-        cur_time = time.perf_counter()
+        cur_time = clock.PerfCounter()
 
         if cur_time - self.prev_log_time >= self.fps_interval:
             fps = self.frame_count / (cur_time - self.prev_log_time)

@@ -1,0 +1,3778 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src file: blob:; media-src file: blob:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+    <title>LumiTracker · Offline Recognition Workbench</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --bg: #0d121b;
+            --surface: #141c29;
+            --panel: #192334;
+            --panel-alt: #1f2b3f;
+            --line: #2c3a50;
+            --line-strong: #405472;
+            --text: #e9eef7;
+            --muted: #98a9c0;
+            --blue: #6bb6ff;
+            --cyan: #7fd4e6;
+            --green: #6ad9a5;
+            --amber: #f7c978;
+            --red: #ff7e8f;
+            --purple: #be9cf5;
+            --coral: #f5a489;
+        }
+        * { box-sizing: border-box; }
+        html, body {
+            height: 100%;
+            width: 100%;
+            margin: 0;
+            overflow: hidden;
+            background: var(--bg);
+            color: var(--text);
+            font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+        }
+        button, input, select { font: inherit; }
+        button, select, input[type="search"] {
+            color: var(--text);
+            background: var(--panel-alt);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            padding: 4px 9px;
+            height: 28px;
+        }
+        button, select { cursor: pointer; }
+        button:hover:not(:disabled), select:hover { border-color: var(--line-strong); background: #27364f; }
+        button:disabled { opacity: 0.45; cursor: not-allowed; }
+        button[aria-pressed="true"], .tab-btn.active {
+            background: #284266;
+            border-color: var(--blue);
+            color: #fff;
+        }
+        :focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+        input[type="checkbox"] { accent-color: var(--blue); margin: 0; }
+        [hidden] { display: none !important; }
+        .muted { color: var(--muted); }
+        .mono { font-variant-numeric: tabular-nums; font-family: ui-monospace, Consolas, monospace; }
+
+        /* App Shell: strict 100vh with zero outer scrollbars */
+        #app {
+            display: flex;
+            flex-direction: column;
+            height: 100vh;
+            width: 100vw;
+            overflow: hidden;
+        }
+
+        /* Top Bar */
+        #topbar {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 7px 14px;
+            background: var(--surface);
+            border-bottom: 1px solid var(--line);
+            min-height: 44px;
+            flex-wrap: wrap;
+        }
+        .bar-group {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            flex-wrap: wrap;
+        }
+        .brand { font-size: 14px; font-weight: 700; letter-spacing: 0.2px; white-space: nowrap; }
+        .sep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
+        .toggle-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 9px;
+            height: 26px;
+            border-radius: 6px;
+            border: 1px solid var(--line);
+            background: #141c28;
+            color: var(--muted);
+            font-size: 12px;
+            user-select: none;
+            opacity: 0.62;
+            transition: border-color 0.1s, background 0.1s, opacity 0.1s;
+        }
+        .toggle-pill:hover { opacity: 1; border-color: var(--line-strong); background: #202d42; color: var(--text); }
+        .toggle-pill[aria-pressed="true"] { opacity: 1; color: #fff; font-weight: 600; }
+        .toggle-pill[data-role="detected"][aria-pressed="true"] {
+            background: #1e334f;
+            border-color: #6bb6ff88;
+            box-shadow: inset 3px 0 0 var(--blue);
+        }
+        .toggle-pill[data-role="search"][aria-pressed="true"] {
+            background: #302819;
+            border-color: #f7c97888;
+            box-shadow: inset 3px 0 0 var(--amber);
+        }
+        .toggle-pill[data-role="rejected"][aria-pressed="true"] {
+            background: #381f28;
+            border-color: #ff7e8f88;
+            box-shadow: inset 3px 0 0 var(--red);
+        }
+        .toggle-pill[data-role="hud"][aria-pressed="true"] {
+            background: #1a3542;
+            border-color: #7fd4e688;
+            box-shadow: inset 3px 0 0 var(--cyan);
+        }
+        .summary-pills { display: flex; align-items: center; gap: 5px; }
+
+        /* Badges */
+        .badge, .pill {
+            display: inline-flex;
+            align-items: center;
+            border-radius: 4px;
+            padding: 1px 6px;
+            font-size: 11px;
+            font-weight: 700;
+            line-height: 1.5;
+            white-space: nowrap;
+        }
+        .badge { background: #303d52; color: #e2ebf7; }
+        .PASS { color: var(--green); background: #164436; }
+        .FAIL, .ERROR { color: #ffb0b8; background: #642834; }
+        .XFAIL { color: var(--amber); background: #4f3d20; }
+        .XPASS { color: #b7cbff; background: #314373; }
+        .SKIP { color: #c4ccd6; background: #353c47; }
+        .OBSERVED { color: var(--cyan); background: #1c3f4d; }
+
+        /* Main Views */
+        #casesView {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            overflow: hidden;
+        }
+        #casesView.theater #leftPane,
+        #casesView.theater #rightPane,
+        #casesView.theater .splitter {
+            display: none;
+        }
+
+        /* Left Sidebar */
+        #leftPane {
+            flex: 0 0 auto;
+            width: 260px;
+            min-width: 190px;
+            max-width: 460px;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            background: var(--surface);
+            border-right: 1px solid var(--line);
+        }
+        .filter-box {
+            flex: 0 0 auto;
+            padding: 10px;
+            border-bottom: 1px solid var(--line);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .filter-box input[type="search"] { width: 100%; }
+        .filter-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+        .filter-row select, .filter-full select { width: 100%; font-size: 12px; padding: 2px 6px; }
+        .filter-meta {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 11px;
+            color: var(--muted);
+        }
+        .link-btn {
+            background: transparent;
+            border: none;
+            color: var(--blue);
+            height: auto;
+            padding: 1px 4px;
+            font-size: 11px;
+        }
+        .link-btn:hover:not(:disabled) { background: #223550; }
+        #caseList {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .case-item {
+            width: 100%;
+            height: auto;
+            text-align: left;
+            padding: 7px 9px;
+            background: var(--panel);
+            border: 1px solid transparent;
+            border-radius: 6px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            flex-shrink: 0;
+        }
+        .case-item:hover { background: var(--panel-alt); border-color: var(--line); }
+        .case-item.active {
+            background: #213754;
+            border-color: var(--blue);
+            box-shadow: inset 3px 0 0 var(--blue);
+        }
+        .case-item-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+        .case-item-name {
+            font-weight: 600;
+            font-size: 12.5px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .case-item-sub { font-size: 11px; color: var(--muted); display: flex; justify-content: space-between; gap: 6px; }
+
+        /* Drag Splitters */
+        .splitter {
+            flex: 0 0 5px;
+            cursor: col-resize;
+            background: transparent;
+            position: relative;
+            z-index: 5;
+            transition: background 0.12s;
+        }
+        .splitter:hover, .splitter.dragging { background: var(--blue); }
+
+        /* Center Pane */
+        #centerPane {
+            flex: 1 1 auto;
+            min-width: 300px;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            overflow: hidden;
+            background: var(--bg);
+        }
+        #caseHeader {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 7px 12px;
+            background: var(--surface);
+            border-bottom: 1px solid var(--line);
+            min-height: 38px;
+        }
+        .case-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+        .case-title { font-weight: 700; font-size: 13.5px; white-space: nowrap; }
+        .case-desc { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .case-note {
+            font-size: 11.5px;
+            color: var(--amber);
+            background: #463519;
+            padding: 1px 7px;
+            border-radius: 4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 280px;
+        }
+
+        /* Media Stage */
+        #stageBody {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .stage-wrap {
+            flex: 1 1 auto;
+            min-height: 0;
+            position: relative;
+            background: #070b11;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+        }
+        .stage-wrap img, .stage-wrap video {
+            display: block;
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            user-select: none;
+        }
+        .stage-wrap svg {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+        }
+        .hud {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            max-width: min(520px, 68%);
+            padding: 8px 12px;
+            background: #0d1626eb;
+            border: 1px solid #355078;
+            border-left: 3px solid var(--blue);
+            border-radius: 6px;
+            pointer-events: none;
+            font-size: 12.5px;
+            display: flex;
+            flex-direction: column;
+            gap: 3px;
+            box-shadow: 0 6px 20px #0008;
+        }
+        .fs-bar {
+            display: none;
+            position: absolute;
+            left: 50%;
+            bottom: 14px;
+            transform: translateX(-50%);
+            background: #0f1828e8;
+            border: 1px solid var(--line-strong);
+            border-radius: 8px;
+            padding: 6px 10px;
+            gap: 8px;
+            align-items: center;
+            z-index: 6;
+            box-shadow: 0 8px 24px #000a;
+        }
+        .stage-wrap:fullscreen .fs-bar { display: flex; }
+        .media-fallback {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            background: #0c121de6;
+            padding: 20px;
+            text-align: center;
+            z-index: 5;
+        }
+        .media-fallback p { max-width: 440px; margin: 0; color: #ffb3bc; }
+
+        /* Video Controls & Synchronized Multi-Lane Timeline Deck */
+        .video-deck {
+            flex: 0 0 auto;
+            background: var(--surface);
+            border-top: 1px solid var(--line);
+            padding: 6px 10px 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .ctrl-bar {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            flex-wrap: nowrap;
+            overflow: hidden;
+            height: 28px;
+        }
+        .ctrl-bar > * { flex-shrink: 0; }
+        .ctrl-bar .spacer { flex: 1 1 8px; min-width: 4px; }
+        .ctrl-btn { padding: 2px 8px; font-size: 12px; height: 26px; white-space: nowrap; }
+        .play-btn { width: 74px; text-align: center; }
+        .mute-btn { width: 30px; padding: 0; text-align: center; }
+        .time-display { width: 152px; font-size: 12px; white-space: nowrap; text-align: center; }
+        .frame-chip {
+            flex: 0 1 250px;
+            min-width: 0;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            font-size: 11.5px;
+            color: var(--muted);
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 5px;
+            padding: 2px 8px;
+            white-space: nowrap;
+        }
+
+        /* Shared tracks wrapper with ONE continuous playhead across both bars */
+        .timeline-shell { display: flex; flex-direction: column; gap: 4px; }
+        .tracks-stack {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .timeline-track {
+            position: relative;
+            height: 58px;
+            background: #1b2434;
+            border: 1px solid var(--line-strong);
+            border-radius: 6px;
+            cursor: crosshair;
+            overflow: hidden;
+            user-select: none;
+        }
+        .lane-line { position: absolute; left: 0; right: 0; height: 1px; background: #ffffff14; pointer-events: none; }
+        .lane-tag {
+            position: absolute;
+            left: 4px;
+            font-size: 9.5px;
+            font-weight: 700;
+            color: #d7e3f5b0;
+            pointer-events: none;
+            z-index: 2;
+            text-shadow: 0 1px 2px #000;
+        }
+        .band { position: absolute; top: 0; height: 100%; opacity: 0.42; pointer-events: none; }
+        .band.coverage { top: auto; bottom: 0; height: 5px; opacity: 0.95; }
+        .band.negative { background: repeating-linear-gradient(45deg, #ca7474 0 4px, #422e3b 4px 8px); }
+        .pin {
+            position: absolute;
+            width: 8px;
+            height: 14px;
+            padding: 0;
+            min-height: 0;
+            transform: translateX(-50%);
+            border: 1px solid #ffffffaa;
+            border-radius: 2px;
+            z-index: 3;
+        }
+        .pin:hover { z-index: 5; outline: 2px solid #fff; transform: translateX(-50%) scale(1.2); }
+        .playhead-rail {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: 1px;
+            right: 1px;
+            pointer-events: none;
+            z-index: 8;
+        }
+        .shared-playhead {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            left: 0%;
+            width: 2px;
+            transform: translateX(-50%);
+            background: #ffffffeb;
+            box-shadow: 0 0 6px #ffffff88;
+            pointer-events: none;
+        }
+        .sparkline-wrap {
+            position: relative;
+            height: 44px;
+            background: #121a27;
+            border: 1px solid var(--line-strong);
+            border-radius: 6px;
+            overflow: hidden;
+            cursor: crosshair;
+        }
+        .sparkline-wrap canvas { display: block; width: 100%; height: 100%; }
+        .chart-tip {
+            position: absolute;
+            top: 3px;
+            left: 8px;
+            font-size: 11px;
+            color: var(--text);
+            background: #0c1320e0;
+            padding: 1px 6px;
+            border-radius: 4px;
+            pointer-events: none;
+            z-index: 4;
+        }
+        .timeline-meta {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            font-size: 11px;
+            color: var(--muted);
+            white-space: nowrap;
+            overflow: hidden;
+            height: 18px;
+        }
+        .legend-inline { display: flex; align-items: center; gap: 9px; flex-wrap: nowrap; flex-shrink: 0; }
+        .shortcuts-hint { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+        .swatch {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            border-radius: 2px;
+            margin-right: 4px;
+            vertical-align: middle;
+        }
+
+        /* Right Inspector Pane */
+        #rightPane {
+            flex: 0 0 auto;
+            width: 390px;
+            min-width: 260px;
+            max-width: 680px;
+            display: flex;
+            flex-direction: column;
+            min-height: 0;
+            background: var(--surface);
+            border-left: 1px solid var(--line);
+        }
+        .tab-strip {
+            flex: 0 0 auto;
+            display: flex;
+            gap: 4px;
+            padding: 7px 10px;
+            border-bottom: 1px solid var(--line);
+            background: var(--surface);
+        }
+        .tab-btn { flex: 1; font-size: 12px; height: 28px; padding: 2px 6px; }
+        .tab-body {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .pane-scroll {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 10px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        /* Event Feed */
+        .feed-filters {
+            flex: 0 0 auto;
+            display: flex;
+            gap: 4px;
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--line);
+            flex-wrap: wrap;
+        }
+        .feed-filters button { font-size: 11.5px; height: 24px; padding: 1px 7px; }
+        #eventFeed {
+            position: relative;
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 8px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .feed-row {
+            width: 100%;
+            height: auto;
+            padding: 6px 8px;
+            display: grid;
+            grid-template-columns: 68px 48px 1fr;
+            gap: 7px;
+            align-items: start;
+            text-align: left;
+            background: var(--panel);
+            border: 1px solid transparent;
+            border-radius: 6px;
+            font-size: 12px;
+            flex-shrink: 0;
+        }
+        .feed-row:hover:not(:disabled) { background: var(--panel-alt); border-color: var(--line); }
+        .feed-row.active { background: #223b5c; border-color: var(--blue); }
+        .feed-row time { color: var(--muted); font-size: 11.5px; }
+        .feed-row .pill { justify-content: center; color: #0c121b; font-size: 10px; padding: 1px 4px; }
+
+        /* Reusable Per-Box Clickable Highlight List (Images + Videos) */
+        .box-toolbar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            flex-wrap: wrap;
+            margin-bottom: 8px;
+        }
+        .box-role-pills { display: flex; gap: 4px; flex-wrap: wrap; }
+        .box-role-pills button { height: 22px; padding: 0 7px; font-size: 11px; }
+        .box-list {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .box-row {
+            display: grid;
+            grid-template-columns: 10px 1fr auto;
+            gap: 8px;
+            align-items: center;
+            padding: 6px 9px;
+            background: #141c28;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            font-size: 12px;
+            cursor: pointer;
+            user-select: none;
+            transition: border-color 0.1s, background 0.1s, opacity 0.1s;
+        }
+        .box-row.disabled {
+            opacity: 0.48;
+        }
+        .box-row.disabled .box-name { color: var(--muted); font-weight: 500; }
+        .box-row.enabled.role-detected {
+            background: #1e334f;
+            border-color: #6bb6ff66;
+            box-shadow: inset 3px 0 0 var(--blue);
+        }
+        .box-row.enabled.role-search {
+            background: #302819;
+            border-color: #f7c97866;
+            box-shadow: inset 3px 0 0 var(--amber);
+        }
+        .box-row.enabled.role-rejected {
+            background: #381f28;
+            border-color: #ff7e8f66;
+            box-shadow: inset 3px 0 0 var(--red);
+        }
+        .box-row:hover, .box-row.spotlight {
+            border-color: #dbe9ffbb;
+            opacity: 1;
+        }
+        .box-row.solo {
+            background: #3a301c;
+            border-color: var(--amber);
+            box-shadow: inset 3px 0 0 var(--amber);
+            opacity: 1;
+        }
+        .box-dot {
+            width: 9px;
+            height: 9px;
+            border-radius: 2px;
+            flex-shrink: 0;
+        }
+        .box-dot.search {
+            background: transparent !important;
+            border: 2px dashed var(--amber);
+        }
+        .box-info { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+        .box-name {
+            font-weight: 600;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+        .box-coords { font-size: 10.5px; color: var(--muted); }
+        .solo-btn {
+            height: 20px;
+            padding: 0 7px;
+            font-size: 10.5px;
+            background: #1a2638;
+        }
+        .box-row.solo .solo-btn {
+            background: #614a1e;
+            border-color: var(--amber);
+            color: #fff;
+            font-weight: 600;
+        }
+
+        /* Cards / Tables / Charts */
+        .card {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 8px;
+            padding: 10px 12px;
+        }
+        .card h4 { margin: 0 0 8px; font-size: 13px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+        .table-wrap { overflow: auto; }
+        table { border-collapse: collapse; width: 100%; font-size: 12px; }
+        th, td { border-bottom: 1px solid var(--line); padding: 6px 7px; text-align: left; vertical-align: top; }
+        th { color: var(--muted); font-weight: 600; white-space: nowrap; position: sticky; top: 0; background: var(--panel); z-index: 2; }
+        th.sortable { cursor: pointer; user-select: none; }
+        th.sortable:hover { color: var(--text); }
+        td { font-variant-numeric: tabular-nums; }
+        .ok-val { color: var(--green); }
+        .warm { color: var(--amber); background: #73512138; padding: 1px 4px; border-radius: 3px; }
+        .hot { color: var(--red); background: #7d303b44; padding: 1px 4px; border-radius: 3px; }
+
+        .latency-chart-box {
+            position: relative;
+            height: 150px;
+            background: #101724;
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            overflow: hidden;
+            cursor: crosshair;
+        }
+        .latency-chart-box canvas { display: block; width: 100%; height: 100%; }
+        .peak-list { display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow-y: auto; }
+        .peak-item {
+            width: 100%;
+            height: auto;
+            padding: 5px 8px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 12px;
+            background: var(--panel-alt);
+        }
+        .obs-item { border-left: 2px solid var(--blue); padding: 3px 0 3px 9px; margin-bottom: 6px; font-size: 12px; }
+        .obs-item strong { display: block; font-size: 11.5px; color: var(--cyan); }
+        pre {
+            margin: 6px 0 0;
+            padding: 8px;
+            background: #0d131f;
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            font: 11.5px/1.45 ui-monospace, Consolas, monospace;
+            max-height: 280px;
+            overflow: auto;
+        }
+        details summary { cursor: pointer; font-weight: 600; font-size: 12.5px; }
+
+        /* Audit Center View */
+        .audit-scroll {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            padding: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        .pager-bar {
+            flex: 0 0 auto;
+            padding: 8px 10px;
+            border-bottom: 1px solid var(--line);
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        }
+        .pager-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+        /* Global Performance View */
+        #perfView {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 10px 14px;
+            overflow: hidden;
+        }
+        .perf-banner {
+            flex: 0 0 auto;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 7px 12px;
+            border-radius: 7px;
+            font-size: 12px;
+            border: 1px solid var(--line);
+            background: var(--panel);
+        }
+        .perf-banner.warn { border-color: #6b5328; background: #2b2416; color: #f4d699; }
+        .perf-banner.clean { border-color: #215945; background: #142a22; color: #9be8c3; }
+        .kpi-strip {
+            flex: 0 0 auto;
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 8px;
+        }
+        .kpi-card {
+            background: var(--panel);
+            border: 1px solid var(--line);
+            border-radius: 7px;
+            padding: 8px 11px;
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+        }
+        .kpi-label { font-size: 11px; color: var(--muted); }
+        .kpi-value { font-size: 16px; font-weight: 700; }
+        .kpi-sub { font-size: 11px; color: var(--muted); }
+
+        .perf-chart-card {
+            flex: 0 0 auto;
+            max-height: 36vh;
+            min-height: 160px;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .hbar-scroll {
+            flex: 1 1 auto;
+            min-height: 0;
+            overflow-y: auto;
+            padding-right: 4px;
+        }
+        .hbar-list {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
+        .hbar-row {
+            display: grid;
+            grid-template-columns: 185px minmax(0, 1fr) 150px;
+            gap: 10px;
+            align-items: center;
+            padding: 3px 6px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 12px;
+        }
+        .hbar-row:hover { background: var(--panel-alt); }
+        .hbar-name {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            font-weight: 600;
+        }
+        .hbar-track {
+            position: relative;
+            height: 16px;
+            background: #101724;
+            border: 1px solid var(--line);
+            border-radius: 4px;
+            overflow: hidden;
+        }
+        .hbar-thresh {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 0;
+            border-left: 1px dashed;
+            pointer-events: none;
+            z-index: 4;
+        }
+        .hbar-p95 {
+            position: absolute;
+            top: 2px;
+            bottom: 2px;
+            left: 0;
+            background: #4e8fd699;
+            border-radius: 2px;
+            z-index: 1;
+        }
+        .hbar-mean {
+            position: absolute;
+            top: 4px;
+            bottom: 4px;
+            left: 0;
+            background: #58c996;
+            border-radius: 2px;
+            z-index: 2;
+        }
+        .hbar-whisker {
+            position: absolute;
+            top: 50%;
+            height: 2px;
+            margin-top: -1px;
+            background: #ff9aa7aa;
+            z-index: 2;
+        }
+        .hbar-maxdot {
+            position: absolute;
+            top: 50%;
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            border: 1px solid #0d121b;
+            z-index: 3;
+        }
+        .hbar-nums { font-size: 11px; color: var(--muted); text-align: right; white-space: nowrap; }
+
+        .perf-table-card {
+            flex: 1 1 auto;
+            min-height: 0;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .perf-table-card .table-wrap { flex: 1 1 auto; min-height: 0; overflow: auto; }
+        .group-row td {
+            background: #1d2b40;
+            color: var(--text);
+            font-weight: 700;
+            cursor: pointer;
+            padding: 7px 8px;
+        }
+        .group-row:hover td { background: #253854; }
+
+        /* Review & Export UI */
+        .review-btn { font-weight: 600; }
+        .review-btn.has-staged {
+            background: #173f33;
+            border-color: var(--green);
+            color: #aef2d2;
+        }
+        .review-btn.has-staged:hover { background: #1e5242; }
+        .staged-pill {
+            font-size: 10px;
+            font-weight: 700;
+            padding: 0 5px;
+            border-radius: 4px;
+            line-height: 1.5;
+        }
+        .staged-pill.approve { background: #164436; color: var(--green); border: 1px solid #6ad9a566; }
+        .staged-pill.xfail { background: #4f3d20; color: var(--amber); border: 1px solid #f7c97866; }
+        .case-item-badges { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+
+        .review-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+        .btn-approve { background: #164436; border-color: var(--green); color: #bff5db; font-weight: 600; }
+        .btn-approve:hover:not(:disabled) { background: #1f5c49; border-color: var(--green); }
+        .btn-xfail { background: #4a371b; border-color: var(--amber); color: #fce1a6; font-weight: 600; }
+        .btn-xfail:hover:not(:disabled) { background: #5e4722; border-color: var(--amber); }
+        .review-editor {
+            width: 100%;
+            min-height: 150px;
+            resize: vertical;
+            padding: 8px;
+            background: #0d131f;
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            font: 11.5px/1.45 ui-monospace, Consolas, monospace;
+        }
+        .review-editor:focus { border-color: var(--blue); outline: none; }
+        .review-input {
+            width: 100%;
+            height: 28px;
+            padding: 4px 8px;
+            background: #0d131f;
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            font-size: 12px;
+        }
+        .review-error { color: var(--red); font-size: 11.5px; margin-top: 5px; }
+        .review-ev-list { display: flex; flex-direction: column; gap: 4px; max-height: 210px; overflow-y: auto; }
+        .review-ev-row {
+            display: grid;
+            grid-template-columns: 62px 1fr;
+            gap: 7px;
+            align-items: center;
+            padding: 5px 8px;
+            background: #141c28;
+            border: 1px solid transparent;
+            border-radius: 6px;
+            font-size: 11.5px;
+            cursor: pointer;
+            user-select: none;
+        }
+        .review-ev-row.enabled {
+            background: #1e334f;
+            border-color: #6bb6ff66;
+            box-shadow: inset 3px 0 0 var(--blue);
+        }
+        .review-ev-row.disabled { opacity: 0.45; }
+        .review-ev-row:hover { border-color: #dbe9ffaa; opacity: 1; }
+        .review-time-chip {
+            background: #101826;
+            border: 1px solid var(--line);
+            color: var(--cyan);
+            border-radius: 4px;
+            padding: 1px 4px;
+            font-size: 10.5px;
+            height: auto;
+            text-align: center;
+        }
+        .review-time-chip:hover { border-color: var(--cyan); background: #192940; }
+        .review-controls-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; font-size: 12px; }
+        .review-controls-row input[type="number"] {
+            width: 64px;
+            height: 26px;
+            padding: 2px 6px;
+            background: #0d131f;
+            color: var(--text);
+            border: 1px solid var(--line);
+            border-radius: 6px;
+        }
+        .review-type-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            background: #060a12cc;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 40;
+            padding: 18px;
+        }
+        .modal-card {
+            width: min(760px, 100%);
+            max-height: 86vh;
+            background: var(--surface);
+            border: 1px solid var(--line-strong);
+            border-radius: 10px;
+            box-shadow: 0 18px 48px #000b;
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+        }
+        .modal-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 14px;
+            border-bottom: 1px solid var(--line);
+            font-weight: 700;
+            font-size: 14px;
+        }
+        .modal-body {
+            padding: 12px 14px;
+            overflow-y: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .modal-cmd {
+            padding: 8px 10px;
+            background: #0d131f;
+            border: 1px solid var(--line);
+            border-radius: 6px;
+            font-size: 11.5px;
+            overflow-x: auto;
+            white-space: nowrap;
+        }
+        .staged-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+        .staged-chip-btn {
+            height: 24px;
+            padding: 0 8px;
+            font-size: 11.5px;
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        @media (max-width: 960px) {
+            #leftPane { width: 200px; min-width: 160px; }
+            #rightPane { width: 300px; min-width: 220px; }
+            .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .hbar-row { grid-template-columns: 130px minmax(0, 1fr) 125px; }
+        }
+    </style>
+</head>
+<body>
+    <div id="app">
+        <header id="topbar">
+            <div class="bar-group">
+                <span class="brand" data-i18n="title">LumiTracker · Offline Workbench</span>
+                <div class="sep"></div>
+                <button id="viewCasesBtn" class="tab-btn active" data-i18n="view_cases">Cases</button>
+                <button id="viewPerfBtn" class="tab-btn" data-i18n="view_perf">Performance</button>
+                <div class="sep"></div>
+                <div id="summaryPills" class="summary-pills"></div>
+            </div>
+            <div class="bar-group" aria-label="Global controls">
+                <button type="button" class="toggle-pill" data-pref="search" data-role="search" aria-pressed="false"><span class="box-dot search"></span><span data-i18n="ov_search">Target Regions</span></button>
+                <button type="button" class="toggle-pill" data-pref="detected" data-role="detected" aria-pressed="true"><span class="box-dot" style="background:var(--blue)"></span><span data-i18n="ov_detected">Detections</span></button>
+                <button type="button" class="toggle-pill" data-pref="rejected" data-role="rejected" aria-pressed="false"><span class="box-dot" style="background:var(--red)"></span><span data-i18n="ov_rejected">Rejected</span></button>
+                <button type="button" class="toggle-pill" data-pref="hud" data-role="hud" aria-pressed="true"><span class="box-dot" style="background:var(--cyan)"></span><span data-i18n="ov_hud">Event HUD</span></button>
+                <div class="sep"></div>
+                <button id="cardLangBtn" class="ctrl-btn" title="Switch card display names"></button>
+                <button id="exportReviewBtn" class="ctrl-btn review-btn" title="Review staged approvals and export review-draft.json">Review (0)</button>
+            </div>
+        </header>
+
+        <div id="casesView">
+            <aside id="leftPane" aria-label="Cases">
+                <div class="filter-box">
+                    <input id="caseSearch" type="search" placeholder="Search ID or description..." aria-label="Search cases">
+                    <div class="filter-row">
+                        <select id="filterKind" aria-label="Filter by kind"></select>
+                        <select id="filterStatus" aria-label="Filter by status"></select>
+                    </div>
+                    <div class="filter-full">
+                        <select id="filterAdapter" aria-label="Filter by adapter"></select>
+                    </div>
+                    <div class="filter-meta">
+                        <span id="caseCount"></span>
+                        <button id="resetFilters" class="link-btn" data-i18n="reset">Reset</button>
+                    </div>
+                </div>
+                <nav id="caseList"></nav>
+            </aside>
+
+            <div id="splitLeft" class="splitter" title="Drag to resize · Double-click to reset"></div>
+
+            <main id="centerPane">
+                <div id="caseHeader">
+                    <div class="case-title-wrap">
+                        <span id="caseStatus"></span>
+                        <span id="caseTitle" class="case-title"></span>
+                        <span id="caseDesc" class="case-desc"></span>
+                        <span id="caseNote" class="case-note" hidden></span>
+                    </div>
+                    <div class="bar-group">
+                        <button id="theaterBtn" class="ctrl-btn" title="Toggle Theater Mode (T)">Theater</button>
+                    </div>
+                </div>
+                <div id="stageBody"></div>
+            </main>
+
+            <div id="splitRight" class="splitter" title="Drag to resize · Double-click to reset"></div>
+
+            <aside id="rightPane" aria-label="Inspector">
+                <div id="inspectorTabs" class="tab-strip"></div>
+                <div id="inspectorBody" class="tab-body"></div>
+            </aside>
+        </div>
+
+        <section id="perfView" hidden>
+            <div id="perfBanner" class="perf-banner"></div>
+            <div id="kpiStrip" class="kpi-strip"></div>
+            <div class="card perf-chart-card">
+                <h4>
+                    <span class="bar-group">
+                        <span data-i18n="perf_chart_title">Real-Time Latency Comparison (ms)</span>
+                        <span id="perfChartTabs" class="box-role-pills"></span>
+                    </span>
+                    <span class="legend-inline muted" style="font-size:11px;font-weight:500;">
+                        <span><i class="swatch" style="background:#58c996"></i>Mean</span>
+                        <span><i class="swatch" style="background:#4e8fd6"></i>p95</span>
+                        <span><i class="swatch" style="background:#f7c978;border-radius:50%"></i>Max</span>
+                        <span style="color:#f7c978">┆ 33.3ms (30 FPS)</span>
+                        <span style="color:#ff7e8f">┆ 50.0ms (20 FPS)</span>
+                    </span>
+                </h4>
+                <div class="hbar-scroll">
+                    <div id="perfHBarList" class="hbar-list"></div>
+                </div>
+            </div>
+            <div class="card perf-table-card">
+                <h4>
+                    <span data-i18n="perf_table_title">All Cases Performance Table</span>
+                    <span class="bar-group">
+                        <select id="perfGroupBy" aria-label="Group table rows">
+                            <option value="kind">Group: Kind</option>
+                            <option value="adapter">Group: Adapter</option>
+                            <option value="none">Group: Flat</option>
+                        </select>
+                        <select id="perfTableKind" aria-label="Filter table by kind"></select>
+                    </span>
+                </h4>
+                <div id="performanceTable" class="table-wrap"></div>
+            </div>
+        </section>
+    </div>
+
+    <div id="reviewModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-label="Export Review Batch">
+        <div class="modal-card">
+            <div class="modal-head">
+                <span id="reviewModalTitle">Export Staged Reviews</span>
+                <button id="closeReviewModalBtn" class="ctrl-btn">Close</button>
+            </div>
+            <div class="modal-body">
+                <div id="reviewModalSummary" class="muted" style="font-size:12px;"></div>
+                <div id="reviewStagedList" class="staged-chips"></div>
+                <div>
+                    <div class="muted" style="font-size:11.5px;margin-bottom:4px;">Apply exported file back to <code>cards/testcases/</code> from repository root:</div>
+                    <div id="reviewApplyCmd" class="modal-cmd mono"></div>
+                </div>
+                <div class="bar-group">
+                    <button id="downloadReviewBtn" class="ctrl-btn btn-approve">Download review-draft.json</button>
+                    <button id="copyReviewBtn" class="ctrl-btn">Copy JSON</button>
+                    <button id="copyCmdBtn" class="ctrl-btn">Copy Command</button>
+                    <button id="clearReviewsBtn" class="ctrl-btn">Clear All Staged</button>
+                    <span id="reviewModalStatus" class="muted" style="font-size:11.5px;"></span>
+                </div>
+                <textarea id="reviewBatchPreview" class="review-editor" readonly style="min-height:200px;"></textarea>
+            </div>
+        </div>
+    </div>
+
+    <script id="data" type="application/json">__REPORT__</script>
+    <script>
+        'use strict';
+
+        /* Inline extensible UI localization scaffold (English active; add zh/ja keys later). */
+        const I18N = {
+            en: {
+                title: 'LumiTracker · Offline Workbench',
+                view_cases: 'Cases',
+                view_perf: 'Performance',
+                ov_search: 'Target Regions',
+                ov_detected: 'Detections',
+                ov_rejected: 'Rejected',
+                ov_hud: 'Event HUD',
+                reset: 'Reset',
+                all_kinds: 'All kinds',
+                all_statuses: 'All statuses',
+                all_adapters: 'All adapters',
+                perf_chart_title: 'Real-Time Latency Comparison (ms)',
+                perf_table_title: 'All Cases Performance Table (click column to sort)',
+                tab_events: 'Events',
+                tab_boxes: 'Boxes',
+                tab_observation: 'Observation',
+                tab_pairs: 'Close Pairs',
+                tab_timing: 'Timing',
+                tab_review: 'Review',
+                tab_info: 'Info',
+                reconnect_hint: 'Cannot load local media from its original path. Select the local file below to reconnect:',
+                reconnect_btn: 'Reconnect local media',
+                no_cases: 'No cases match the current filters.',
+                shortcuts: 'Space: play/pause · ,/.: frame · [/]: event · T: theater · F: fullscreen'
+            }
+        };
+        let uiLang = 'en';
+        const t = key => I18N[uiLang]?.[key] ?? I18N.en[key] ?? key;
+
+        /* Aligned with C# StartViewModel.OnFPSChanged: >=30 FPS Green, 20-30 FPS Yellow, <20 FPS Red. */
+        const WARN_MS = 1000 / 30;  /* 33.33 ms (30 FPS) */
+        const CRIT_MS = 1000 / 20;  /* 50.00 ms (20 FPS) */
+
+        const report = JSON.parse(document.getElementById('data').textContent);
+        const $ = id => document.getElementById(id);
+
+        const STORAGE_KEY = 'lumitracker.workbench.v1';
+        const REVIEW_STORAGE_KEY = 'lumitracker.review.' + (report.created_at || report.run_dir || 'default');
+        const STANDARD_VIDEO_EVENTS = [
+            'GameStart', 'Round', 'MyCharacters', 'OpCharacters',
+            'MyDrawn', 'MyPlayed', 'OpPlayed', 'MyCreateDeck', 'OpCreateDeck', 'GameOver'
+        ];
+        const IGNORED_EVENT_FIELDS = new Set(['info', 'name', 'names', 'type']);
+        let stagedReviews = {};
+        try {
+            const savedReviews = JSON.parse(localStorage.getItem(REVIEW_STORAGE_KEY) || '{}');
+            if (savedReviews && typeof savedReviews === 'object' && !Array.isArray(savedReviews)) {
+                stagedReviews = savedReviews;
+            }
+        } catch (_) { /* Keep staged reviews in memory for this session. */ }
+
+        function saveStagedReviews() {
+            try { localStorage.setItem(REVIEW_STORAGE_KEY, JSON.stringify(stagedReviews)); }
+            catch (_) { /* Keep staged reviews in memory for this session. */ }
+        }
+
+        function shortCaseId(r) {
+            return (r?.id || '').replace(/^.*?:/, '');
+        }
+
+        function packIdFromReport() {
+            const first = report.results?.[0]?.id || '';
+            return first.includes(':') ? first.split(':', 1)[0] : 'local';
+        }
+        const defaultPrefs = {
+            search: false,
+            detected: true,
+            rejected: false,
+            hud: true,
+            sparkline: true,
+            cardLang: 'zh',
+            leftWidth: 260,
+            rightWidth: 390
+        };
+        const prefs = { ...defaultPrefs };
+        try {
+            const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+            for (const [k, def] of Object.entries(defaultPrefs)) {
+                if (typeof saved?.[k] === typeof def) prefs[k] = saved[k];
+            }
+        } catch (_) { /* File origins may deny localStorage. */ }
+
+        function savePrefs() {
+            try { localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs)); }
+            catch (_) { /* Keep preferences in memory for this session. */ }
+        }
+
+        const stateColors = {
+            GameNotStarted: '#4b5a73',
+            StartingHand: '#3d7ec2',
+            ActionPhase: '#318065',
+            NatureAndWisdom: '#8764b8'
+        };
+        const groupColors = {
+            Match: '#f2cc82',
+            Round: '#bd9af5',
+            My: '#7fc9ff',
+            Op: '#f5a790',
+            Events: '#86d8c4',
+            Transitions: '#a9b6ca',
+            Diffs: '#ff7e8f',
+            Warnings: '#f7c978'
+        };
+
+        let selected = -1, current = null, media = null, objectURL = null;
+        let lastRenderKey = '', lastHudKey = '', frameIndex = -1, generation = 0;
+        let feed = [], activeFeed = -1, feedFilter = 'All', activeTab = '';
+        let theater = false;
+
+        /* Reusable per-box state shared by BOTH image Observation & video Boxes tab */
+        let boxOverrides = new Map();   /* boxKey -> boolean */
+        let hoveredBoxKey = null;
+        let soloBoxKey = null;
+        let boxRoleFilter = 'all';      /* 'all' | 'detected' | 'search' | 'rejected' */
+        let lastBoxListFrame = -999;
+        let lastBoxListRefreshAt = 0;
+
+        /* Performance view state */
+        let perfChartCategory = 'video'; /* 'video' | 'frame_observation' | 'card_crop' | 'realtime' */
+        let perfSortCol = 'p95_ms';
+        let perfSortDir = -1;            /* -1 desc, 1 asc */
+        let collapsedGroups = new Set();
+
+        let sparkResizeObserver = null, timingResizeObserver = null, stageResizeObserver = null;
+
+        function node(tag, text, className) {
+            const el = document.createElement(tag);
+            if (text !== undefined && text !== null) el.textContent = String(text);
+            if (className) el.className = className;
+            return el;
+        }
+
+        function svgNode(tag, attrs, text) {
+            const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+            if (text != null) el.textContent = text;
+            return el;
+        }
+
+        function badge(status) {
+            const allowed = ['PASS', 'FAIL', 'XFAIL', 'XPASS', 'ERROR', 'SKIP', 'OBSERVED'];
+            return node('span', status || 'OBSERVED', 'badge ' + (allowed.includes(status) ? status : 'OBSERVED'));
+        }
+
+        function formatTime(value) {
+            const ms = Math.max(0, Math.round((Number(value) || 0) * 1000));
+            return String(Math.floor(ms / 60000)).padStart(2, '0') + ':' +
+                String(Math.floor(ms / 1000) % 60).padStart(2, '0') + '.' +
+                String(ms % 1000).padStart(3, '0');
+        }
+
+        function isRealtimeKind(kind) {
+            return kind !== 'database_audit';
+        }
+
+        function overPct(r, thresholdMs) {
+            const b = r.timing?.backend;
+            if (thresholdMs === WARN_MS && b?.over_33_33ms_pct != null) return b.over_33_33ms_pct;
+            if (thresholdMs === CRIT_MS && b?.over_50ms_pct != null) return b.over_50ms_pct;
+            if (r.frames?.length) {
+                const samples = r.frames.filter(f => typeof f.ms === 'number');
+                if (samples.length) return 100 * samples.filter(f => f.ms > thresholdMs).length / samples.length;
+            }
+            if (b?.samples === 1 && b.mean_ms != null) return b.mean_ms > thresholdMs ? 100 : 0;
+            return b?.max_ms != null && b.max_ms <= thresholdMs ? 0 : null;
+        }
+
+        function metricCell(value, key, applyBudget = true) {
+            if (value == null) return node('span', '—', 'muted');
+            if (key === 'samples') return node('span', String(value));
+            const num = Number(value);
+            const text = !applyBudget && key.endsWith('_ms') && num >= 1000
+                ? (num / 1000).toFixed(2) + ' s'
+                : num.toFixed(2);
+            let cls = '';
+            if (applyBudget) {
+                if (key.endsWith('_ms')) {
+                    cls = num > CRIT_MS ? 'hot' : num > WARN_MS ? 'warm' : '';
+                } else if (key === 'max_fps') {
+                    cls = num < 20 ? 'hot' : num < 30 ? 'warm' : 'ok-val';
+                } else if (key === 'over_50ms_pct') {
+                    cls = num > 0 ? 'hot' : '';
+                } else if (key === 'over_33_33ms_pct') {
+                    cls = num > 0 ? 'warm' : '';
+                }
+            }
+            return node('span', text, cls);
+        }
+
+        function table(headers, rows, target) {
+            const wrap = node('div', null, 'table-wrap'), el = node('table');
+            const head = node('thead'), tr = node('tr'), body = node('tbody');
+            headers.forEach(h => tr.append(node('th', h)));
+            head.append(tr);
+            for (const row of rows) {
+                const line = node('tr');
+                for (const val of row) {
+                    const td = node('td');
+                    if (val instanceof Node) td.append(val);
+                    else td.textContent = val ?? '—';
+                    line.append(td);
+                }
+                body.append(line);
+            }
+            el.append(head, body);
+            wrap.append(el);
+            target.append(wrap);
+        }
+
+        function cardName(identity, family = 'actions', r = current) {
+            const id = Number(identity);
+            const label = family === 'characters' ? 'character' : family === 'actions' ? 'action' : family;
+            const entry = report.catalogs?.[r?.database]?.[family]?.[id];
+            let name = '';
+            if (typeof entry === 'string') name = entry;
+            else if (entry) name = prefs.cardLang === 'zh' ? (entry.zh || entry.en) : (entry.en || entry.zh);
+            return name ? `${name} (#${id})` : `${label} #${identity}`;
+        }
+
+        function boxLabel(box) {
+            if (box.identity != null && box.identity >= 0 && ['action', 'character', 'token'].includes(box.label)) {
+                const name = cardName(box.identity, box.label === 'character' ? 'characters' : 'actions');
+                const dist = box.distance == null ? '' : `, d=${Number(box.distance.toFixed(2))}`;
+                return name.endsWith(')') ? name.slice(0, -1) + dist + ')' : name + dist;
+            }
+            return box.label + (box.cost == null ? '' : ` · cost ${box.cost}`);
+        }
+
+        function readable(value, context = '') {
+            if (value == null) return '—';
+            if (Array.isArray(value)) return value.map(v => readable(v, context)).join(', ');
+            if (typeof value !== 'object') return String(value);
+            const family = /character/i.test(context) || value.namespace === 'character' ? 'characters' : 'actions';
+            return Object.entries(value).map(([key, item]) => {
+                if (['cards', 'starting_hand', 'characters'].includes(key) && Array.isArray(item)) {
+                    const names = item.map(id => cardName(id, key === 'characters' ? 'characters' : family));
+                    return `${key.replaceAll('_', ' ')} (${item.length}): ${names.join(', ')}`;
+                }
+                if (['card_id', 'identity'].includes(key) && Number.isInteger(item)) {
+                    return item < 0 ? 'No detection' : cardName(item, /digit|control|game_start/.test(context) ? context : family);
+                }
+                if (['namespace', 'distances', 'candidates', 'boxes'].includes(key)) return '';
+                if (typeof item === 'object') return `${key}: ${readable(item, /character/i.test(context) ? context : key)}`;
+                return `${key.replaceAll('_', ' ')}: ${item}`;
+            }).filter(Boolean).join(' · ');
+        }
+
+        function eventText(event) {
+            const detail = readable(event.payload || {}, event.type || '');
+            return (event.type || 'Event') + (detail && detail !== '—' ? ' · ' + detail : '');
+        }
+
+        function sourceURI(r) {
+            if (/^(file:|blob:)/i.test(r.source_uri || '')) return r.source_uri;
+            const path = (r.source_path || '').replaceAll('\\', '/');
+            if (!path) return '';
+            const escaped = path.split('/').map((part, i) => i === 0 && /^[a-z]:$/i.test(part) ? part : encodeURIComponent(part)).join('/');
+            return path.startsWith('//') ? 'file:' + escaped : 'file:///' + escaped.replace(/^\//, '');
+        }
+
+        function upperBound(items, time, getTime = item => item.time) {
+            let low = 0, high = items.length;
+            while (low < high) {
+                const mid = (low + high) >>> 1;
+                if (getTime(items[mid]) <= time) low = mid + 1;
+                else high = mid;
+            }
+            return low;
+        }
+
+        /* Single unified duration used by BOTH event timeline and latency sparkline */
+        function timelineDuration() {
+            const frames = current?.frames || [];
+            const lastFrame = frames.length ? frames[frames.length - 1].time : 0;
+            if (media?.tagName === 'VIDEO' && Number.isFinite(media.duration) && media.duration > 0) {
+                return Math.max(media.duration, lastFrame);
+            }
+            const info = current?.media || {};
+            return Math.max(
+                (info.nominal_frames && info.fps ? info.nominal_frames / info.fps : 0),
+                info.last_source_time || 0,
+                info.last_processed_time || 0,
+                lastFrame,
+                1
+            );
+        }
+
+        /* Sample-and-hold frame sync: eliminates skipped-frame strobe flicker. */
+        function frameAt(r, time) {
+            const frames = r.frames || [];
+            if (!frames.length) return -1;
+            const effectiveHz = Math.min(r.media?.fps || r.media?.nominal_fps || 30, r.media?.max_hz || 50);
+            const holdTolerance = 1.25 / effectiveHz;
+            const start = r.media?.processing_start ?? frames[0].time;
+            const end = r.media?.last_processed_time ?? frames[frames.length - 1].time;
+            if (time < start - holdTolerance || time > end + holdTolerance) return -1;
+            let idx = Math.max(0, upperBound(frames, time + 0.002) - 1);
+            const next = frames[idx + 1];
+            if (Math.abs(time - frames[idx].time) > holdTolerance && next &&
+                Math.abs(time - next.time) <= holdTolerance) idx++;
+            if (Math.abs(time - frames[idx].time) <= holdTolerance) return idx;
+            if (next && next.time - frames[idx].time <= 1.5 / effectiveHz &&
+                time >= frames[idx].time && time < next.time) return idx;
+            return -1;
+        }
+
+        /* Unified Box Entries + Per-Box Toggle / Solo / Hover-Spotlight */
+        function allBoxEntries(frame) {
+            if (!frame || !current) return [];
+            const search = (current.search_regions?.[frame.r] || []).map((box, i) => ({
+                key: `s:${i}`,
+                roleGroup: 'search',
+                box
+            }));
+            const dynamic = (frame.boxes || []).map((box, i) => ({
+                key: `d:${i}`,
+                roleGroup: box.role === 'rejected' ? 'rejected' : 'detected',
+                box
+            }));
+            /* Show detections first, then rejected, then search regions in checklist */
+            const detected = dynamic.filter(e => e.roleGroup === 'detected');
+            const rejected = dynamic.filter(e => e.roleGroup === 'rejected');
+            return [...detected, ...rejected, ...search];
+        }
+
+        function isBoxEnabled(entry) {
+            if (soloBoxKey !== null) return entry.key === soloBoxKey;
+            if (boxOverrides.has(entry.key)) return boxOverrides.get(entry.key);
+            if (entry.roleGroup === 'search') return prefs.search;
+            if (entry.roleGroup === 'rejected') return prefs.rejected;
+            return prefs.detected;
+        }
+
+        function visibleBoxEntries(frame) {
+            return allBoxEntries(frame).filter(isBoxEnabled);
+        }
+
+        function resetPerBoxState() {
+            boxOverrides.clear();
+            hoveredBoxKey = null;
+            soloBoxKey = null;
+        }
+
+        function invalidateOverlayAndRedraw() {
+            lastRenderKey = '';
+            drawFrame(frameIndex);
+        }
+
+        /* Constant 13px screen-pixel overlay labels + hover spotlight */
+        function drawFrame(idx) {
+            if (idx !== frameIndex) {
+                resetPerBoxState();
+            }
+            const svg = $('overlay');
+            const frame = current?.frames?.[idx];
+            let scale = 1;
+            if (svg && frame && frame.width > 0 && frame.height > 0) {
+                const rect = svg.getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0) {
+                    scale = Math.min(rect.width / frame.width, rect.height / frame.height);
+                }
+            }
+            const scaleBucket = Math.round(scale * 200);
+            const ovEntries = [...boxOverrides.entries()].map(([k, v]) => `${k}=${v ? 1 : 0}`).join(',');
+            const ovSig = `${ovEntries}|${soloBoxKey || ''}|${hoveredBoxKey || ''}`;
+            const key = `${selected}|${idx}|${Number(prefs.search)}${Number(prefs.detected)}${Number(prefs.rejected)}|${prefs.cardLang}|${scaleBucket}|${ovSig}`;
+            if (lastRenderKey === key) return;
+            lastRenderKey = key;
+            const frameChanged = idx !== frameIndex;
+            frameIndex = idx;
+            if (!svg) return;
+            svg.replaceChildren();
+
+            if (frame) {
+                svg.setAttribute('viewBox', `0 0 ${frame.width} ${frame.height}`);
+                const inv = 1 / Math.max(scale, 0.01);
+                const fontSize = 13 * inv;
+                const strokeW = 3 * inv;
+                const padX = 3 * inv;
+                const padY = 4 * inv;
+
+                const activeEntries = visibleBoxEntries(frame);
+                /* Draw search regions first, then normal boxes, then spotlighted box last on top */
+                const ordered = [
+                    ...activeEntries.filter(e => e.roleGroup === 'search' && e.key !== hoveredBoxKey),
+                    ...activeEntries.filter(e => e.roleGroup !== 'search' && e.key !== hoveredBoxKey),
+                    ...allBoxEntries(frame).filter(e => e.key === hoveredBoxKey)
+                ];
+                const hasHover = hoveredBoxKey !== null;
+
+                for (const entry of ordered) {
+                    const box = entry.box;
+                    const isSpot = entry.key === hoveredBoxKey;
+                    const [left, top, right, bottom] = box.box;
+                    const color = box.role === 'search' ? '#f7c978' : box.role === 'rejected' ? '#ff6b7f' : '#6bb6ff';
+                    const g = svgNode('g', { opacity: hasHover && !isSpot ? '0.18' : '1' });
+                    g.append(svgNode('rect', {
+                        x: left, y: top, width: right - left, height: bottom - top,
+                        fill: isSpot ? color + '22' : 'none',
+                        stroke: isSpot ? '#ffffff' : color,
+                        'stroke-width': isSpot ? 3 : 2,
+                        'vector-effect': 'non-scaling-stroke',
+                        ...(box.role === 'search' && !isSpot ? { 'stroke-dasharray': '6 4' } : {})
+                    }));
+                    const textY = top - padY >= fontSize
+                        ? top - padY
+                        : Math.min(frame.height - padY, top + fontSize);
+                    g.append(svgNode('text', {
+                        x: Math.max(padX, left + padX), y: textY,
+                        fill: isSpot ? '#ffffff' : color,
+                        stroke: '#07101e', 'stroke-width': strokeW,
+                        'stroke-linejoin': 'round', 'paint-order': 'stroke',
+                        'font-size': fontSize,
+                        'font-weight': isSpot ? '700' : '500',
+                        'font-family': 'system-ui, sans-serif'
+                    }, boxLabel(box)));
+                    svg.append(g);
+                }
+
+                if ($('frameChip')) {
+                    const msStr = frame.ms != null ? ` · ${frame.ms.toFixed(2)} ms` : '';
+                    const stateStr = frame.state ? ` · ${frame.state}` : '';
+                    const roundStr = frame.round != null ? ` · R${frame.round}` : '';
+                    $('frameChip').textContent = `F${frame.frame}${stateStr}${roundStr}${msStr}`;
+                }
+                /* Keep Boxes tab count live without thrashing DOM during 60fps playback */
+                const boxTabBtn = $('tabBtnBoxes');
+                if (boxTabBtn) boxTabBtn.textContent = `${t('tab_boxes')} (${allBoxEntries(frame).length})`;
+                if (frameChanged && (activeTab === 'boxes' || activeTab === 'observation')) {
+                    const nowMs = performance.now();
+                    if (!media || media.paused || current.kind !== 'video' || nowMs - lastBoxListRefreshAt >= 250) {
+                        lastBoxListRefreshAt = nowMs;
+                        refreshBoxInspectorList();
+                    }
+                }
+            } else {
+                if ($('frameChip')) $('frameChip').textContent = current?.frames?.length ? 'Outside processed frames' : 'No overlays';
+                const boxTabBtn = $('tabBtnBoxes');
+                if (boxTabBtn) boxTabBtn.textContent = `${t('tab_boxes')} (0)`;
+                if (frameChanged && (activeTab === 'boxes' || activeTab === 'observation')) refreshBoxInspectorList();
+            }
+
+            const boxPre = $('boxData');
+            if (boxPre && boxPre.parentElement?.open) {
+                boxPre.textContent = JSON.stringify(
+                    frame ? { ...frame, resolved_boxes: visibleBoxEntries(frame).map(e => e.box) } : null, null, 2
+                );
+            }
+        }
+
+        /* Reusable Box Inspector Component (shared by Image Observation & Video Boxes tab) */
+        function mountBoxInspector(container) {
+            const card = node('div', null, 'card');
+            const hdr = node('h4');
+            const titleSpan = node('span', 'Boxes');
+            titleSpan.id = 'boxInspectorTitle';
+            const actions = node('span', null, 'bar-group');
+            const allBtn = node('button', 'All', 'ctrl-btn');
+            allBtn.style.height = '22px';
+            allBtn.onclick = () => {
+                soloBoxKey = null;
+                const frame = current?.frames?.[frameIndex];
+                allBoxEntries(frame).forEach(e => {
+                    if (boxRoleFilter === 'all' || e.roleGroup === boxRoleFilter) boxOverrides.set(e.key, true);
+                });
+                invalidateOverlayAndRedraw();
+                refreshBoxInspectorList();
+            };
+            const noneBtn = node('button', 'None', 'ctrl-btn');
+            noneBtn.style.height = '22px';
+            noneBtn.onclick = () => {
+                soloBoxKey = null;
+                const frame = current?.frames?.[frameIndex];
+                allBoxEntries(frame).forEach(e => {
+                    if (boxRoleFilter === 'all' || e.roleGroup === boxRoleFilter) boxOverrides.set(e.key, false);
+                });
+                invalidateOverlayAndRedraw();
+                refreshBoxInspectorList();
+            };
+            actions.append(allBtn, noneBtn);
+            hdr.append(titleSpan, actions);
+            card.append(hdr);
+
+            const bar = node('div', null, 'box-toolbar');
+            const pills = node('div', null, 'box-role-pills');
+            pills.id = 'boxRolePills';
+            [['all', 'All'], ['detected', 'Detections'], ['search', 'Target'], ['rejected', 'Rejected']].forEach(([val, lbl]) => {
+                const btn = node('button', lbl);
+                btn.dataset.role = val;
+                btn.setAttribute('aria-pressed', String(boxRoleFilter === val));
+                btn.onclick = () => {
+                    boxRoleFilter = val;
+                    pills.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.role === val)));
+                    refreshBoxInspectorList();
+                };
+                pills.append(btn);
+            });
+            bar.append(pills);
+            card.append(bar);
+
+            const hint = node('div', 'Click row to toggle · Hover to spotlight/peek · Solo to isolate', 'muted');
+            hint.style.fontSize = '11px';
+            hint.style.marginBottom = '6px';
+            card.append(hint);
+
+            const list = node('div', null, 'box-list');
+            list.id = 'boxInspectorList';
+            card.append(list);
+            container.append(card);
+            lastBoxListFrame = -999;
+            refreshBoxInspectorList(card);
+        }
+
+        function refreshBoxInspectorList(root = document) {
+            const list = root.querySelector ? root.querySelector('#boxInspectorList') : $('boxInspectorList');
+            if (!list) return;
+            const frame = current?.frames?.[frameIndex];
+            const entries = allBoxEntries(frame);
+            lastBoxListFrame = frameIndex;
+
+            const counts = { all: entries.length, detected: 0, search: 0, rejected: 0 };
+            entries.forEach(e => { counts[e.roleGroup]++; });
+            const titleEl = root.querySelector ? root.querySelector('#boxInspectorTitle') : $('boxInspectorTitle');
+            if (titleEl) {
+                const frameTag = frame && current.kind === 'video' ? ` · F${frame.frame}` : '';
+                titleEl.textContent = `Boxes (${counts.all})${frameTag}`;
+            }
+            const pills = root.querySelector ? root.querySelector('#boxRolePills') : $('boxRolePills');
+            if (pills) {
+                const labels = { all: 'All', detected: 'Det', search: 'Target', rejected: 'Rej' };
+                pills.querySelectorAll('button').forEach(b => {
+                    const r = b.dataset.role;
+                    b.textContent = `${labels[r]} (${counts[r]})`;
+                });
+            }
+
+            list.replaceChildren();
+            const filtered = entries.filter(e => boxRoleFilter === 'all' || e.roleGroup === boxRoleFilter);
+            if (!filtered.length) {
+                list.append(node('p', 'No boxes in this filter for the current frame.', 'muted'));
+                return;
+            }
+
+            for (const entry of filtered) {
+                const enabled = isBoxEnabled(entry);
+                const isSolo = soloBoxKey === entry.key;
+                const rowCls = [
+                    'box-row',
+                    'role-' + entry.roleGroup,
+                    enabled ? 'enabled' : 'disabled',
+                    isSolo ? 'solo' : ''
+                ].filter(Boolean).join(' ');
+                const row = node('div', null, rowCls);
+                row.setAttribute('role', 'button');
+                row.tabIndex = 0;
+                row.setAttribute('aria-pressed', String(enabled));
+                row.dataset.boxKey = entry.key;
+                row.dataset.role = entry.roleGroup;
+
+                const toggleRow = () => {
+                    hoveredBoxKey = null;
+                    if (soloBoxKey !== null) {
+                        /* Leave solo mode gracefully while preserving visible state */
+                        entries.forEach(e => boxOverrides.set(e.key, e.key === soloBoxKey));
+                        soloBoxKey = null;
+                    }
+                    boxOverrides.set(entry.key, !enabled);
+                    invalidateOverlayAndRedraw();
+                    refreshBoxInspectorList();
+                };
+                row.onclick = toggleRow;
+                row.onkeydown = ev => {
+                    if (ev.key === 'Enter' || ev.key === ' ') {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        toggleRow();
+                    }
+                };
+
+                const dot = node('span', null, 'box-dot' + (entry.roleGroup === 'search' ? ' search' : ''));
+                dot.style.background = entry.roleGroup === 'search' ? '#f7c978' : entry.roleGroup === 'rejected' ? '#ff6b7f' : '#6bb6ff';
+
+                const info = node('div', null, 'box-info');
+                const [x1, y1, x2, y2] = entry.box.box;
+                const nameEl = node('span', boxLabel(entry.box), 'box-name');
+                nameEl.title = boxLabel(entry.box);
+                const coordEl = node('span', `[${x1}, ${y1}, ${x2}, ${y2}] · ${x2 - x1}×${y2 - y1}`, 'box-coords mono');
+                info.append(nameEl, coordEl);
+
+                const soloBtn = node('button', isSolo ? 'Exit' : 'Solo', 'solo-btn');
+                soloBtn.title = isSolo ? 'Restore previous box selection' : 'Show only this box';
+                soloBtn.onclick = ev => {
+                    ev.stopPropagation();
+                    hoveredBoxKey = null;
+                    soloBoxKey = isSolo ? null : entry.key;
+                    invalidateOverlayAndRedraw();
+                    refreshBoxInspectorList();
+                };
+
+                row.onmouseenter = () => {
+                    hoveredBoxKey = entry.key;
+                    row.classList.add('spotlight');
+                    invalidateOverlayAndRedraw();
+                };
+                row.onmouseleave = () => {
+                    if (hoveredBoxKey === entry.key) {
+                        hoveredBoxKey = null;
+                        row.classList.remove('spotlight');
+                        invalidateOverlayAndRedraw();
+                    }
+                };
+
+                row.append(dot, info, soloBtn);
+                list.append(row);
+            }
+        }
+
+        function eventGroup(type) {
+            return /^(GameStart|GameOver)$/.test(type) ? 'Match' :
+                /^Round/.test(type) ? 'Round' :
+                /^My/.test(type) ? 'My' :
+                /^Op/.test(type) ? 'Op' :
+                /Diff|Error/i.test(type) ? 'Diffs' : 'Events';
+        }
+
+        function eventLane(item) {
+            if (item.category === 'Diffs' || item.category === 'Warnings') return 2;
+            const g = item.group || 'Events';
+            if (g === 'Match' || g === 'Round') return 0;
+            if (g === 'My') return 1;
+            return 2;
+        }
+
+        function transitionState(item) {
+            return item.to || item.state || item.data?.info?.match(/--->\s*(\w+)/)?.[1] || 'GameNotStarted';
+        }
+
+        function buildFeed(r) {
+            const items = (r.events || []).map(e => {
+                const g = eventGroup(e.type);
+                return { time: e.time, category: 'Events', group: g, color: groupColors[g], text: eventText(e) };
+            });
+            for (const tr of r.transitions || []) {
+                items.push({ time: tr.time, category: 'Transitions', group: 'Transitions',
+                    color: groupColors.Transitions, text: tr.data?.info || transitionState(tr) });
+            }
+            for (const d of r.comparison?.differences || []) {
+                const ev = d.actual || d.expected;
+                items.push({
+                    time: ev?.time ?? ev?.window?.[0] ?? null, category: 'Diffs', group: 'Diffs', color: groupColors.Diffs,
+                    text: d.kind + ' · ' + (ev ? [d.expected ? 'Exp: ' + eventText(d.expected) : '',
+                        d.actual ? 'Obs: ' + eventText(d.actual) : ''].filter(Boolean).join(' / ') : readable(d, r.adapter))
+                });
+            }
+            for (const w of r.diagnostics || []) {
+                items.push({
+                    time: w.time, category: 'Warnings', group: 'Warnings',
+                    color: ['ERROR', 'CRITICAL'].includes(w.level) ? groupColors.Diffs : groupColors.Warnings,
+                    text: (w.level || 'Warn') + ' · ' + readable(w.data)
+                });
+            }
+            return items.sort((a, b) => (a.time ?? Infinity) - (b.time ?? Infinity));
+        }
+
+        function seek(time) {
+            if (media?.tagName !== 'VIDEO') return;
+            try {
+                const target = Math.max(0, Math.min(timelineDuration(), time));
+                media.currentTime = target;
+                updatePlayback(target);
+            } catch (_) { /* Available after metadata loads. */ }
+        }
+
+        function togglePlay() {
+            if (media?.tagName !== 'VIDEO') return;
+            if (media.paused) media.play().catch(() => {});
+            else media.pause();
+        }
+
+        function stepItems(kind, forward) {
+            if (!current || media?.tagName !== 'VIDEO') return;
+            const items = kind === 'frame' ? (current.frames || []) : (current.events || []);
+            if (!items.length) return;
+            const now = media.currentTime;
+            const idx = forward ? upperBound(items, now + 0.002) : upperBound(items, now - 0.002) - 1;
+            const target = items[Math.max(0, Math.min(items.length - 1, idx))];
+            if (target) {
+                media.pause();
+                seek(target.time);
+            }
+        }
+
+        function toggleFullscreen() {
+            const stage = $('stageWrap');
+            if (!stage) return;
+            if (document.fullscreenElement === stage) {
+                document.exitFullscreen?.().catch(() => {});
+            } else if (stage.requestFullscreen) {
+                stage.requestFullscreen().catch(() => toggleTheater());
+            } else {
+                toggleTheater();
+            }
+        }
+
+        function toggleTheater() {
+            theater = !theater;
+            $('casesView').classList.toggle('theater', theater);
+            $('theaterBtn').setAttribute('aria-pressed', String(theater));
+            scheduleChartsRedraw();
+        }
+
+        /* Latency Timeline Canvas (padL=padR=0 on sparkline for exact 1:1 playhead sync!) */
+        function drawLatencyCanvas(canvas, r, playTime, opts = {}) {
+            if (!canvas || !r?.frames?.length) return;
+            const rect = canvas.getBoundingClientRect();
+            if (rect.width < 10 || rect.height < 10) return;
+            const dpr = window.devicePixelRatio || 1;
+            const w = Math.round(rect.width * dpr), h = Math.round(rect.height * dpr);
+            if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+            }
+            const ctx = canvas.getContext('2d');
+            ctx.save();
+            ctx.scale(dpr, dpr);
+            const W = rect.width, H = rect.height;
+            ctx.clearRect(0, 0, W, H);
+
+            const frames = r.frames;
+            const total = timelineDuration();
+            let maxMs = 36;
+            let peakIdx = 0;
+            for (let i = 0; i < frames.length; i++) {
+                const ms = frames[i].ms || 0;
+                if (ms > (frames[peakIdx].ms || 0)) peakIdx = i;
+                if (ms > maxMs) maxMs = ms;
+            }
+            const yMax = Math.max(38, Math.ceil(maxMs * 1.12));
+            const padL = opts.showAxis ? 36 : 0;
+            const padR = opts.showAxis ? 4 : 0;
+            const padT = opts.showAxis ? 10 : 3;
+            const padB = opts.showAxis ? 18 : 2;
+            const plotW = Math.max(10, W - padL - padR);
+            const plotH = Math.max(10, H - padT - padB);
+            const xOf = sec => padL + Math.max(0, Math.min(1, sec / total)) * plotW;
+            const yOf = ms => padT + plotH - Math.max(0, Math.min(1, ms / yMax)) * plotH;
+
+            /* 30 FPS (33.3ms) yellow and 20 FPS (50ms) red thresholds matching C# UI */
+            const drawThresh = (val, color, label) => {
+                if (val > yMax) return;
+                const y = yOf(val);
+                ctx.save();
+                ctx.strokeStyle = color;
+                ctx.lineWidth = 1;
+                ctx.setLineDash([4, 3]);
+                ctx.beginPath();
+                ctx.moveTo(padL, y);
+                ctx.lineTo(W - padR, y);
+                ctx.stroke();
+                if (opts.showAxis) {
+                    ctx.fillStyle = color;
+                    ctx.font = '10px ui-monospace, Consolas, monospace';
+                    ctx.fillText(label, W - padR - 80, Math.max(10, y - 3));
+                }
+                ctx.restore();
+            };
+            drawThresh(WARN_MS, '#f7c97899', '33.3ms (30fps)');
+            drawThresh(CRIT_MS, '#ff7e8faa', '50.0ms (20fps)');
+
+            if (opts.showAxis) {
+                ctx.fillStyle = '#98a9c0';
+                ctx.font = '10px ui-monospace, Consolas, monospace';
+                ctx.fillText(yMax + 'ms', 3, padT + 8);
+                ctx.fillText(Math.round(yMax / 2) + 'ms', 3, padT + plotH / 2 + 3);
+                ctx.fillText('0ms', 3, padT + plotH);
+                ctx.fillText('00:00', padL, H - 4);
+                ctx.fillText(formatTime(total).slice(0, 5), W - padR - 32, H - 4);
+            }
+
+            /* Bucket frames into exact pixel columns preserving peaks */
+            const cols = Math.max(1, Math.floor(plotW));
+            const buckets = new Array(cols);
+            for (let i = 0; i < frames.length; i++) {
+                const f = frames[i];
+                const c = Math.min(cols - 1, Math.max(0, Math.floor((f.time / total) * cols)));
+                const ms = f.ms || 0;
+                if (!buckets[c] || ms > buckets[c].ms) {
+                    buckets[c] = { ms, state: f.state };
+                }
+            }
+
+            for (let c = 0; c < cols; c++) {
+                const b = buckets[c];
+                if (!b) continue;
+                const x = padL + c;
+                const y = yOf(b.ms);
+                ctx.fillStyle = b.ms > CRIT_MS ? '#ff7e8f' : b.ms > WARN_MS ? '#f7c978' : (stateColors[b.state] || '#6bb6ff');
+                ctx.fillRect(x, y, 1.3, Math.max(1.5, padT + plotH - y));
+            }
+
+            /* Peak dot */
+            const pf = frames[peakIdx];
+            if (pf) {
+                const px = xOf(pf.time), py = yOf(pf.ms || 0);
+                ctx.fillStyle = (pf.ms || 0) > CRIT_MS ? '#ff7e8f' : (pf.ms || 0) > WARN_MS ? '#f7c978' : '#7fd4e6';
+                ctx.beginPath();
+                ctx.arc(px, py, 3, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#fff';
+                ctx.lineWidth = 1;
+                ctx.stroke();
+            }
+
+            /* Only draw playhead inside canvas when requested (Timing tab); sparkline uses shared CSS playhead! */
+            if (opts.drawPlayhead) {
+                const playX = xOf(playTime || 0);
+                ctx.strokeStyle = '#ffffffdd';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(playX, padT);
+                ctx.lineTo(playX, padT + plotH);
+                ctx.stroke();
+            }
+
+            ctx.restore();
+            canvas._plotMeta = { padL, plotW, total };
+        }
+
+        function bindLatencyCanvasEvents(canvas, tipEl) {
+            if (!canvas) return;
+            const timeFromEvent = e => {
+                const rect = canvas.getBoundingClientRect();
+                const meta = canvas._plotMeta || { padL: 0, plotW: rect.width, total: timelineDuration() };
+                const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left - meta.padL) / meta.plotW));
+                return ratio * meta.total;
+            };
+            canvas.onpointerdown = e => {
+                canvas.setPointerCapture(e.pointerId);
+                seek(timeFromEvent(e));
+            };
+            canvas.onpointermove = e => {
+                if (canvas.hasPointerCapture(e.pointerId)) seek(timeFromEvent(e));
+                if (!current?.frames?.length || !tipEl) return;
+                const sec = timeFromEvent(e);
+                const idx = Math.max(0, Math.min(current.frames.length - 1, upperBound(current.frames, sec) - 1));
+                const f = current.frames[idx];
+                if (f) {
+                    tipEl.hidden = false;
+                    tipEl.textContent = `F${f.frame} · ${formatTime(f.time)} · ${(f.ms ?? 0).toFixed(2)} ms · ${f.state || ''}`;
+                }
+            };
+            canvas.onpointerleave = () => { if (tipEl) tipEl.hidden = true; };
+        }
+
+        function scheduleChartsRedraw() {
+            requestAnimationFrame(() => {
+                if (current?.kind === 'video') {
+                    const time = media?.currentTime || 0;
+                    drawLatencyCanvas($('sparklineCanvas'), current, time, { showAxis: false, drawPlayhead: false });
+                    drawLatencyCanvas($('timingLatencyCanvas'), current, time, { showAxis: true, drawPlayhead: true });
+                }
+            });
+        }
+
+        /* Timeline & Feed */
+        function renderTimeline() {
+            const track = $('timeline');
+            if (!track || !current) return;
+            track.replaceChildren();
+            const total = timelineDuration();
+            const pct = sec => Math.max(0, Math.min(100, (sec / total) * 100));
+
+            function band(start, end, color, cls = '') {
+                if (end < start) return;
+                const el = node('div', null, 'band ' + cls);
+                el.style.left = pct(start) + '%';
+                el.style.width = (pct(end) - pct(start)) + '%';
+                if (color) el.style.background = color;
+                track.append(el);
+            }
+
+            let cursor = 0, state = 'GameNotStarted';
+            for (const tr of [...(current.transitions || [])].sort((a, b) => a.time - b.time)) {
+                band(cursor, tr.time, stateColors[state] || stateColors.GameNotStarted);
+                cursor = tr.time;
+                state = transitionState(tr);
+            }
+            band(cursor, total, stateColors[state] || stateColors.GameNotStarted);
+
+            for (const c of current.coverage || []) {
+                band(c.start, c.end, c.negative ? null : '#6ad9a5', 'coverage' + (c.negative ? ' negative' : ''));
+            }
+
+            const laneTops = [5, 22, 39];
+            const laneNames = ['M', 'My', 'Op'];
+            [19, 36].forEach(y => {
+                const l = node('div', null, 'lane-line');
+                l.style.top = y + 'px';
+                track.append(l);
+            });
+            laneNames.forEach((lbl, i) => {
+                const tag = node('span', lbl, 'lane-tag');
+                tag.style.top = (laneTops[i] + 1) + 'px';
+                track.append(tag);
+            });
+
+            for (const item of feed.filter(x => x.category !== 'Transitions' && x.time != null)) {
+                const pin = node('button', null, 'pin');
+                pin.style.left = pct(item.time) + '%';
+                pin.style.top = laneTops[eventLane(item)] + 'px';
+                pin.style.background = item.color;
+                pin.title = formatTime(item.time) + ' · ' + item.text;
+                pin.setAttribute('aria-label', pin.title);
+                pin.onclick = ev => { ev.stopPropagation(); seek(item.time); };
+                track.append(pin);
+            }
+
+            drawLatencyCanvas($('sparklineCanvas'), current, media?.currentTime || 0, { showAxis: false, drawPlayhead: false });
+            updatePlayhead(media?.currentTime || 0);
+        }
+
+        function updatePlayhead(time) {
+            const total = timelineDuration();
+            const pct = Math.max(0, Math.min(100, (time / total) * 100));
+            if ($('playhead')) $('playhead').style.left = pct + '%';
+            if ($('timeDisplay')) $('timeDisplay').textContent = `${formatTime(time)} / ${formatTime(total)}`;
+            if (current?.kind === 'video' && $('timingLatencyCanvas') && activeTab === 'timing') {
+                drawLatencyCanvas($('timingLatencyCanvas'), current, time, { showAxis: true, drawPlayhead: true });
+            }
+        }
+
+        function renderFeed() {
+            const content = $('eventFeed');
+            if (!content) return;
+            content.replaceChildren();
+            feed.forEach((item, index) => {
+                if (feedFilter !== 'All' && feedFilter !== item.category) return;
+                const row = node('button', null, 'feed-row' + (index === activeFeed ? ' active' : ''));
+                row.dataset.index = index;
+                row.append(node('time', item.time == null ? '—' : formatTime(item.time), 'mono'));
+                const shortCat = { Events: 'Event', Transitions: 'State', Diffs: 'Diff', Warnings: 'Warn' }[item.category] || item.category;
+                const pill = node('span', shortCat, 'pill');
+                pill.style.background = item.color;
+                row.append(pill, node('span', item.text));
+                row.disabled = item.time == null;
+                row.onclick = () => seek(item.time);
+                content.append(row);
+            });
+            if (!content.childElementCount) content.append(node('p', 'No entries for this filter.', 'muted'));
+            activeFeed = -1;
+            highlightFeed(media?.currentTime || 0, false);
+        }
+
+        function highlightFeed(time, autoScroll = true) {
+            let index = upperBound(feed, time + 0.002, item => item.time ?? Infinity) - 1;
+            while (index >= 0 && feedFilter !== 'All' && feed[index].category !== feedFilter) index--;
+            if (index !== activeFeed) {
+                activeFeed = index;
+                $('eventFeed')?.querySelectorAll('.feed-row').forEach(row => {
+                    const active = Number(row.dataset.index) === index;
+                    row.classList.toggle('active', active);
+                    if (active) {
+                        row.setAttribute('aria-current', 'true');
+                        if (autoScroll) {
+                            const box = $('eventFeed');
+                            if (box) {
+                                const top = row.offsetTop, bottom = top + row.offsetHeight;
+                                if (top < box.scrollTop) box.scrollTop = top;
+                                else if (bottom > box.scrollTop + box.clientHeight) box.scrollTop = bottom - box.clientHeight;
+                            }
+                        }
+                    } else {
+                        row.removeAttribute('aria-current');
+                    }
+                });
+            }
+        }
+
+        function updatePlayback(time) {
+            if (!current || current.kind !== 'video') return;
+            drawFrame(frameAt(current, time));
+            updatePlayhead(time);
+            highlightFeed(time, true);
+            const events = current.events || [];
+            const end = upperBound(events, time + 0.002);
+            let start = Math.max(0, end - 4);
+            while (start < end && events[start].time < time - 1.5) start++;
+            const visible = prefs.hud && start < end;
+            const hudKey = visible ? `${selected}:${start}:${end}:${prefs.cardLang}` : '';
+            if ($('eventHud') && hudKey !== lastHudKey) {
+                $('eventHud').hidden = !visible;
+                $('eventHud').replaceChildren(...(visible ? events.slice(start, end).map(ev => node('div', eventText(ev))) : []));
+                lastHudKey = hudKey;
+            }
+        }
+
+        function syncPlayButton() {
+            const paused = !media || media.paused;
+            const txt = paused ? '▶ Play' : '⏸ Pause';
+            if ($('playBtn')) $('playBtn').textContent = txt;
+            if ($('fsPlayBtn')) $('fsPlayBtn').textContent = txt;
+            if (paused && activeTab === 'boxes' && lastBoxListFrame !== frameIndex) {
+                refreshBoxInspectorList();
+            }
+        }
+
+        /* Center Pane Rendering */
+        function renderMediaStage(r) {
+            const body = $('stageBody');
+            body.replaceChildren();
+
+            const stage = node('div', null, 'stage-wrap');
+            stage.id = 'stageWrap';
+            media = node(r.kind === 'video' ? 'video' : 'img');
+            if (r.kind === 'video') {
+                media.preload = 'metadata';
+                media.playsInline = true;
+                media.onclick = togglePlay;
+            } else {
+                media.alt = r.description || r.id;
+            }
+            media.ondblclick = toggleFullscreen;
+
+            const svg = svgNode('svg', { 'aria-label': 'Recognition overlays', role: 'img', preserveAspectRatio: 'xMidYMid meet' });
+            svg.id = 'overlay';
+            const hud = node('div', null, 'hud');
+            hud.id = 'eventHud';
+            hud.hidden = true;
+
+            const fallback = node('div', null, 'media-fallback');
+            fallback.id = 'mediaFallback';
+            fallback.hidden = true;
+            const fbMsg = node('p', t('reconnect_hint'));
+            const fbInput = node('input');
+            fbInput.type = 'file';
+            fbInput.accept = r.kind === 'video' ? 'video/*' : 'image/*';
+            fbInput.onchange = () => reconnectLocalFile(fbInput.files[0]);
+            fallback.append(fbMsg, fbInput);
+
+            const fsBar = node('div', null, 'fs-bar');
+            if (r.kind === 'video') {
+                const fsPlay = node('button', '▶ Play', 'ctrl-btn play-btn');
+                fsPlay.id = 'fsPlayBtn';
+                fsPlay.onclick = togglePlay;
+                const fsPrevF = node('button', '‹ Fr', 'ctrl-btn'); fsPrevF.onclick = () => stepItems('frame', false);
+                const fsNextF = node('button', 'Fr ›', 'ctrl-btn'); fsNextF.onclick = () => stepItems('frame', true);
+                const fsPrevE = node('button', '‹ Ev', 'ctrl-btn'); fsPrevE.onclick = () => stepItems('event', false);
+                const fsNextE = node('button', 'Ev ›', 'ctrl-btn'); fsNextE.onclick = () => stepItems('event', true);
+                fsBar.append(fsPlay, fsPrevF, fsNextF, fsPrevE, fsNextE);
+            }
+            const fsExit = node('button', 'Exit Fullscreen (F)', 'ctrl-btn');
+            fsExit.onclick = toggleFullscreen;
+            fsBar.append(fsExit);
+
+            media.onerror = () => { fallback.hidden = false; };
+            media.onloadeddata = () => { fallback.hidden = true; };
+            media.onload = () => { fallback.hidden = true; };
+
+            stage.append(media, svg, hud, fallback, fsBar);
+            body.append(stage);
+
+            if (stageResizeObserver) stageResizeObserver.disconnect();
+            if (typeof ResizeObserver !== 'undefined') {
+                stageResizeObserver = new ResizeObserver(() => {
+                    if (frameIndex >= 0) drawFrame(frameIndex);
+                });
+                stageResizeObserver.observe(stage);
+            }
+
+            const deck = node('div', null, 'video-deck');
+            const bar = node('div', null, 'ctrl-bar');
+
+            if (r.kind === 'video') {
+                const playBtn = node('button', '▶ Play', 'ctrl-btn play-btn');
+                playBtn.id = 'playBtn';
+                playBtn.onclick = togglePlay;
+                const timeDisp = node('span', '00:00.000 / 00:00.000', 'mono muted time-display');
+                timeDisp.id = 'timeDisplay';
+
+                const prevF = node('button', '‹ Fr', 'ctrl-btn'); prevF.title = 'Previous processed frame (,)'; prevF.onclick = () => stepItems('frame', false);
+                const nextF = node('button', 'Fr ›', 'ctrl-btn'); nextF.title = 'Next processed frame (.)'; nextF.onclick = () => stepItems('frame', true);
+                const prevE = node('button', '‹ Ev', 'ctrl-btn'); prevE.title = 'Previous event ([)'; prevE.onclick = () => stepItems('event', false);
+                const nextE = node('button', 'Ev ›', 'ctrl-btn'); nextE.title = 'Next event (])'; nextE.onclick = () => stepItems('event', true);
+
+                const speed = node('select', null, 'ctrl-btn');
+                speed.setAttribute('aria-label', 'Playback speed');
+                [0.25, 0.5, 1, 1.5, 2].forEach(s => {
+                    const o = node('option', s + 'x');
+                    o.value = String(s);
+                    if (s === 1) o.selected = true;
+                    speed.append(o);
+                });
+                speed.onchange = () => { if (media) media.playbackRate = Number(speed.value); };
+
+                const muteBtn = node('button', '🔊', 'ctrl-btn mute-btn');
+                muteBtn.title = 'Toggle mute';
+                muteBtn.onclick = () => {
+                    if (!media) return;
+                    media.muted = !media.muted;
+                    muteBtn.textContent = media.muted ? '🔇' : '🔊';
+                };
+
+                const sparkBtn = node('button', 'Latency', 'ctrl-btn');
+                sparkBtn.setAttribute('aria-pressed', String(prefs.sparkline));
+                sparkBtn.title = 'Toggle per-frame latency sparkline';
+                sparkBtn.onclick = () => {
+                    prefs.sparkline = !prefs.sparkline;
+                    savePrefs();
+                    sparkBtn.setAttribute('aria-pressed', String(prefs.sparkline));
+                    if ($('sparklineWrap')) $('sparklineWrap').hidden = !prefs.sparkline;
+                    scheduleChartsRedraw();
+                };
+
+                const frameChip = node('span', '', 'frame-chip mono');
+                frameChip.id = 'frameChip';
+                const fsBtn = node('button', '⛶ Full', 'ctrl-btn');
+                fsBtn.title = 'Fullscreen stage with overlays (F)';
+                fsBtn.onclick = toggleFullscreen;
+
+                bar.append(playBtn, timeDisp, prevF, nextF, prevE, nextE, speed, muteBtn, sparkBtn, node('span', null, 'spacer'), frameChip, fsBtn);
+                deck.append(bar);
+
+                /* Synchronized Tracks Stack: Event Timeline + Latency Sparkline sharing ONE playhead */
+                const tlShell = node('div', null, 'timeline-shell');
+                const tracksStack = node('div', null, 'tracks-stack');
+                tracksStack.id = 'tracksStack';
+
+                const track = node('div', null, 'timeline-track');
+                track.id = 'timeline';
+                track.tabIndex = 0;
+                track.setAttribute('role', 'slider');
+                track.setAttribute('aria-label', 'Video event timeline');
+                const seekFromPointer = ev => {
+                    const rect = track.getBoundingClientRect();
+                    const innerW = Math.max(1, track.clientWidth);
+                    seek(Math.max(0, Math.min(1, (ev.clientX - (rect.left + track.clientLeft)) / innerW)) * timelineDuration());
+                };
+                track.onpointerdown = ev => {
+                    if (ev.target.closest('.pin')) return;
+                    track.setPointerCapture(ev.pointerId);
+                    seekFromPointer(ev);
+                };
+                track.onpointermove = ev => {
+                    if (track.hasPointerCapture(ev.pointerId)) seekFromPointer(ev);
+                };
+
+                const spWrap = node('div', null, 'sparkline-wrap');
+                spWrap.id = 'sparklineWrap';
+                spWrap.hidden = !prefs.sparkline;
+                const spCanvas = node('canvas');
+                spCanvas.id = 'sparklineCanvas';
+                const spTip = node('div', null, 'chart-tip mono');
+                spTip.id = 'sparkTip';
+                spTip.hidden = true;
+                spWrap.append(spCanvas, spTip);
+                bindLatencyCanvasEvents(spCanvas, spTip);
+
+                const playheadRail = node('div', null, 'playhead-rail');
+                playheadRail.id = 'playheadRail';
+                const sharedPlayhead = node('div', null, 'shared-playhead');
+                sharedPlayhead.id = 'playhead';
+                playheadRail.append(sharedPlayhead);
+
+                tracksStack.append(track, spWrap, playheadRail);
+                tlShell.append(tracksStack);
+
+                const meta = node('div', null, 'timeline-meta');
+                const legend = node('div', null, 'legend-inline');
+                [['NotStarted', stateColors.GameNotStarted], ['StartingHand', stateColors.StartingHand],
+                 ['Action', stateColors.ActionPhase], ['Nature', stateColors.NatureAndWisdom],
+                 ['>33.3ms (30fps)', '#f7c978'], ['>50ms (20fps)', '#ff7e8f']].forEach(([lbl, clr]) => {
+                    const s = node('span');
+                    const sw = node('i', null, 'swatch');
+                    sw.style.background = clr;
+                    s.append(sw, document.createTextNode(lbl));
+                    legend.append(s);
+                });
+                meta.append(legend, node('span', t('shortcuts'), 'muted shortcuts-hint'));
+                tlShell.append(meta);
+                deck.append(tlShell);
+
+                if (sparkResizeObserver) sparkResizeObserver.disconnect();
+                if (typeof ResizeObserver !== 'undefined') {
+                    sparkResizeObserver = new ResizeObserver(() => {
+                        if (current?.kind === 'video' && prefs.sparkline) {
+                            drawLatencyCanvas($('sparklineCanvas'), current, media?.currentTime || 0, { showAxis: false, drawPlayhead: false });
+                        }
+                    });
+                    sparkResizeObserver.observe(spWrap);
+                }
+            } else {
+                const frameChip = node('span', '', 'frame-chip mono');
+                frameChip.id = 'frameChip';
+                const fsBtn = node('button', '⛶ Full', 'ctrl-btn');
+                fsBtn.title = 'Fullscreen image with overlays (F)';
+                fsBtn.onclick = toggleFullscreen;
+                bar.append(frameChip, node('span', null, 'spacer'), fsBtn);
+                deck.append(bar);
+            }
+            body.append(deck);
+
+            media.src = sourceURI(r);
+            if (r.kind === 'video') {
+                const video = media, token = generation;
+                ['play', 'pause', 'ended'].forEach(ev => video.addEventListener(ev, () => {
+                    if (token === generation) syncPlayButton();
+                }));
+                ['seeking', 'seeked', 'timeupdate', 'pause'].forEach(ev => video.addEventListener(ev, () => {
+                    if (token === generation) updatePlayback(video.currentTime);
+                }));
+                video.addEventListener('loadedmetadata', () => {
+                    if (token !== generation) return;
+                    renderTimeline();
+                    updatePlayback(video.currentTime);
+                });
+                if (video.requestVideoFrameCallback) {
+                    const tick = (_, metadata) => {
+                        if (token !== generation) return;
+                        updatePlayback(metadata.mediaTime);
+                        video.requestVideoFrameCallback(tick);
+                    };
+                    video.requestVideoFrameCallback(tick);
+                }
+                renderTimeline();
+                updatePlayback(0);
+                syncPlayButton();
+            } else {
+                drawFrame(r.frames?.length ? 0 : -1);
+            }
+        }
+
+        function reconnectLocalFile(file) {
+            if (!file || !media) return;
+            if (objectURL) URL.revokeObjectURL(objectURL);
+            objectURL = URL.createObjectURL(file);
+            media.src = objectURL;
+            if ($('mediaFallback')) $('mediaFallback').hidden = true;
+            if ($('reconnectStatus')) $('reconnectStatus').textContent = 'Connected: ' + file.name;
+        }
+
+        function renderAuditCenter(r) {
+            const body = $('stageBody');
+            body.replaceChildren();
+            const scroll = node('div', null, 'audit-scroll');
+            const audit = r.audit;
+            if (!audit) {
+                scroll.append(node('p', 'No audit data recorded.', 'muted'));
+                body.append(scroll);
+                return;
+            }
+            const famCard = node('div', null, 'card');
+            const h1 = node('h4', 'Database Integrity');
+            h1.append(badge(audit.integrity_valid ? 'PASS' : 'FAIL'));
+            famCard.append(h1);
+            table(['Family', 'Templates', 'Pairs', 'Close Pairs', 'Min A', 'Min D', 'Min Joint Max'],
+                Object.entries(audit.families || {}).map(([name, d]) => [
+                    name, d.count, d.pair_count, d.close_pairs.length, d.minimum?.a, d.minimum?.d, d.minimum?.joint_max
+                ]), famCard);
+            scroll.append(famCard);
+
+            const artCard = node('div', null, 'card');
+            const src = audit.source_art;
+            const h2 = node('h4', 'Source Art Descriptor Verification');
+            if (src) h2.append(badge(src.mismatched === 0 ? 'PASS' : 'FAIL'));
+            artCard.append(h2);
+            if (!src) {
+                artCard.append(node('p', 'Source art verification was not requested.', 'muted'));
+            } else {
+                table(['Checked', 'Matched', 'Mismatched', 'Total Time'],
+                    [[src.checked, src.matched, src.mismatched,
+                      src.timing?.total_ms != null ? (src.timing.total_ms / 1000).toFixed(2) + ' s' : '—']], artCard);
+                artCard.append(node('p', src.rule, 'muted'));
+                if (src.mismatches?.length) {
+                    table(['Path', 'Family', 'Expected', 'Nearest', 'Distances / Reason'],
+                        src.mismatches.map(m => [
+                            m.path, m.family, cardName(m.expected, m.family, r),
+                            (m.nearest || []).map(id => cardName(id, m.family, r)).join(', '),
+                            m.reason || (m.distances || []).join(', ')
+                        ]), artCard);
+                }
+            }
+            scroll.append(artCard);
+            body.append(scroll);
+        }
+
+        /* Right Inspector Pane */
+        function renderInspectorTabs(r) {
+            const strip = $('inspectorTabs');
+            strip.replaceChildren();
+            const frame = r.frames?.[frameIndex];
+            const cid = shortCaseId(r);
+            const rev = stagedReviews[cid];
+            const reviewLbl = rev ? `${t('tab_review')} ${rev.decision === 'xfail' ? '✗' : '✓'}` : t('tab_review');
+            const tabs = r.kind === 'video'
+                ? [
+                    { id: 'events', label: `${t('tab_events')} (${r.events?.length || 0})` },
+                    { id: 'boxes', label: `${t('tab_boxes')} (${allBoxEntries(frame).length})`, domId: 'tabBtnBoxes' },
+                    { id: 'timing', label: t('tab_timing') },
+                    { id: 'review', label: reviewLbl },
+                    { id: 'info', label: t('tab_info') }
+                ]
+                : r.kind === 'database_audit'
+                    ? [
+                        { id: 'pairs', label: t('tab_pairs') },
+                        { id: 'timing', label: t('tab_timing') },
+                        { id: 'review', label: reviewLbl },
+                        { id: 'info', label: t('tab_info') }
+                    ]
+                    : [
+                        { id: 'observation', label: t('tab_observation') },
+                        { id: 'timing', label: t('tab_timing') },
+                        { id: 'review', label: reviewLbl },
+                        { id: 'info', label: t('tab_info') }
+                    ];
+            if (!tabs.some(x => x.id === activeTab)) activeTab = tabs[0].id;
+            for (const tab of tabs) {
+                const btn = node('button', tab.label, 'tab-btn' + (activeTab === tab.id ? ' active' : ''));
+                if (tab.domId) btn.id = tab.domId;
+                btn.onclick = () => { activeTab = tab.id; renderInspectorTabs(r); renderInspectorBody(r); };
+                strip.append(btn);
+            }
+        }
+
+        function renderInspectorBody(r) {
+            const body = $('inspectorBody');
+            body.replaceChildren();
+
+            if (activeTab === 'events') {
+                const counts = { All: feed.length, Events: 0, Transitions: 0, Diffs: 0, Warnings: 0 };
+                feed.forEach(x => { if (counts[x.category] !== undefined) counts[x.category]++; });
+                const bar = node('div', null, 'feed-filters');
+                for (const name of ['All', 'Events', 'Transitions', 'Diffs', 'Warnings']) {
+                    const btn = node('button', `${name} (${counts[name]})`);
+                    btn.setAttribute('aria-pressed', String(feedFilter === name));
+                    btn.onclick = () => {
+                        feedFilter = name;
+                        bar.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+                        renderFeed();
+                    };
+                    bar.append(btn);
+                }
+                const list = node('div');
+                list.id = 'eventFeed';
+                body.append(bar, list);
+                renderFeed();
+                return;
+            }
+
+            if (activeTab === 'boxes') {
+                const scroll = node('div', null, 'pane-scroll');
+                body.append(scroll);
+                mountBoxInspector(scroll);
+                return;
+            }
+
+            if (activeTab === 'observation') {
+                const scroll = node('div', null, 'pane-scroll');
+                body.append(scroll);
+                mountBoxInspector(scroll);
+
+                const obsCard = node('div', null, 'card');
+                obsCard.append(node('h4', 'Decoded Summary'));
+                const obs = r.observation || {};
+                const parts = r.adapter === 'frame_all' ? Object.entries(obs) : [[r.adapter, obs]];
+                for (const [name, val] of parts) {
+                    const item = node('div', null, 'obs-item');
+                    item.append(node('strong', name), node('div', readable(val, name)));
+                    obsCard.append(item);
+                }
+                scroll.append(obsCard);
+
+                if (r.comparison?.differences?.length) {
+                    const diffCard = node('div', null, 'card');
+                    diffCard.append(node('h4', 'Assertion Differences'));
+                    r.comparison.differences.forEach(d => diffCard.append(node('p', readable(d, r.adapter))));
+                    scroll.append(diffCard);
+                }
+                return;
+            }
+
+            if (activeTab === 'pairs') {
+                const families = Object.entries(r.audit?.families || {});
+                if (!families.length) {
+                    body.append(node('p', 'No close pairs.', 'muted'));
+                    return;
+                }
+                const pagerBar = node('div', null, 'pager-bar');
+                const row1 = node('div', null, 'pager-row');
+                const sel = node('select');
+                families.forEach(([name, d]) => {
+                    const o = node('option', `${name} (${d.close_pairs.length})`);
+                    o.value = name;
+                    sel.append(o);
+                });
+                const search = node('input');
+                search.type = 'search';
+                search.placeholder = 'Filter card name or ID...';
+                search.style.flex = '1';
+                row1.append(sel, search);
+
+                const row2 = node('div', null, 'pager-row');
+                const prev = node('button', '‹ Prev', 'ctrl-btn');
+                const next = node('button', 'Next ›', 'ctrl-btn');
+                const info = node('span', '', 'muted mono');
+                info.style.fontSize = '11.5px';
+                row2.append(prev, next, info);
+                pagerBar.append(row1, row2);
+
+                const scroll = node('div', null, 'pane-scroll');
+                body.append(pagerBar, scroll);
+
+                let page = 0;
+                const drawPairs = () => {
+                    const q = search.value.trim().toLowerCase();
+                    const fam = sel.value;
+                    const all = r.audit.families[fam]?.close_pairs || [];
+                    const filtered = q ? all.filter(p => {
+                        const l = cardName(p.identities[0], fam, r).toLowerCase();
+                        const ri = cardName(p.identities[1], fam, r).toLowerCase();
+                        return l.includes(q) || ri.includes(q);
+                    }) : all;
+                    const pages = Math.max(1, Math.ceil(filtered.length / 25));
+                    page = Math.max(0, Math.min(page, pages - 1));
+                    info.textContent = `${page + 1}/${pages} (${filtered.length} pairs)`;
+                    prev.disabled = page === 0;
+                    next.disabled = page === pages - 1;
+                    scroll.replaceChildren();
+                    table(['Left', 'Right', 'Same', 'A', 'D', 'Max'],
+                        filtered.slice(page * 25, (page + 1) * 25).map(p => [
+                            cardName(p.identities[0], fam, r), cardName(p.identities[1], fam, r),
+                            p.same_identity ? 'Yes' : 'No', p.a, p.d, p.joint_max
+                        ]), scroll);
+                };
+                sel.onchange = () => { page = 0; drawPairs(); };
+                search.oninput = () => { page = 0; drawPairs(); };
+                prev.onclick = () => { page--; drawPairs(); };
+                next.onclick = () => { page++; drawPairs(); };
+                drawPairs();
+                return;
+            }
+
+            if (activeTab === 'timing') {
+                const scroll = node('div', null, 'pane-scroll');
+                const applyBudget = isRealtimeKind(r.kind);
+                if (r.kind === 'video' && r.frames?.length) {
+                    const chartCard = node('div', null, 'card');
+                    chartCard.append(node('h4', 'Per-Frame Latency Timeline (click to seek)'));
+                    const box = node('div', null, 'latency-chart-box');
+                    const cv = node('canvas');
+                    cv.id = 'timingLatencyCanvas';
+                    const tip = node('div', null, 'chart-tip mono');
+                    tip.hidden = true;
+                    box.append(cv, tip);
+                    bindLatencyCanvasEvents(cv, tip);
+                    chartCard.append(box);
+                    scroll.append(chartCard);
+
+                    const peaks = [...r.frames]
+                        .filter(f => typeof f.ms === 'number')
+                        .sort((a, b) => b.ms - a.ms)
+                        .slice(0, 10);
+                    if (peaks.length) {
+                        const pkCard = node('div', null, 'card');
+                        pkCard.append(node('h4', 'Top 10 Latency Peaks (click to jump)'));
+                        const pkList = node('div', null, 'peak-list');
+                        peaks.forEach((f, i) => {
+                            const btn = node('button', null, 'peak-item');
+                            const left = node('span', `#${i + 1} · ${formatTime(f.time)} · F${f.frame} · ${f.state || ''}`, 'mono');
+                            const right = metricCell(f.ms, 'max_ms', true);
+                            right.textContent = f.ms.toFixed(2) + ' ms';
+                            btn.append(left, right);
+                            btn.onclick = () => seek(f.time);
+                            pkList.append(btn);
+                        });
+                        pkCard.append(pkList);
+                        scroll.append(pkCard);
+                    }
+
+                    if (timingResizeObserver) timingResizeObserver.disconnect();
+                    if (typeof ResizeObserver !== 'undefined') {
+                        timingResizeObserver = new ResizeObserver(() => {
+                            if (activeTab === 'timing' && current?.kind === 'video') {
+                                drawLatencyCanvas($('timingLatencyCanvas'), current, media?.currentTime || 0, { showAxis: true, drawPlayhead: true });
+                            }
+                        });
+                        timingResizeObserver.observe(box);
+                    }
+                    requestAnimationFrame(() => drawLatencyCanvas(cv, r, media?.currentTime || 0, { showAxis: true, drawPlayhead: true }));
+                }
+
+                const tblCard = node('div', null, 'card');
+                tblCard.append(node('h4', applyBudget ? 'Latency Breakdown (ms · 30/20 FPS budget)' : 'Offline Batch Execution Time'));
+                const entries = ['decode', 'conversion', 'backend'].map(k => [k, r.timing?.[k]]);
+                entries.push(...Object.entries(r.timing?.backend_by_state || {}).filter(([, s]) => s.samples > 0));
+                table(['Scope', 'N', 'Mean', 'p50', 'p95', 'p99', 'Max'],
+                    entries.map(([lbl, st]) => [
+                        lbl, st?.samples ?? '—',
+                        metricCell(st?.mean_ms, 'mean_ms', applyBudget),
+                        metricCell(st?.p50_ms, 'p50_ms', applyBudget),
+                        metricCell(st?.p95_ms, 'p95_ms', applyBudget),
+                        metricCell(st?.p99_ms, 'p99_ms', applyBudget),
+                        metricCell(st?.max_ms, 'max_ms', applyBudget)
+                    ]), tblCard);
+                const noteText = applyBudget
+                    ? `Setup: ${r.setup_ms?.toFixed(2) ?? '—'} ms · ${r.repeat || 1} iter · Est. Max FPS: ${r.timing?.backend?.max_fps?.toFixed(1) ?? '—'}`
+                    : `Offline batch audit over all templates + ${r.audit?.source_art?.checked ?? 0} source PNGs (~${r.audit?.source_art?.checked ? (r.audit.source_art.timing.total_ms / r.audit.source_art.checked).toFixed(2) : '—'} ms/asset). Not subject to real-time frame budgets.`;
+                const note = node('p', noteText, 'muted');
+                note.style.margin = '8px 0 0';
+                note.style.fontSize = '11.5px';
+                tblCard.append(note);
+                scroll.append(tblCard);
+                body.append(scroll);
+                return;
+            }
+
+            if (activeTab === 'info') {
+                const scroll = node('div', null, 'pane-scroll');
+                const metaCard = node('div', null, 'card');
+                metaCard.append(node('h4', 'Case Metadata'));
+                table(['Field', 'Value'], [
+                    ['ID', r.id],
+                    ['Kind / Adapter', `${r.kind} / ${r.adapter}`],
+                    ['Status', badge(r.status)],
+                    ['Profile', r.profile?.profile_id || 'default'],
+                    ['Source', r.source_path || '—'],
+                    ...(r.xfail_reason ? [['XFail Reason', r.xfail_reason]] : []),
+                    ...(r.reason ? [['Reason', r.reason]] : [])
+                ], metaCard);
+                scroll.append(metaCard);
+
+                if (['video', 'card_crop', 'frame_observation'].includes(r.kind)) {
+                    const rcCard = node('div', null, 'card');
+                    rcCard.append(node('h4', t('reconnect_btn')));
+                    const p = node('p', 'Only needed if this HTML moved away from original local media.', 'muted');
+                    p.style.margin = '0 0 8px';
+                    p.style.fontSize = '11.5px';
+                    const inp = node('input');
+                    inp.type = 'file';
+                    inp.accept = r.kind === 'video' ? 'video/*' : 'image/*';
+                    inp.onchange = () => reconnectLocalFile(inp.files[0]);
+                    const st = node('div', '', 'muted');
+                    st.id = 'reconnectStatus';
+                    st.style.fontSize = '11.5px';
+                    st.style.marginTop = '4px';
+                    rcCard.append(p, inp, st);
+                    scroll.append(rcCard);
+
+                    const bxDet = node('details', null, 'card');
+                    bxDet.append(node('summary', 'Current Frame Boxes JSON'));
+                    const bxPre = node('pre');
+                    bxPre.id = 'boxData';
+                    bxDet.append(bxPre);
+                    bxDet.addEventListener('toggle', () => {
+                        if (bxDet.open) {
+                            const f = r.frames?.[frameIndex];
+                            bxPre.textContent = JSON.stringify(
+                                f ? { ...f, resolved_boxes: visibleBoxEntries(f).map(e => e.box) } : null, null, 2
+                            );
+                        }
+                    });
+                    scroll.append(bxDet);
+                }
+
+                const rawDet = node('details', null, 'card');
+                rawDet.append(node('summary', 'Raw Case JSON'));
+                const rawPre = node('pre');
+                rawDet.append(rawPre);
+                rawDet.addEventListener('toggle', () => {
+                    if (rawDet.open) {
+                        const slim = { ...r, frames: `[${r.frames?.length || 0} frames omitted]` };
+                        rawPre.textContent = JSON.stringify(slim, null, 2);
+                    }
+                });
+                scroll.append(rawDet);
+                body.append(scroll);
+                return;
+            }
+
+            if (activeTab === 'review') {
+                renderReviewTab(r, body);
+            }
+        }
+
+        /* Offline Review & Export Helpers */
+        function catalogEnumName(identity, family = 'actions', r = current) {
+            const id = Number(identity);
+            const entry = report.catalogs?.[r?.database]?.[family]?.[id];
+            return entry?.enum || identity;
+        }
+
+        function semanticEventPayload(payload, eventType = '', r = current) {
+            const out = {};
+            const family = /^(My|Op)Characters$/.test(eventType) ? 'characters' : 'actions';
+            for (const [k, v] of Object.entries(payload || {})) {
+                if (IGNORED_EVENT_FIELDS.has(k)) continue;
+                if (k === 'card_id' && Number.isInteger(v) && v >= 0) {
+                    out[k] = catalogEnumName(v, family, r);
+                } else if ((k === 'cards' || k === 'starting_hand') && Array.isArray(v)) {
+                    out[k] = v.map(item => Number.isInteger(item) && item >= 0 ? catalogEnumName(item, family, r) : item);
+                } else {
+                    out[k] = v;
+                }
+            }
+            return out;
+        }
+
+        function proposeExpectFromObservation(r) {
+            if (r.kind === 'database_audit') {
+                const exp = { integrity_valid: Boolean(r.audit?.integrity_valid) };
+                if (r.audit?.source_art) exp['source_art.mismatched'] = r.audit.source_art.mismatched ?? 0;
+                return exp;
+            }
+            const obs = r.observation || {};
+            if (r.kind === 'card_crop') {
+                return obs.present && obs.identity >= 0
+                    ? { present: true, identity: obs.identity_name ?? obs.identity }
+                    : { present: false };
+            }
+            const a = r.adapter;
+            if (a === 'center_cards') return { count: obs.count ?? 0, costs: obs.costs || [] };
+            if (a === 'round') return { round: obs.round ?? -1 };
+            if (a === 'game_over' || a === 'game_phase') return { value: obs.value ?? 'Null' };
+            if (a === 'card_back') return { history_present: Boolean(obs.history_present) };
+            if (a === 'digit') {
+                return obs.present && obs.identity >= 0
+                    ? { present: true, identity: obs.identity }
+                    : { present: false };
+            }
+            if (['game_start', 'control', 'inline_control', 'card_played'].includes(a)) {
+                return obs.present && obs.identity >= 0
+                    ? { present: true, identity: obs.identity_name ?? obs.identity }
+                    : { present: false };
+            }
+            if (a === 'characters') {
+                const exp = {};
+                (obs.slots || []).forEach((s, i) => { exp[`slots.${i}.identity`] = s.identity_name ?? s.identity ?? -1; });
+                return exp;
+            }
+            if (a === 'frame_all') {
+                const exp = {};
+                if (obs.card_back) exp['card_back.history_present'] = Boolean(obs.card_back.history_present);
+                if (obs.center_cards) {
+                    exp['center_cards.count'] = obs.center_cards.count ?? 0;
+                    if ((obs.center_cards.count ?? 0) > 0) exp['center_cards.costs'] = obs.center_cards.costs || [];
+                }
+                if (obs.game_over) exp['game_over.value'] = obs.game_over.value ?? 'Null';
+                if (obs.game_phase) exp['game_phase.value'] = obs.game_phase.value ?? 'Null';
+                for (const key of ['game_start', 'my_played', 'op_played']) {
+                    if (obs[key]) {
+                        exp[`${key}.present`] = Boolean(obs[key].present);
+                        if (obs[key].present && obs[key].identity >= 0) {
+                            exp[`${key}.identity`] = obs[key].identity_name ?? obs[key].identity;
+                        }
+                    }
+                }
+                if (obs.round) exp['round.round'] = obs.round.round ?? -1;
+                (obs.characters?.slots || []).forEach((s, i) => {
+                    if ((s.identity ?? -1) >= 0) exp[`characters.slots.${i}.identity`] = s.identity_name ?? s.identity;
+                });
+                return exp;
+            }
+            return obs;
+        }
+
+        function proposeVideoExpectation(r, selectedSet, coveredSet, tolSec, reviewed) {
+            const start = r.media?.processing_start ?? 0;
+            const end = Math.max(start, r.media?.last_processed_time ?? timelineDuration());
+            const tol = Math.max(0, Number(tolSec) || 0);
+            const round3 = v => Math.round(v * 1000) / 1000;
+            const clamp = v => Math.max(start, Math.min(end, v));
+            const events = [];
+            const types = new Set(coveredSet);
+            (r.events || []).forEach((ev, idx) => {
+                if (!selectedSet.has(idx)) return;
+                const w0 = clamp(round3((ev.time || 0) - tol));
+                const w1 = Math.max(w0, clamp(round3((ev.time || 0) + tol)));
+                events.push({
+                    type: ev.type,
+                    payload: semanticEventPayload(ev.payload, ev.type, r),
+                    window: [w0, w1]
+                });
+                types.add(ev.type);
+            });
+            const coverageTypes = types.size ? [...types].sort() : ['GameStart'];
+            return {
+                case_id: shortCaseId(r),
+                reviewed: Boolean(reviewed),
+                events,
+                coverage: [{ start, end, types: coverageTypes }]
+            };
+        }
+
+        function syncReviewUiCounts() {
+            const count = Object.keys(stagedReviews).length;
+            const btn = $('exportReviewBtn');
+            if (btn) {
+                btn.textContent = `Review (${count})`;
+                btn.classList.toggle('has-staged', count > 0);
+            }
+        }
+
+        function selectNextVisibleCase(preferObserved = true) {
+            const btns = [...$('caseList').querySelectorAll('.case-item')];
+            const pos = btns.findIndex(b => Number(b.dataset.index) === selected);
+            const after = btns.slice(pos + 1);
+            let target = null;
+            if (preferObserved) {
+                target = after.find(b => {
+                    const item = report.results[Number(b.dataset.index)];
+                    return item?.status === 'OBSERVED' && !stagedReviews[shortCaseId(item)];
+                });
+            }
+            if (!target) target = after[0];
+            if (target) {
+                selectCase(Number(target.dataset.index), 'review');
+                target.scrollIntoView({ block: 'nearest' });
+            }
+        }
+
+        function renderReviewTab(r, body) {
+            const scroll = node('div', null, 'pane-scroll');
+            const cid = shortCaseId(r);
+            const existing = stagedReviews[cid];
+            const card = node('div', null, 'card');
+
+            const hdr = node('h4');
+            hdr.append(node('span', 'Review & Stage Expectation'));
+            const stWrap = node('span', null, 'case-item-badges');
+            stWrap.append(badge(r.status));
+            if (existing) {
+                stWrap.append(node('span', existing.decision === 'xfail' ? 'Staged: XFail' : 'Staged: Approve',
+                    'staged-pill ' + existing.decision));
+            }
+            hdr.append(stWrap);
+            card.append(hdr);
+
+            const editor = node('textarea', '', 'review-editor');
+            editor.id = 'reviewJsonEditor';
+            editor.spellcheck = false;
+            const errBox = node('div', '', 'review-error');
+            errBox.id = 'reviewError';
+
+            if (r.kind === 'video') {
+                const evs = r.events || [];
+                const selectedSet = new Set(evs.map((_, i) => i));
+                const observedTypes = new Set(evs.map(e => e.type));
+                const coveredSet = new Set(observedTypes.size ? observedTypes : ['GameStart', 'Round', 'MyPlayed', 'OpPlayed', 'GameOver']);
+                let tolSec = 0.5;
+                let reviewedFlag = existing?.expectation ? Boolean(existing.expectation.reviewed ?? true) : true;
+
+                const syncVideoEditor = () => {
+                    const draft = proposeVideoExpectation(r, selectedSet, coveredSet, tolSec, reviewedFlag);
+                    editor.value = JSON.stringify(draft, null, 2);
+                    errBox.textContent = '';
+                };
+
+                const ctrlRow = node('div', null, 'review-controls-row');
+                const tolLbl = node('label', 'Window ± ');
+                const tolInp = node('input');
+                tolInp.type = 'number';
+                tolInp.step = '0.1';
+                tolInp.min = '0';
+                tolInp.value = String(tolSec);
+                tolInp.onchange = () => { tolSec = Math.max(0, Number(tolInp.value) || 0); syncVideoEditor(); };
+                tolLbl.append(tolInp, document.createTextNode(' s'));
+
+                const revPill = node('button', 'Reviewed (PASS/FAIL)', 'toggle-pill');
+                revPill.type = 'button';
+                revPill.dataset.role = 'detected';
+                revPill.setAttribute('aria-pressed', String(reviewedFlag));
+                revPill.onclick = () => {
+                    reviewedFlag = !reviewedFlag;
+                    revPill.setAttribute('aria-pressed', String(reviewedFlag));
+                    syncVideoEditor();
+                };
+                ctrlRow.append(tolLbl, revPill);
+                card.append(ctrlRow);
+
+                card.append(node('div', 'Covered Event Types (unexpected extras fail):', 'muted'));
+                const typePills = node('div', null, 'review-type-pills');
+                const allTypes = [...new Set([...STANDARD_VIDEO_EVENTS, ...observedTypes])];
+                allTypes.forEach(tp => {
+                    const p = node('button', tp, 'toggle-pill');
+                    p.type = 'button';
+                    p.dataset.role = 'hud';
+                    p.style.height = '22px';
+                    p.style.fontSize = '11px';
+                    p.setAttribute('aria-pressed', String(coveredSet.has(tp)));
+                    p.onclick = () => {
+                        if (coveredSet.has(tp)) coveredSet.delete(tp);
+                        else coveredSet.add(tp);
+                        p.setAttribute('aria-pressed', String(coveredSet.has(tp)));
+                        syncVideoEditor();
+                    };
+                    typePills.append(p);
+                });
+                card.append(typePills);
+
+                const evHdr = node('div', `Observed Events (${evs.length}) · click row to include/exclude, click time to seek:`, 'muted');
+                evHdr.style.fontSize = '11.5px';
+                evHdr.style.marginBottom = '4px';
+                card.append(evHdr);
+
+                const evList = node('div', null, 'review-ev-list');
+                if (!evs.length) {
+                    evList.append(node('p', 'No observed events in this recording.', 'muted'));
+                } else {
+                    evs.forEach((ev, idx) => {
+                        const row = node('div', null, 'review-ev-row enabled');
+                        row.setAttribute('role', 'button');
+                        row.tabIndex = 0;
+                        row.setAttribute('aria-pressed', 'true');
+                        const tBtn = node('button', formatTime(ev.time), 'review-time-chip mono');
+                        tBtn.type = 'button';
+                        tBtn.title = 'Seek video to this event';
+                        tBtn.onclick = e => { e.stopPropagation(); seek(ev.time); };
+                        const txt = node('span', eventText(ev));
+                        txt.style.overflow = 'hidden';
+                        txt.style.textOverflow = 'ellipsis';
+                        txt.style.whiteSpace = 'nowrap';
+                        txt.title = eventText(ev);
+                        const toggleEv = () => {
+                            if (selectedSet.has(idx)) selectedSet.delete(idx);
+                            else selectedSet.add(idx);
+                            const on = selectedSet.has(idx);
+                            row.classList.toggle('enabled', on);
+                            row.classList.toggle('disabled', !on);
+                            row.setAttribute('aria-pressed', String(on));
+                            syncVideoEditor();
+                        };
+                        row.onclick = toggleEv;
+                        row.onkeydown = e => {
+                            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); toggleEv(); }
+                        };
+                        row.append(tBtn, txt);
+                        evList.append(row);
+                    });
+                }
+                card.append(evList);
+
+                if (existing?.expectation) editor.value = JSON.stringify(existing.expectation, null, 2);
+                else syncVideoEditor();
+            } else {
+                const summary = node('div', 'Verify the image/boxes on the left, adjust expected JSON if needed, then Approve or Mark XFail.', 'muted');
+                summary.style.fontSize = '11.5px';
+                summary.style.marginBottom = '6px';
+                card.append(summary);
+
+                if (r.observation) {
+                    const cheat = node('div', readable(r.observation, r.adapter), 'obs-item');
+                    card.append(cheat);
+                }
+                const initial = existing?.expect ?? proposeExpectFromObservation(r);
+                editor.value = JSON.stringify(initial, null, 2);
+            }
+
+            const jsonLbl = node('div', r.kind === 'video' ? 'Expected Timeline JSON (editable):' : 'Inline "expect" JSON (editable):', 'muted');
+            jsonLbl.style.fontSize = '11.5px';
+            jsonLbl.style.margin = '8px 0 4px';
+            card.append(jsonLbl, editor);
+
+            const xfLbl = node('div', 'XFail reason (only needed if marking a known bug):', 'muted');
+            xfLbl.style.fontSize = '11.5px';
+            xfLbl.style.margin = '8px 0 4px';
+            const xfInp = node('input', '', 'review-input');
+            xfInp.id = 'reviewXfailInput';
+            xfInp.placeholder = 'Optional reason when clicking Mark XFail...';
+            xfInp.value = existing?.xfail || r.xfail_reason || '';
+            card.append(xfLbl, xfInp, errBox);
+
+            const stageDecision = (decision, goNext = false) => {
+                errBox.textContent = '';
+                let parsed;
+                try {
+                    parsed = JSON.parse(editor.value);
+                } catch (e) {
+                    errBox.textContent = 'Invalid JSON: ' + e.message;
+                    return false;
+                }
+                if (decision === 'xfail' && !xfInp.value.trim()) {
+                    errBox.textContent = 'Enter a short XFail reason before marking XFail.';
+                    xfInp.focus();
+                    return false;
+                }
+                if (r.kind === 'video') {
+                    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.coverage) || !Array.isArray(parsed.events)) {
+                        errBox.textContent = 'Video expectation must be a JSON object with "events" and "coverage" arrays.';
+                        return false;
+                    }
+                    stagedReviews[cid] = {
+                        kind: r.kind,
+                        decision,
+                        expectation: parsed,
+                        ...(decision === 'xfail' ? { xfail: xfInp.value.trim() } : {})
+                    };
+                } else {
+                    if (!parsed || typeof parsed !== 'object') {
+                        errBox.textContent = 'Expectation must be a JSON object or assertion list.';
+                        return false;
+                    }
+                    stagedReviews[cid] = {
+                        kind: r.kind,
+                        decision,
+                        expect: parsed,
+                        ...(decision === 'xfail' ? { xfail: xfInp.value.trim() } : {})
+                    };
+                }
+                saveStagedReviews();
+                syncReviewUiCounts();
+                renderCaseList();
+                renderInspectorTabs(r);
+                if (goNext) selectNextVisibleCase(true);
+                else renderInspectorBody(r);
+                return true;
+            };
+
+            const acts = node('div', null, 'review-actions');
+            const approveBtn = node('button', '✓ Approve', 'ctrl-btn btn-approve');
+            approveBtn.id = 'reviewApproveBtn';
+            approveBtn.onclick = () => stageDecision('approve', false);
+
+            const approveNextBtn = node('button', '✓ Approve & Next ›', 'ctrl-btn btn-approve');
+            approveNextBtn.id = 'reviewApproveNextBtn';
+            approveNextBtn.onclick = () => stageDecision('approve', true);
+
+            const xfailBtn = node('button', '✗ Mark XFail', 'ctrl-btn btn-xfail');
+            xfailBtn.id = 'reviewXfailBtn';
+            xfailBtn.onclick = () => stageDecision('xfail', false);
+
+            const resetBtn = node('button', 'Reset Proposal', 'ctrl-btn');
+            resetBtn.onclick = () => {
+                delete stagedReviews[cid];
+                saveStagedReviews();
+                syncReviewUiCounts();
+                renderCaseList();
+                renderInspectorTabs(r);
+                renderInspectorBody(r);
+            };
+
+            const unstageBtn = node('button', 'Unstage', 'ctrl-btn');
+            unstageBtn.disabled = !existing;
+            unstageBtn.onclick = () => {
+                delete stagedReviews[cid];
+                saveStagedReviews();
+                syncReviewUiCounts();
+                renderCaseList();
+                renderInspectorTabs(r);
+                renderInspectorBody(r);
+            };
+
+            acts.append(approveBtn, approveNextBtn, xfailBtn, resetBtn, unstageBtn);
+            card.append(acts);
+            scroll.append(card);
+            body.append(scroll);
+        }
+
+        function buildReviewBatch() {
+            return {
+                schema_version: 1,
+                kind: 'lumitracker_review_batch',
+                pack_id: packIdFromReport(),
+                created_at: new Date().toISOString(),
+                cases: stagedReviews
+            };
+        }
+
+        function openReviewModal() {
+            const modal = $('reviewModal');
+            const entries = Object.entries(stagedReviews);
+            const approves = entries.filter(([, v]) => v.decision === 'approve').length;
+            const xfails = entries.filter(([, v]) => v.decision === 'xfail').length;
+            $('reviewModalTitle').textContent = `Export Staged Reviews (${entries.length})`;
+            $('reviewModalSummary').textContent = entries.length
+                ? `${approves} approved · ${xfails} marked XFail. Download or copy the JSON below, then apply it to cards/testcases/ with one CLI command.`
+                : 'No cases staged yet. Open any case, switch to the Review tab, and click Approve or Mark XFail.';
+            const cmd = '.\\python\\python.exe -E -B .\\src\\LumiTracker.Watcher\\watcher\\test\\run_pipeline.py apply-review --review review-draft.json';
+            $('reviewApplyCmd').textContent = cmd;
+            $('reviewBatchPreview').value = JSON.stringify(buildReviewBatch(), null, 2);
+            $('reviewModalStatus').textContent = '';
+            $('downloadReviewBtn').disabled = !entries.length;
+            $('copyReviewBtn').disabled = !entries.length;
+            $('clearReviewsBtn').disabled = !entries.length;
+
+            const chips = $('reviewStagedList');
+            chips.replaceChildren();
+            entries.forEach(([cid, info]) => {
+                const idx = report.results.findIndex(item => shortCaseId(item) === cid);
+                const b = node('button', null, 'staged-chip-btn');
+                b.append(node('span', info.decision === 'xfail' ? '✗' : '✓', 'staged-pill ' + info.decision), node('span', cid));
+                b.onclick = () => {
+                    closeReviewModal();
+                    if (idx >= 0) { switchMainView('cases'); selectCase(idx, 'review'); }
+                };
+                chips.append(b);
+            });
+            modal.hidden = false;
+        }
+
+        function closeReviewModal() {
+            $('reviewModal').hidden = true;
+        }
+
+        /* Case Selection & Scroll-Preserving Sidebar */
+        function selectCase(index, preferredTab = null) {
+            if (!report.results[index]) return;
+            generation++;
+            if (media?.tagName === 'VIDEO') media.pause();
+            if (objectURL) URL.revokeObjectURL(objectURL);
+            objectURL = null;
+            media = null;
+            selected = index;
+            current = report.results[index];
+            lastRenderKey = lastHudKey = '';
+            frameIndex = activeFeed = -1;
+            resetPerBoxState();
+            feed = current.kind === 'video' ? buildFeed(current) : [];
+            if (preferredTab) activeTab = preferredTab;
+
+            $('caseStatus').replaceChildren(badge(current.status));
+            $('caseTitle').textContent = current.id.replace(/^.*?:/, '');
+            $('caseDesc').textContent = current.description || '';
+            $('caseDesc').title = current.description || '';
+            const noteText = current.xfail_reason || current.reason || '';
+            $('caseNote').hidden = !noteText;
+            $('caseNote').textContent = noteText;
+            $('caseNote').title = noteText;
+
+            if (current.kind === 'database_audit') renderAuditCenter(current);
+            else if (['video', 'card_crop', 'frame_observation'].includes(current.kind)) renderMediaStage(current);
+            else $('stageBody').replaceChildren(node('p', 'No visual content for this case.', 'muted'));
+
+            renderInspectorTabs(current);
+            renderInspectorBody(current);
+
+            $('caseList').querySelectorAll('.case-item').forEach(btn => {
+                const isAct = Number(btn.dataset.index) === selected;
+                btn.classList.toggle('active', isAct);
+                btn.setAttribute('aria-pressed', String(isAct));
+            });
+        }
+
+        function populateFilterDropdowns() {
+            const fill = (id, allLabel, values) => {
+                const sel = $(id);
+                sel.replaceChildren();
+                const all = node('option', allLabel); all.value = ''; sel.append(all);
+                [...new Set(values.filter(Boolean))].sort().forEach(v => {
+                    const o = node('option', v); o.value = v; sel.append(o);
+                });
+            };
+            fill('filterKind', t('all_kinds'), report.results.map(r => r.kind));
+            fill('filterStatus', t('all_statuses'), report.results.map(r => r.status));
+            fill('filterAdapter', t('all_adapters'), report.results.map(r => r.adapter));
+            fill('perfTableKind', t('all_kinds'), report.results.map(r => r.kind));
+        }
+
+        function renderCaseList() {
+            const q = $('caseSearch').value.trim().toLowerCase();
+            const fKind = $('filterKind').value;
+            const fStatus = $('filterStatus').value;
+            const fAdapter = $('filterAdapter').value;
+            const list = $('caseList');
+            const prevScroll = list.scrollTop;
+            list.replaceChildren();
+            let shown = 0;
+
+            report.results.forEach((r, index) => {
+                if (fKind && r.kind !== fKind) return;
+                if (fStatus && r.status !== fStatus) return;
+                if (fAdapter && r.adapter !== fAdapter) return;
+                if (q && !(r.id + ' ' + (r.description || '') + ' ' + r.kind + ' ' + r.status + ' ' + (r.adapter || '')).toLowerCase().includes(q)) return;
+                shown++;
+                const btn = node('button', null, 'case-item' + (index === selected ? ' active' : ''));
+                btn.dataset.index = index;
+                btn.setAttribute('aria-pressed', String(index === selected));
+
+                const cid = shortCaseId(r);
+                const top = node('div', null, 'case-item-top');
+                const badges = node('span', null, 'case-item-badges');
+                const rev = stagedReviews[cid];
+                if (rev) {
+                    badges.append(node('span', rev.decision === 'xfail' ? '✗' : '✓', 'staged-pill ' + rev.decision));
+                }
+                badges.append(badge(r.status));
+                top.append(node('span', cid, 'case-item-name'), badges);
+                const sub = node('div', null, 'case-item-sub');
+                const p95 = r.timing?.backend?.p95_ms;
+                const timeLbl = p95 == null ? '' : (!isRealtimeKind(r.kind) && p95 >= 1000 ? (p95 / 1000).toFixed(2) + 's' : p95.toFixed(1) + 'ms');
+                sub.append(node('span', r.adapter || r.kind), node('span', timeLbl, 'mono'));
+                btn.append(top, sub);
+                btn.onclick = () => selectCase(index);
+                list.append(btn);
+            });
+
+            list.scrollTop = prevScroll;
+            $('caseCount').textContent = `${shown} / ${report.results.length} cases`;
+            $('resetFilters').disabled = !(q || fKind || fStatus || fAdapter);
+            if (!shown) list.append(node('p', t('no_cases'), 'muted'));
+        }
+
+        /* Global Performance View (C#-aligned 30/20 FPS budgets, horizontal bars, sortable & groupable table) */
+        function renderPerfBannerAndKPIs() {
+            const banner = $('perfBanner');
+            const isClean = Boolean(report.benchmark) && (report.jobs || 1) === 1;
+            banner.className = 'perf-banner ' + (isClean ? 'clean' : 'warn');
+            banner.replaceChildren();
+            const msg = isClean
+                ? 'Clean Benchmark Mode (--benchmark --jobs 1, overlays detached) · Frame budget matches C# UI: >=30 FPS Green (<=33.3ms), 20-30 FPS Yellow, <20 FPS Red.'
+                : `Visualization / Multi-Worker Run (overlays ${report.visualization ? 'ON' : 'OFF'}, jobs=${report.jobs || 1}) · Latency includes overlay capture & CPU contention. Run "--benchmark --jobs 1" for clean CPU baselines.`;
+            banner.append(node('span', msg));
+
+            const kpis = $('kpiStrip');
+            kpis.replaceChildren();
+            const videos = report.results.filter(r => r.kind === 'video' && r.timing?.backend?.p95_ms != null);
+            const crops = report.results.filter(r => r.kind === 'card_crop' && r.timing?.backend?.mean_ms != null);
+            const audits = report.results.filter(r => r.kind === 'database_audit');
+
+            const worstVidP95 = videos.length ? Math.max(...videos.map(v => v.timing.backend.p95_ms)) : null;
+            const totalVidFrames = videos.reduce((a, v) => a + (v.timing.backend.samples || 0), 0);
+            const over30Count = videos.reduce((a, v) => {
+                const pct = overPct(v, WARN_MS) || 0;
+                return a + Math.round((pct / 100) * (v.timing.backend.samples || 0));
+            }, 0);
+            const avgCrop = crops.length ? crops.reduce((a, c) => a + c.timing.backend.mean_ms, 0) / crops.length : null;
+            const auditMs = audits[0]?.timing?.backend?.total_ms ?? null;
+            const auditAssets = audits[0]?.audit?.source_art?.checked ?? 0;
+
+            const makeKpi = (label, valEl, sub) => {
+                const c = node('div', null, 'kpi-card');
+                valEl.classList.add('kpi-value', 'mono');
+                c.append(node('span', label, 'kpi-label'), valEl, node('span', sub, 'kpi-sub'));
+                kpis.append(c);
+            };
+            makeKpi('Worst Video p95',
+                worstVidP95 != null ? metricCell(worstVidP95, 'p95_ms', true) : node('span', '—'),
+                `${videos.length} video(s) · budget <=33.3ms (30 FPS)`);
+            const overPctAll = totalVidFrames ? (100 * over30Count / totalVidFrames) : 0;
+            const overEl = node('span', totalVidFrames ? `${over30Count} (${overPctAll.toFixed(2)}%)` : '—',
+                over30Count > 0 ? 'warm' : 'ok-val');
+            makeKpi('Video Frames <30 FPS (>33.3ms)', overEl, `Out of ${totalVidFrames.toLocaleString()} processed frames`);
+            makeKpi('Single Card Crop Mean',
+                node('span', avgCrop != null ? avgCrop.toFixed(2) + ' ms' : '—', 'ok-val'),
+                `${crops.length} crop case(s) · single card lookup`);
+            makeKpi('Offline DB Audit + Source Art',
+                node('span', auditMs != null ? (auditMs / 1000).toFixed(2) + ' s' : '—'),
+                auditAssets ? `${auditAssets} source PNGs checked (offline batch)` : 'Offline integrity check');
+        }
+
+        function renderPerfHorizontalChart() {
+            const tabsWrap = $('perfChartTabs');
+            tabsWrap.replaceChildren();
+            [['video', 'Videos'], ['frame_observation', 'Frames'], ['card_crop', 'Crops'], ['realtime', 'All Real-time']].forEach(([id, lbl]) => {
+                const btn = node('button', lbl);
+                btn.setAttribute('aria-pressed', String(perfChartCategory === id));
+                btn.onclick = () => { perfChartCategory = id; renderPerfHorizontalChart(); };
+                tabsWrap.append(btn);
+            });
+
+            const list = $('perfHBarList');
+            list.replaceChildren();
+            const items = report.results
+                .map((r, index) => ({ r, index }))
+                .filter(x => {
+                    if (!isRealtimeKind(x.r.kind) || x.r.timing?.backend?.mean_ms == null) return false;
+                    return perfChartCategory === 'realtime' ? true : x.r.kind === perfChartCategory;
+                })
+                .sort((a, b) => (b.r.timing.backend.p95_ms ?? 0) - (a.r.timing.backend.p95_ms ?? 0));
+
+            if (!items.length) {
+                list.append(node('p', 'No real-time cases in this category.', 'muted'));
+                return;
+            }
+
+            let scaleMax = 55;
+            if (perfChartCategory === 'card_crop') {
+                scaleMax = Math.max(10, Math.ceil(Math.max(...items.map(x => x.r.timing.backend.max_ms || 0)) * 1.2));
+            } else {
+                const maxVal = Math.max(...items.map(x => x.r.timing.backend.max_ms || x.r.timing.backend.p95_ms || 0));
+                scaleMax = Math.max(55, Math.ceil(maxVal * 1.1));
+            }
+            const pct = v => Math.max(0, Math.min(100, (v / scaleMax) * 100));
+
+            for (const { r, index } of items) {
+                const b = r.timing.backend;
+                const row = node('div', null, 'hbar-row');
+                const shortId = r.id.replace(/^.*?:/, '');
+                const nameEl = node('span', shortId, 'hbar-name');
+                nameEl.title = `${r.id} (${r.kind} / ${r.adapter})`;
+
+                const track = node('div', null, 'hbar-track');
+                if (WARN_MS <= scaleMax) {
+                    const t30 = node('div', null, 'hbar-thresh');
+                    t30.style.left = pct(WARN_MS) + '%';
+                    t30.style.borderColor = '#f7c97899';
+                    track.append(t30);
+                }
+                if (CRIT_MS <= scaleMax) {
+                    const t20 = node('div', null, 'hbar-thresh');
+                    t20.style.left = pct(CRIT_MS) + '%';
+                    t20.style.borderColor = '#ff7e8faa';
+                    track.append(t20);
+                }
+                const p95Bar = node('div', null, 'hbar-p95');
+                p95Bar.style.width = pct(b.p95_ms || 0) + '%';
+                const meanBar = node('div', null, 'hbar-mean');
+                meanBar.style.width = pct(b.mean_ms || 0) + '%';
+                track.append(p95Bar, meanBar);
+
+                if (b.max_ms != null && b.max_ms > (b.p95_ms || 0)) {
+                    const wh = node('div', null, 'hbar-whisker');
+                    wh.style.left = pct(b.p95_ms || 0) + '%';
+                    wh.style.width = Math.max(0, pct(b.max_ms) - pct(b.p95_ms || 0)) + '%';
+                    track.append(wh);
+                }
+                if (b.max_ms != null) {
+                    const dot = node('div', null, 'hbar-maxdot');
+                    dot.style.left = pct(b.max_ms) + '%';
+                    dot.style.background = b.max_ms > CRIT_MS ? '#ff7e8f' : b.max_ms > WARN_MS ? '#f7c978' : '#7fd4e6';
+                    track.append(dot);
+                }
+
+                const nums = node('span',
+                    `${(b.mean_ms ?? 0).toFixed(1)} / ${(b.p95_ms ?? 0).toFixed(1)} / ${(b.max_ms ?? 0).toFixed(1)} ms`,
+                    'hbar-nums mono');
+                row.title = `${shortId}\nMean: ${(b.mean_ms ?? 0).toFixed(2)} ms\np95: ${(b.p95_ms ?? 0).toFixed(2)} ms\nMax: ${(b.max_ms ?? 0).toFixed(2)} ms\nEst. Max FPS: ${(b.max_fps ?? 0).toFixed(1)}`;
+                row.onclick = () => {
+                    switchMainView('cases');
+                    selectCase(index, 'timing');
+                };
+                row.append(nameEl, track, nums);
+                list.append(row);
+            }
+        }
+
+        function sortValue(r, col) {
+            if (col === 'id') return r.id;
+            if (col === 'kind') return r.kind;
+            if (col === 'status') return r.status;
+            if (col === 'over_33_33ms_pct') return overPct(r, WARN_MS) ?? -1;
+            if (col === 'over_50ms_pct') return overPct(r, CRIT_MS) ?? -1;
+            return r.timing?.backend?.[col] ?? -1;
+        }
+
+        function renderPerfTable() {
+            const groupBy = $('perfGroupBy').value;
+            const kindFilter = $('perfTableKind').value;
+            const items = report.results
+                .map((r, index) => ({ r, index }))
+                .filter(x => !kindFilter || x.r.kind === kindFilter);
+
+            const cmp = (a, b) => {
+                const va = sortValue(a.r, perfSortCol), vb = sortValue(b.r, perfSortCol);
+                const d = typeof va === 'string' ? va.localeCompare(vb) : (va - vb);
+                return d * perfSortDir;
+            };
+
+            const cols = [
+                { key: 'id', label: 'Case' },
+                { key: 'kind', label: 'Kind' },
+                { key: 'status', label: 'Status' },
+                { key: 'samples', label: 'Samples' },
+                { key: 'mean_ms', label: 'Mean ms' },
+                { key: 'p50_ms', label: 'p50' },
+                { key: 'p95_ms', label: 'p95' },
+                { key: 'p99_ms', label: 'p99' },
+                { key: 'max_ms', label: 'Max ms' },
+                { key: 'max_fps', label: 'Max FPS' },
+                { key: 'over_33_33ms_pct', label: '<30fps %' },
+                { key: 'over_50ms_pct', label: '<20fps %' }
+            ];
+
+            const el = node('table');
+            const thead = node('thead'), htr = node('tr');
+            for (const c of cols) {
+                const arrow = perfSortCol === c.key ? (perfSortDir === -1 ? ' ▼' : ' ▲') : '';
+                const th = node('th', c.label + arrow, 'sortable');
+                th.onclick = () => {
+                    if (perfSortCol === c.key) perfSortDir *= -1;
+                    else { perfSortCol = c.key; perfSortDir = ['id', 'kind', 'status'].includes(c.key) ? 1 : -1; }
+                    renderPerfTable();
+                };
+                htr.append(th);
+            }
+            thead.append(htr);
+            const tbody = node('tbody');
+
+            const appendDataRow = ({ r, index }) => {
+                const tr = node('tr');
+                const applyBudget = isRealtimeKind(r.kind);
+                const b = r.timing?.backend || {};
+                const link = node('button', r.id.replace(/^.*?:/, ''), 'link-btn');
+                link.style.fontSize = '12px';
+                link.onclick = () => { switchMainView('cases'); selectCase(index, 'timing'); };
+                const vals = [
+                    link,
+                    r.kind,
+                    badge(r.status),
+                    metricCell(b.samples, 'samples', applyBudget),
+                    metricCell(b.mean_ms, 'mean_ms', applyBudget),
+                    metricCell(b.p50_ms, 'p50_ms', applyBudget),
+                    metricCell(b.p95_ms, 'p95_ms', applyBudget),
+                    metricCell(b.p99_ms, 'p99_ms', applyBudget),
+                    metricCell(b.max_ms, 'max_ms', applyBudget),
+                    applyBudget ? metricCell(b.max_fps, 'max_fps', true) : node('span', 'offline batch', 'muted'),
+                    applyBudget ? metricCell(overPct(r, WARN_MS), 'over_33_33ms_pct', true) : node('span', '—', 'muted'),
+                    applyBudget ? metricCell(overPct(r, CRIT_MS), 'over_50ms_pct', true) : node('span', '—', 'muted')
+                ];
+                vals.forEach(v => {
+                    const td = node('td');
+                    if (v instanceof Node) td.append(v);
+                    else td.textContent = String(v);
+                    tr.append(td);
+                });
+                tbody.append(tr);
+            };
+
+            if (groupBy === 'none') {
+                items.sort(cmp).forEach(appendDataRow);
+            } else {
+                const groups = new Map();
+                const order = ['video', 'frame_observation', 'card_crop', 'database_audit'];
+                for (const item of items) {
+                    const gKey = item.r[groupBy] || 'other';
+                    if (!groups.has(gKey)) groups.set(gKey, []);
+                    groups.get(gKey).push(item);
+                }
+                const keys = [...groups.keys()].sort((a, b) => {
+                    const ia = order.indexOf(a), ib = order.indexOf(b);
+                    if (ia !== -1 || ib !== -1) return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+                    return a.localeCompare(b);
+                });
+                for (const gKey of keys) {
+                    const members = groups.get(gKey).sort(cmp);
+                    const isClosed = collapsedGroups.has(gKey);
+                    const means = members.map(m => m.r.timing?.backend?.mean_ms).filter(v => v != null);
+                    const p95s = members.map(m => m.r.timing?.backend?.p95_ms).filter(v => v != null);
+                    const avgMean = means.length ? means.reduce((a, b) => a + b, 0) / means.length : null;
+                    const maxP95 = p95s.length ? Math.max(...p95s) : null;
+                    const gtr = node('tr', null, 'group-row');
+                    const gtd = node('td');
+                    gtd.colSpan = cols.length;
+                    const suffix = gKey === 'database_audit'
+                        ? ` · offline batch (${avgMean != null ? (avgMean / 1000).toFixed(2) + ' s' : '—'})`
+                        : ` · avg mean ${avgMean != null ? avgMean.toFixed(2) + ' ms' : '—'} · worst p95 ${maxP95 != null ? maxP95.toFixed(2) + ' ms' : '—'}`;
+                    gtd.textContent = `${isClosed ? '▶' : '▼'} ${gKey} (${members.length})${suffix}`;
+                    gtr.onclick = () => {
+                        if (collapsedGroups.has(gKey)) collapsedGroups.delete(gKey);
+                        else collapsedGroups.add(gKey);
+                        renderPerfTable();
+                    };
+                    gtr.append(gtd);
+                    tbody.append(gtr);
+                    if (!isClosed) members.forEach(appendDataRow);
+                }
+            }
+
+            el.append(thead, tbody);
+            $('performanceTable').replaceChildren(el);
+        }
+
+        function renderPerfView() {
+            renderPerfBannerAndKPIs();
+            renderPerfHorizontalChart();
+            renderPerfTable();
+        }
+
+        function switchMainView(view) {
+            const isCases = view === 'cases';
+            $('casesView').hidden = !isCases;
+            $('perfView').hidden = isCases;
+            $('viewCasesBtn').classList.toggle('active', isCases);
+            $('viewPerfBtn').classList.toggle('active', !isCases);
+            if (!isCases) renderPerfView();
+            else scheduleChartsRedraw();
+        }
+
+        /* Drag Splitters */
+        function initSplitter(splitterId, paneId, prefKey, side, defaultW, minW, maxW) {
+            const handle = $(splitterId), pane = $(paneId);
+            pane.style.width = Math.max(minW, Math.min(maxW, prefs[prefKey] || defaultW)) + 'px';
+            let startX = 0, startW = 0;
+            handle.onpointerdown = ev => {
+                handle.setPointerCapture(ev.pointerId);
+                handle.classList.add('dragging');
+                startX = ev.clientX;
+                startW = pane.getBoundingClientRect().width;
+            };
+            handle.onpointermove = ev => {
+                if (!handle.hasPointerCapture(ev.pointerId)) return;
+                const dx = ev.clientX - startX;
+                const next = Math.round(Math.max(minW, Math.min(maxW, side === 'left' ? startW + dx : startW - dx)));
+                pane.style.width = next + 'px';
+                prefs[prefKey] = next;
+            };
+            handle.onpointerup = ev => {
+                if (!handle.hasPointerCapture(ev.pointerId)) return;
+                handle.releasePointerCapture(ev.pointerId);
+                handle.classList.remove('dragging');
+                savePrefs();
+                scheduleChartsRedraw();
+            };
+            handle.ondblclick = () => {
+                pane.style.width = defaultW + 'px';
+                prefs[prefKey] = defaultW;
+                savePrefs();
+                scheduleChartsRedraw();
+            };
+        }
+
+        /* Top Bar & Global Interactions */
+        function syncCardLangButton() {
+            $('cardLangBtn').textContent = prefs.cardLang === 'zh' ? 'Cards: 中文' : 'Cards: EN';
+        }
+
+        function applyCardLanguageChange() {
+            syncCardLangButton();
+            lastRenderKey = lastHudKey = '';
+            if (!current) return;
+            if (current.kind === 'video') {
+                feed = buildFeed(current);
+                renderTimeline();
+                if (activeTab === 'events') renderFeed();
+                if (activeTab === 'boxes') refreshBoxInspectorList();
+                updatePlayback(media?.currentTime || 0);
+            } else if (current.kind === 'database_audit') {
+                renderAuditCenter(current);
+                if (activeTab === 'pairs') renderInspectorBody(current);
+            } else {
+                drawFrame(frameIndex);
+                if (activeTab === 'observation') renderInspectorBody(current);
+            }
+        }
+
+        document.querySelectorAll('[data-i18n]').forEach(el => {
+            el.textContent = t(el.dataset.i18n);
+        });
+
+        document.querySelectorAll('[data-pref]').forEach(btn => {
+            const role = btn.dataset.pref;
+            btn.setAttribute('aria-pressed', String(Boolean(prefs[role])));
+            btn.onclick = () => {
+                prefs[role] = !prefs[role];
+                btn.setAttribute('aria-pressed', String(Boolean(prefs[role])));
+                savePrefs();
+                /* Clear individual overrides for the toggled role so global switch feels authoritative */
+                if (['search', 'detected', 'rejected'].includes(role)) {
+                    const frame = current?.frames?.[frameIndex];
+                    allBoxEntries(frame).forEach(e => {
+                        if (e.roleGroup === role) boxOverrides.delete(e.key);
+                    });
+                    soloBoxKey = null;
+                }
+                if (current?.kind === 'video') updatePlayback(media?.currentTime || 0);
+                else drawFrame(frameIndex);
+                if (activeTab === 'boxes' || activeTab === 'observation') refreshBoxInspectorList();
+            };
+        });
+
+        $('cardLangBtn').onclick = () => {
+            prefs.cardLang = prefs.cardLang === 'zh' ? 'en' : 'zh';
+            savePrefs();
+            applyCardLanguageChange();
+        };
+
+        $('viewCasesBtn').onclick = () => switchMainView('cases');
+        $('viewPerfBtn').onclick = () => switchMainView('perf');
+        $('theaterBtn').onclick = toggleTheater;
+        $('exportReviewBtn').onclick = openReviewModal;
+        $('closeReviewModalBtn').onclick = closeReviewModal;
+        $('reviewModal').onclick = ev => { if (ev.target === $('reviewModal')) closeReviewModal(); };
+        $('downloadReviewBtn').onclick = () => {
+            const text = JSON.stringify(buildReviewBatch(), null, 2) + '\n';
+            const blob = new Blob([text], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = 'review-draft.json';
+            document.body.append(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+            $('reviewModalStatus').textContent = 'Downloaded review-draft.json';
+        };
+        const copyTextHelper = (text, msg) => {
+            const done = () => { $('reviewModalStatus').textContent = msg; };
+            if (navigator.clipboard?.writeText) {
+                navigator.clipboard.writeText(text).then(done).catch(() => {
+                    $('reviewBatchPreview').select();
+                    document.execCommand('copy');
+                    done();
+                });
+            } else {
+                $('reviewBatchPreview').select();
+                document.execCommand('copy');
+                done();
+            }
+        };
+        $('copyReviewBtn').onclick = () => copyTextHelper($('reviewBatchPreview').value, 'Copied JSON to clipboard');
+        $('copyCmdBtn').onclick = () => copyTextHelper($('reviewApplyCmd').textContent, 'Copied command to clipboard');
+        $('clearReviewsBtn').onclick = () => {
+            stagedReviews = {};
+            saveStagedReviews();
+            syncReviewUiCounts();
+            renderCaseList();
+            if (current) { renderInspectorTabs(current); if (activeTab === 'review') renderInspectorBody(current); }
+            openReviewModal();
+        };
+
+        ['caseSearch', 'filterKind', 'filterStatus', 'filterAdapter'].forEach(id => {
+            $(id).addEventListener(id === 'caseSearch' ? 'input' : 'change', renderCaseList);
+        });
+        $('resetFilters').onclick = () => {
+            $('caseSearch').value = '';
+            $('filterKind').value = '';
+            $('filterStatus').value = '';
+            $('filterAdapter').value = '';
+            renderCaseList();
+        };
+
+        $('perfGroupBy').onchange = renderPerfTable;
+        $('perfTableKind').onchange = renderPerfTable;
+
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !$('reviewModal').hidden) {
+                closeReviewModal();
+                return;
+            }
+            if (event.target.closest('input, select, textarea, [contenteditable="true"]') ||
+                event.ctrlKey || event.metaKey) return;
+            if (event.altKey && (event.code === 'ArrowUp' || event.code === 'ArrowDown')) {
+                event.preventDefault();
+                const btns = [...$('caseList').querySelectorAll('.case-item')];
+                const pos = btns.findIndex(b => Number(b.dataset.index) === selected);
+                const next = btns[pos + (event.code === 'ArrowDown' ? 1 : -1)];
+                if (next) { selectCase(Number(next.dataset.index)); next.scrollIntoView({ block: 'nearest' }); }
+                return;
+            }
+            if (event.altKey) return;
+            if (event.key === 't' || event.key === 'T') {
+                if (!$('casesView').hidden) { event.preventDefault(); toggleTheater(); }
+            } else if (event.key === 'f' || event.key === 'F') {
+                if (!$('casesView').hidden && $('stageWrap')) { event.preventDefault(); toggleFullscreen(); }
+            } else if (current?.kind === 'video' && media) {
+                if (event.code === 'Space') { event.preventDefault(); togglePlay(); }
+                else if (event.key === ',') { event.preventDefault(); stepItems('frame', false); }
+                else if (event.key === '.') { event.preventDefault(); stepItems('frame', true); }
+                else if (event.key === '[') { event.preventDefault(); stepItems('event', false); }
+                else if (event.key === ']') { event.preventDefault(); stepItems('event', true); }
+            }
+        });
+
+        function animate() {
+            if (media?.tagName === 'VIDEO' && !media.paused) {
+                updatePlayhead(media.currentTime);
+                if (!media.requestVideoFrameCallback) updatePlayback(media.currentTime);
+            }
+            requestAnimationFrame(animate);
+        }
+
+        /* Bootstrap */
+        initSplitter('splitLeft', 'leftPane', 'leftWidth', 'left', 260, 190, 460);
+        initSplitter('splitRight', 'rightPane', 'rightWidth', 'right', 390, 260, 680);
+        syncCardLangButton();
+        syncReviewUiCounts();
+
+        const pills = $('summaryPills');
+        Object.entries(report.summary?.counts || {}).forEach(([status, count]) => {
+            const b = badge(status);
+            b.textContent = `${count} ${status}`;
+            pills.append(b);
+        });
+
+        populateFilterDropdowns();
+        renderCaseList();
+        if (report.results.length) selectCase(0);
+        else $('stageBody').append(node('p', 'This report contains no cases.', 'muted'));
+        requestAnimationFrame(animate);
+    </script>
+</body>
+</html>
