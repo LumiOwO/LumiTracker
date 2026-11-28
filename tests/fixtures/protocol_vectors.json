@@ -1,0 +1,194 @@
+{
+  "schema_version": 1,
+  "protocol_version": 1,
+  "max_frame_bytes": 65536,
+  "session_id": "11111111-2222-4333-8444-555555555555",
+  "stale_session_id": "99999999-8888-4777-8666-555555555555",
+  "valid_envelopes": [
+    {
+      "name": "lifecycle_ready",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"lifecycle\",\"seq\":1,\"ts_ms\":1000,\"payload\":{\"event\":\"ready\",\"port\":54321,\"mode\":\"live\",\"capabilities\":[\"CaptureTest\",\"start\",\"pause\",\"step\",\"resume\",\"status\",\"stop\"]}}",
+      "expected_kind": "lifecycle",
+      "expected_seq": 1
+    },
+    {
+      "name": "command_capture_test",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"command\",\"request_id\":\"req-001\",\"ts_ms\":1010,\"payload\":{\"name\":\"CaptureTest\",\"args\":{}}}",
+      "expected_kind": "command",
+      "expected_request_id": "req-001",
+      "expected_command": "CaptureTest"
+    },
+    {
+      "name": "command_pause",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"command\",\"request_id\":\"req-002\",\"ts_ms\":1020,\"payload\":{\"name\":\"pause\",\"args\":{}}}",
+      "expected_kind": "command",
+      "expected_request_id": "req-002",
+      "expected_command": "pause"
+    },
+    {
+      "name": "command_status",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"command\",\"request_id\":\"req-003\",\"ts_ms\":1030,\"payload\":{\"name\":\"status\",\"args\":{}}}",
+      "expected_kind": "command",
+      "expected_request_id": "req-003",
+      "expected_command": "status"
+    },
+    {
+      "name": "command_stop",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"command\",\"request_id\":\"req-004\",\"ts_ms\":1040,\"payload\":{\"name\":\"stop\",\"args\":{}}}",
+      "expected_kind": "command",
+      "expected_request_id": "req-004",
+      "expected_command": "stop"
+    },
+    {
+      "name": "ack_accepted",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"ack\",\"seq\":2,\"request_id\":\"req-002\",\"ts_ms\":1021,\"payload\":{\"command\":\"pause\",\"stage\":\"accepted\",\"ok\":true,\"state\":\"running\",\"mode\":\"live\",\"last_frame\":12,\"duplicate\":false}}",
+      "expected_kind": "ack",
+      "expected_seq": 2,
+      "expected_request_id": "req-002"
+    },
+    {
+      "name": "ack_applied",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"ack\",\"seq\":3,\"request_id\":\"req-002\",\"ts_ms\":1022,\"payload\":{\"command\":\"pause\",\"stage\":\"applied\",\"ok\":true,\"state\":\"paused\",\"mode\":\"live\",\"last_frame\":12,\"duplicate\":false}}",
+      "expected_kind": "ack",
+      "expected_seq": 3,
+      "expected_request_id": "req-002"
+    },
+    {
+      "name": "event_game_start",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":4,\"ts_ms\":1100,\"payload\":{\"type\":\"GameStart\"}}",
+      "expected_kind": "event",
+      "expected_seq": 4,
+      "expected_event": "GameStart"
+    },
+    {
+      "name": "event_my_characters",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":5,\"ts_ms\":1120,\"payload\":{\"type\":\"MyCharacters\",\"cards\":[0,1,2]}}",
+      "expected_kind": "event",
+      "expected_seq": 5,
+      "expected_event": "MyCharacters"
+    },
+    {
+      "name": "event_op_characters_six_ids",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":6,\"ts_ms\":1130,\"payload\":{\"type\":\"OpCharacters\",\"cards\":[3,4,5,-1,-1,-1]}}",
+      "expected_kind": "event",
+      "expected_seq": 6,
+      "expected_event": "OpCharacters"
+    },
+    {
+      "name": "event_my_drawn",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":7,\"ts_ms\":1150,\"payload\":{\"type\":\"MyDrawn\",\"cards\":[10,11,12,13,14]}}",
+      "expected_kind": "event",
+      "expected_seq": 7,
+      "expected_event": "MyDrawn"
+    },
+    {
+      "name": "event_my_played",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":8,\"ts_ms\":1200,\"payload\":{\"type\":\"MyPlayed\",\"card_id\":10}}",
+      "expected_kind": "event",
+      "expected_seq": 8,
+      "expected_event": "MyPlayed"
+    },
+    {
+      "name": "telemetry_log_fps",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"telemetry\",\"seq\":9,\"ts_ms\":1300,\"payload\":{\"type\":\"LogFps\",\"fps\":49.5}}",
+      "expected_kind": "telemetry",
+      "expected_seq": 9
+    },
+    {
+      "name": "diagnostic_multibyte_utf8",
+      "line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"diagnostic\",\"seq\":10,\"ts_ms\":1310,\"payload\":{\"level\":\"INFO\",\"info\":\"甘雨/胡桃/日本語/🃏\"}}",
+      "expected_kind": "diagnostic",
+      "expected_seq": 10
+    }
+  ],
+  "chunk_framing_vectors": [
+    {
+      "name": "split_multibyte_utf8_across_chunks",
+      "description": "Splits a 3-byte UTF-8 character (甘 = E7 94 98) and a 4-byte emoji (🃏 = F0 9F 83 8F) directly across chunk boundaries, coalescing a second frame in the final chunk.",
+      "chunks_hex": [
+        "7b2270726f746f636f6c5f76657273696f6e223a312c2273657373696f6e5f6964223a2231313131313131312d323232322d343333332d383434342d353535353535353535353535222c226b696e64223a22646961676e6f73746963222c22736571223a312c2274735f6d73223a31302c227061796c6f6164223a7b226c6576656c223a22494e464f222c22696e666f223a22e7",
+        "9498e99ba8f09f",
+        "838f227d7d0a7b2270726f746f636f6c5f76657273696f6e223a312c2273657373696f6e5f6964223a2231313131313131312d323232322d343333332d383434342d353535353535353535353535222c226b696e64223a226576656e74222c22736571223a322c2274735f6d73223a32302c227061796c6f6164223a7b2274797065223a2247616d655374617274227d7d0a"
+      ],
+      "expected_frames": [
+        "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"diagnostic\",\"seq\":1,\"ts_ms\":10,\"payload\":{\"level\":\"INFO\",\"info\":\"甘雨🃏\"}}",
+        "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":2,\"ts_ms\":20,\"payload\":{\"type\":\"GameStart\"}}"
+      ],
+      "expected_errors": []
+    },
+    {
+      "name": "invalid_utf8_isolated_to_single_line",
+      "description": "Invalid UTF-8 bytes 0xFF 0xFE on line 1 must report INVALID_UTF8 and must not corrupt valid line 2 in the same chunk.",
+      "chunks_hex": [
+        "7b22626164223a22fffe227d0a7b2274797065223a2247616d655374617274227d0a"
+      ],
+      "expected_frames": [
+        "{\"type\":\"GameStart\"}"
+      ],
+      "expected_errors": [
+        "INVALID_UTF8"
+      ]
+    },
+    {
+      "name": "malformed_json_does_not_wipe_following_frame",
+      "description": "Malformed JSON line 1 followed by valid GameEventMessage line 2 in a single chunk.",
+      "chunks_hex": [
+        "7b2262726f6b656e223a0a7b2274797065223a224d79506c61796564222c22636172645f6964223a34327d0a"
+      ],
+      "expected_raw_lines": [
+        "{\"broken\":",
+        "{\"type\":\"MyPlayed\",\"card_id\":42}"
+      ],
+      "expected_valid_json_count": 1,
+      "expected_error_count": 1
+    },
+    {
+      "name": "crlf_stripped_cleanly",
+      "description": "CRLF line endings strip trailing CR cleanly.",
+      "chunks_hex": [
+        "7b2274797065223a22526f756e64222c22726f756e64223a337d0d0a"
+      ],
+      "expected_frames": [
+        "{\"type\":\"Round\",\"round\":3}"
+      ],
+      "expected_errors": []
+    }
+  ],
+  "oversized_frame_vector": {
+    "max_frame_bytes": 65536,
+    "oversize_payload_bytes": 70000,
+    "trailing_valid_line": "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":2,\"ts_ms\":50,\"payload\":{\"type\":\"GameStart\"}}",
+    "expected_error": "FRAME_TOO_LARGE"
+  },
+  "sequence_and_session_vectors": {
+    "stale_session_line": "{\"protocol_version\":1,\"session_id\":\"99999999-8888-4777-8666-555555555555\",\"kind\":\"event\",\"seq\":1,\"ts_ms\":10,\"payload\":{\"type\":\"GameStart\"}}",
+    "unsupported_version_line": "{\"protocol_version\":99,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":1,\"ts_ms\":10,\"payload\":{\"type\":\"GameStart\"}}",
+    "seq_gap_lines": [
+      "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":1,\"ts_ms\":10,\"payload\":{\"type\":\"GameStart\"}}",
+      "{\"protocol_version\":1,\"session_id\":\"11111111-2222-4333-8444-555555555555\",\"kind\":\"event\",\"seq\":4,\"ts_ms\":20,\"payload\":{\"type\":\"Round\",\"round\":1}}"
+    ],
+    "expected_gap": {
+      "expected_seq": 2,
+      "actual_seq": 4
+    }
+  },
+  "ob_handshake_vectors": {
+    "client_guid": "a1b2c3d4-e5f6-4789-abcd-0123456789ef",
+    "guid_chunks_utf8": [
+      "a1b2c3d4-e",
+      "5f6-4789-abcd",
+      "-0123456789ef"
+    ],
+    "accept_byte_hex": "01",
+    "reject_byte_hex": "00",
+    "stream_chunks_hex": [
+      "7b2274797065223a2247616d655374617274227d0a7b626164206a736f6e0a7b2274797065223a22496e697469616c4465636b222c226361726473223a5b312c322c335d2c226e616d65223a22e7",
+      "9498e99ba8227d0a"
+    ],
+    "expected_valid_events": [
+      "GameStart",
+      "InitialDeck"
+    ],
+    "expected_invalid_lines": 1
+  }
+}
