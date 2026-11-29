@@ -9,6 +9,72 @@ namespace LumiTracker.Tests.Updating;
 public sealed class UpdateLifecycleTests
 {
     [Fact]
+    public async Task StaleRunningAppReusesResourcesFromTheInstallationWhoseIdsWerePlanned()
+    {
+        using var workspace = new UpdateWorkspace("1.3.14");
+        string live = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.15");
+        UpdateWorkspace.Write(Path.Combine(live, "assets", "images", "card.png"), "new-image");
+        UpdateWorkspace.Write(Path.Combine(live, "python", "python.exe"), "new-python");
+        File.WriteAllText(workspace.Paths.IniFilePath,
+            "[Application]\nVersion = 1.3.15\nPatch = p15\nAssets = newassets\nPython = newpython\n");
+        var patch = workspace.Package();
+        byte[] zip = File.ReadAllBytes(patch.ZipPath);
+        var downloads = new List<string>();
+        using var client = new HttpClient(new MockUpdateHttp((request, _) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/proxies")
+            {
+                return Task.FromResult(MockUpdateHttp.Text(""));
+            }
+            if (path.EndsWith("DownloadTest", StringComparison.Ordinal))
+            {
+                return Task.FromResult(MockUpdateHttp.Text("verified"));
+            }
+            downloads.Add(path);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(zip) });
+        }));
+        var release = new ReleaseMeta
+        {
+            version = AppVersion.Parse("1.3.16"),
+            assets =
+            [
+                new AttachMeta { name = FormattableString.Invariant($"Package-Patch-p16-{zip.Length}-{patch.Checksum}.txt") },
+                new AttachMeta { name = "Package-Assets-newassets-1-00000000000000000000000000000000.txt" },
+                new AttachMeta { name = "Package-Python-newpython-1-00000000000000000000000000000000.txt" },
+            ]
+        };
+        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
+            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client),
+            new ReleaseInstaller(workspace.Paths), workspace.Paths);
+        var result = await coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids);
+        string activated = Path.Combine(workspace.Root, "LumiTrackerApp-" + result.ActivatedDirectoryToken);
+        Assert.EndsWith("Package-Patch-p16.zip", Assert.Single(downloads));
+        Assert.Equal("new-image", File.ReadAllText(Path.Combine(activated, "assets", "images", "card.png")));
+        Assert.Equal("new-python", File.ReadAllText(Path.Combine(activated, "python", "python.exe")));
+        Assert.Equal("old-image", File.ReadAllText(Path.Combine(workspace.Paths.AppDir, "assets", "images", "card.png")));
+        Assert.Contains("Assets = newassets", File.ReadAllText(workspace.Paths.IniFilePath));
+    }
+
+    [Fact]
+    public async Task MissingLiveInstallationCannotReuseIdsFromTheRunningAppSnapshot()
+    {
+        using var workspace = new UpdateWorkspace();
+        File.WriteAllText(workspace.Paths.IniFilePath, "[Application]\nVersion = 1.3.15\nAssets = assets\nPython = python\n");
+        using var client = new HttpClient(new MockUpdateHttp((_, _) => throw new InvalidOperationException("Unexpected download.")));
+        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
+            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client),
+            new ReleaseInstaller(workspace.Paths), workspace.Paths);
+        var release = new ReleaseMeta
+        {
+            version = AppVersion.Parse("1.3.16"),
+            assets = [new AttachMeta { name = "Package-Patch-p16-1-00000000000000000000000000000000.txt" }]
+        };
+        await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids));
+        Assert.False(Directory.Exists(Path.Combine(workspace.Root, "LumiTrackerApp-1.3.16")));
+    }
+
+    [Fact]
     public void CleanupRetainsCurrentAndIniPredecessorEvenWhenAnotherVersionIsNewer()
     {
         using var workspace = new UpdateWorkspace("1.3.15-Patch1");

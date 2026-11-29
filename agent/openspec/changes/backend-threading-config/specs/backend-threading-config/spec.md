@@ -56,3 +56,81 @@ Monotonic `seq` (`1, 2, 3, ...`) and `last_event_seq` SHALL be assigned exclusiv
 - **WHEN** tasks, `FrameManager`, and `RegionTable` emit events, telemetry, and diagnostics through `RuntimeContext`
 - **THEN** invalid enums or caller-supplied `type=` keys raise `ValueError`, `ctx.LogInfo(type="GameStart", info="note")` emits `kind="diagnostic"`, and `UnsupportedRatio` routes through `EmitEvent` from both `FrameManager.Resize()` and `tasks/characters.py`
 - **AND** complete unstripped payload fixtures match pre-M5 JSON objects across all 13 sites, all 171 Stage 1A cases pass `cicd/compare_runs.py` with non-regressed benchmarks, new Python test files are registered in `cicd/verify.ps1`, and `Package-Python` / `Package-Assets` IDs remain unchanged.
+
+
+## Live-capture follow-up (2026-11-29)
+
+This section supersedes the earlier copied latest-frame mailbox description for the
+current implementation. Capture -> FrameMailbox -> CapturePipeline.MainLoop remains
+the topology. One borrowed frame is in flight; publication waits for Complete(),
+including during stop when recognition still reads the pixels. Capture owns pacing;
+MainLoop blocks for delivery. There is no additional full-frame handoff copy.
+
+### Requirement: Explicit Video capture selection
+
+Video mode SHALL default to WindowsCapture when the optional user preference
+`video_capture_type` is absent or invalid. An explicit BitBlt choice SHALL be
+honored and persisted independently of `capture_type`, which retains the existing
+game preference. Existing Video installations therefore retain their effective WGC
+default. CloudPC and CloudWeb SHALL retain their WGC-only restriction. Selection,
+startup logs and backend initialization SHALL agree on the effective adapter.
+
+Video remains a configuration-selected extra client outside the normal client
+list. Changing its capture selector SHALL preserve the active Video client even
+when the client selector has no visible selection. Video-specific diagnostics SHALL
+remain in the log, without adding UI hint text. New or changed UI wording requires
+separate maintainer review and approval. Some players may produce blank BitBlt
+images; the existing Capture Test can be used to verify captured content.
+No automatic black-frame fallback is introduced.
+
+#### Scenario: Video preference and client switching
+
+- With no Video preference, start Video using WindowsCapture, even if the saved game preference is BitBlt.
+- Select BitBlt for Video: restart the Video watcher using BitBlt and save only its capture preference.
+- Restart: restore the Video preference. Switch to a game: restore the game preference.
+- Select a cloud client: use WindowsCapture without overwriting either saved preference.
+- Initialization and programmatic selector updates must not launch duplicate sessions or persist invalid indices.
+
+### Deferred investigation: PotPlayer/WGC slowdown at 2560 x 1440
+
+Status: unresolved, explicitly deferred by the maintainer. No capture architecture
+rewrite, native dependency replacement, or recognition threshold change is authorized
+by this evidence alone.
+
+Evidence from the 2026-11-29 live logs:
+
+- PotPlayer playing a 1920 x 1080, approximately 60 FPS local recording: about 48 FPS
+  captured at 1344 x 756; about 24-28 FPS at 2560 x 1440.
+- Slow WGC intervals: between_callbacks averaged about 26-36 ms; recognition about
+  5.5-6.4 ms; producer handoff overhead beyond recognition about 0.15 ms. Two slow
+  intervals requested zero pacing sleep. No duplicate/rejected-crop counters appeared.
+- Real Genshin at 2560 x 1440 worked with both BitBlt and WindowsCapture. In active
+  gameplay WGC delivered about 48.4 FPS, with callback gaps about 6.8 ms and recognition
+  about 5-6.3 ms. This narrows the issue to the player/capture/display workload.
+- The maintainer recalls similar behavior on develop. This is reported historical
+  evidence, not a newly measured matched A/B comparison.
+- Frame-count-based filtering can delay CardFlow signals beyond WAIT_TIME = 1.2 s
+  at low delivery rates, losing draw associations. This is a separate robustness
+  concern for the later recognition/event-aggregation work.
+
+The gap metric includes native capture/readback, presentation waiting, wrapper work,
+callback-tail work and scheduling. It does not isolate GPU readback duration.
+The logs do not establish the active player renderer/decoder, presentation mode,
+GPU assignment or compositor timestamp. No one of these is a proven root cause.
+
+Resume investigation with the same clip segment, monitor and window geometry:
+1. Compare PotPlayer ordinary large-window and display-filling modes.
+2. Change renderer and hardware decoding individually; record player playback statistics.
+3. Compare another player through WGC; optionally test the now-selectable BitBlt path
+   and verify pixel content rather than relying on FPS alone.
+4. If unresolved, compare capture-only, inline recognition and mailbox recognition
+   in isolated probes. Inspect native frame timestamps and readback timing if needed.
+
+Acceptance requires useful frames and expected events during moving playback, not
+repeated recognition of stale pixels to inflate FPS. Preserve borrowed-buffer lifetime,
+pause/step/stop semantics and the single capture pacing owner. Keep raw local logs and
+probe output under agent/temp; do not put machine-local paths in this spec.
+
+The successful game sessions are live evidence, not blanket acceptance of every
+capture lifecycle or UI case. This follow-up's UI/selection changes still require a
+maintainer build and runtime verification.

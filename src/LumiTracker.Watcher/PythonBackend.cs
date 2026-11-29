@@ -421,13 +421,15 @@ namespace LumiTracker.Watcher
 
         public async Task StopAsync(CancellationToken ct = default)
         {
+            bool stopAcknowledged = false;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(2));
             try
             {
                 if (client != null && !HasExited())
                 {
-                    await SendCommandAsync("stop", ct: timeout.Token).ConfigureAwait(false);
+                    var ack = await SendCommandAsync("stop", ct: timeout.Token).ConfigureAwait(false);
+                    stopAcknowledged = ack.Ok && ack.Stage == "completed";
                 }
                 if (process != null)
                 {
@@ -443,6 +445,15 @@ namespace LumiTracker.Watcher
             catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or InvalidOperationException)
             {
                 Configuration.Logger.LogDebug(ex, "Backend graceful stop fell back to termination.");
+                if (!stopAcknowledged && ready?.Task.IsCompletedSuccessfully == true)
+                {
+                    tracker?.MarkIncomplete();
+                    if (Interlocked.Exchange(ref fatalNotified, 1) == 0)
+                    {
+                        Configuration.Logger.LogWarning("Backend did not acknowledge completed stop; tracking may be incomplete.");
+                        FatalErrorDetected?.Invoke();
+                    }
+                }
             }
             finally
             {

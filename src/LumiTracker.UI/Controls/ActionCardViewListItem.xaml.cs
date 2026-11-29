@@ -1,6 +1,8 @@
 ﻿using LumiTracker.Models;
 using System.Windows.Controls;
 using System.Windows.Media.Animation;
+using System.ComponentModel;
+using System.Windows.Threading;
 
 namespace LumiTracker.Controls
 {
@@ -73,6 +75,8 @@ namespace LumiTracker.Controls
         }
 
         private Storyboard blinkAnimation;
+        private ActionCardView? lastNotifiedValue;
+        private int lastNotificationVersion;
 
         public ActionCardViewListItem()
         {
@@ -80,16 +84,44 @@ namespace LumiTracker.Controls
 
             blinkAnimation = (Storyboard)FindResource("BlinkAnimation");
             Storyboard.SetTarget(blinkAnimation, HighlightPanel);
+            Loaded += (_, _) => PlayNotification();
         }
 
         private static void OnValueChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
-            // For unknown reason, OnValueChanged will be called multiple time from null -> value
-            if (e.NewValue is ActionCardView newValue && newValue.ShouldNotify())
+            var control = (ActionCardViewListItem)d;
+            if (e.OldValue is ActionCardView oldValue)
             {
-                var control = (ActionCardViewListItem)d;
-                control.blinkAnimation.Begin();
+                PropertyChangedEventManager.RemoveHandler(oldValue, control.OnCardCountChanged, nameof(ActionCardView.Count));
             }
+            if (e.NewValue is ActionCardView newValue)
+            {
+                PropertyChangedEventManager.AddHandler(newValue, control.OnCardCountChanged, nameof(ActionCardView.Count));
+            }
+            control.QueueNotification();
+        }
+
+        private void OnCardCountChanged(object? sender, PropertyChangedEventArgs e)
+        {
+            QueueNotification();
+        }
+
+        private void QueueNotification()
+        {
+            // Wait for CardList.Refresh to finish updating the operation counter.
+            Dispatcher.InvokeAsync(PlayNotification, DispatcherPriority.Loaded);
+        }
+
+        private void PlayNotification()
+        {
+            if (!IsLoaded || Value is not ActionCardView value || !value.ShouldNotify()
+                || (ReferenceEquals(lastNotifiedValue, value) && lastNotificationVersion == value.NotificationVersion))
+            {
+                return;
+            }
+            lastNotifiedValue = value;
+            lastNotificationVersion = value.NotificationVersion;
+            blinkAnimation.Begin();
         }
     }
 }

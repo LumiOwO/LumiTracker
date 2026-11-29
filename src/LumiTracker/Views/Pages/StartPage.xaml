@@ -167,7 +167,7 @@
                 <b:Interaction.Triggers>
                     <b:EventTrigger EventName="SelectionChanged">
                         <b:InvokeCommandAction 
-                            Command="{Binding ViewModel.SelectedClientChangedCommand}"
+                            Command="{Binding ViewModel.SelectedCaptureChangedCommand}"
                             />
                     </b:EventTrigger>
                 </b:Interaction.Triggers>

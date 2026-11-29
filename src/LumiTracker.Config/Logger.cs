@@ -135,13 +135,19 @@ namespace LumiTracker.Config
     {
         private readonly StreamWriter _writer;
         private readonly LogLevel _minLevel;
+        private readonly object _writeLock;
 
         private readonly AsyncLocal<ScopeState> _currentScope = new AsyncLocal<ScopeState>();
 
-        public FileLogger(StreamWriter writer, LogLevel minLevel)
+        public FileLogger(StreamWriter writer, LogLevel minLevel) : this(writer, minLevel, new object())
         {
-            _writer   = writer;
-            _minLevel = minLevel;
+        }
+
+        public FileLogger(StreamWriter writer, LogLevel minLevel, object writeLock)
+        {
+            _writer    = writer;
+            _minLevel  = minLevel;
+            _writeLock = writeLock;
         }
 
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull
@@ -167,11 +173,14 @@ namespace LumiTracker.Config
             string message  = formatter(state, exception);
             message = LogHelper.AnsiRegex.Replace(message, string.Empty); // Filter ansi color text
 
-            string timeStr = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss.fff");
-            _writer.WriteLine($"{scope}{timeStr} {levelStr}> {message}");
-            if (exception != null)
+            string timeStr = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
+            lock (_writeLock)
             {
-                _writer.WriteLine($"{scope}{timeStr} {levelStr}> {exception.ToString()}");
+                _writer.WriteLine($"{scope}{timeStr} {levelStr}> {message}");
+                if (exception != null)
+                {
+                    _writer.WriteLine($"{scope}{timeStr} {levelStr}> {exception.ToString()}");
+                }
             }
         }
     }
@@ -180,6 +189,7 @@ namespace LumiTracker.Config
     {
         private readonly StreamWriter _writer;
         private readonly LogLevel _minLevel;
+        private readonly object _writeLock = new();
 
         public FileLoggerProvider(StreamWriter writer, LogLevel minLevel)
         {
@@ -189,7 +199,7 @@ namespace LumiTracker.Config
 
         public ILogger CreateLogger(string categoryName)
         {
-            return new FileLogger(_writer, _minLevel);
+            return new FileLogger(_writer, _minLevel, _writeLock);
         }
 
         public void Dispose()

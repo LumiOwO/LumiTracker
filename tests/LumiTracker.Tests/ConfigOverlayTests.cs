@@ -7,6 +7,36 @@ namespace LumiTracker.Tests
 {
     public class ConfigOverlayTests
     {
+        [Theory]
+        [InlineData(EClientType.Video, null, ECaptureType.WindowsCapture)]
+        [InlineData(EClientType.Video, "invalid", ECaptureType.WindowsCapture)]
+        [InlineData(EClientType.Video, "NumCaptureTypes", ECaptureType.WindowsCapture)]
+        [InlineData(EClientType.Video, "BitBlt", ECaptureType.BitBlt)]
+        [InlineData(EClientType.Video, "WindowsCapture", ECaptureType.WindowsCapture)]
+        [InlineData(EClientType.YuanShen, null, ECaptureType.BitBlt)]
+        [InlineData(EClientType.YuanShen, "WindowsCapture", ECaptureType.WindowsCapture)]
+        [InlineData(EClientType.Global, "BitBlt", ECaptureType.BitBlt)]
+        [InlineData(EClientType.CloudPC, "BitBlt", ECaptureType.WindowsCapture)]
+        [InlineData(EClientType.CloudWeb, "BitBlt", ECaptureType.WindowsCapture)]
+        public void CaptureDefaultsAndExplicitChoicesRespectClientCapabilities(
+            EClientType client, string? preference, ECaptureType expected)
+        {
+            Assert.Equal(expected, EnumHelpers.ResolveCaptureType(client, preference));
+        }
+
+        [Fact]
+        public void VideoPreferenceDoesNotReplaceGamePreference()
+        {
+            using var workspace = new TestWorkspace();
+            workspace.InitializeConfiguration();
+            Configuration.Set(EnumHelpers.GetCapturePreferenceKey(EClientType.YuanShen), "BitBlt");
+            Assert.Equal(ECaptureType.WindowsCapture, EnumHelpers.ResolveCaptureType(EClientType.Video,
+                Configuration.GetToken(EnumHelpers.GetCapturePreferenceKey(EClientType.Video))?.ToString()));
+            Configuration.Set(EnumHelpers.GetCapturePreferenceKey(EClientType.Video), "WindowsCapture");
+            Assert.Equal("BitBlt", Configuration.Get<string>("capture_type"));
+            Assert.False(EnumHelpers.BitBltUnavailable(EClientType.Video));
+        }
+
         [Fact]
         public void ShippedConfigurationContainsPublishedDefaultsOnly()
         {
@@ -78,7 +108,7 @@ namespace LumiTracker.Tests
             using var main = new AppEnvironment(workspace.Paths());
             using var observer = new AppEnvironment(workspace.Paths(EAppFlavor.OB));
             Assert.Equal(Path.Combine(workspace.UserDataRoot, "ob", "obconfig.json"), observer.UserConfigPath);
-            Assert.Equal(Path.Combine(workspace.UserDataRoot, "ob", "error.log"), observer.LogFilePath);
+            Assert.Equal(Path.Combine(workspace.UserDataRoot, "ob", "LumiTrackerOB.log"), observer.LogFilePath);
             Assert.Equal(main.Paths.ConfigDir, observer.Paths.ConfigDir);
             Assert.Equal(main.Paths.DeckBuildsDir, observer.Paths.DeckBuildsDir);
             Assert.Equal(shared["update_feeds"]!["release_meta_url"]!.Value<string>(), observer.Constants.UpdateFeeds.ReleaseMetaUrl);

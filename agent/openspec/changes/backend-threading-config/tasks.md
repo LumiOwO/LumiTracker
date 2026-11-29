@@ -53,3 +53,12 @@ Operating Roles: `Gemini 4 Neon xHigh` (Lead Architect / Integrator / Final Gate
 - [x] Run `v1.3.14` Upgrade Artifact & Extract Gate (confirming `Package-Python` ID and `Package-Assets` ID remain unchanged and extracted Main/OB binaries pass `--smoke-resources`).
 - [x] Run `cicd/verify.ps1 -Suite all -Benchmark -Repeat 3` and `cicd/compare_runs.py` against the pre-refactor Step 0 baseline (171/171 exact semantic parity verified; note: latency numbers recorded while `YuanShen.exe` was running at ~50% CPU and may be re-measured on an idle host).
 - [x] Commit cleanly on `refactor/m5-backend-threading-config` (Windows & WSL `git status` clean, `develop` and `refactor/m1..m4` untouched).
+
+
+## Live-capture follow-up (2026-11-29)
+
+- [x] Preserve the borrowed-reference capture/mailbox/MainLoop pipeline and record observed 2K game and player behavior in the spec.
+- [x] Allow explicit BitBlt for Video, default Video to WindowsCapture, and isolate its saved preference from game capture settings.
+- [x] Keep capture changes separate from client changes, including hidden Video mode; retain log diagnostics without adding UI hint text.
+- [ ] After the maintainer builds: verify Video default/override persistence, Video-to-game/cloud switching, one restart per change, effective-source logs and Capture Test output.
+- [ ] Deferred: isolate the PotPlayer/WGC 2K callback-gap slowdown using the spec's controlled comparisons. Root cause remains unproven.

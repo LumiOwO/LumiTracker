@@ -15,6 +15,8 @@ namespace LumiTracker.ViewModels.Pages
     public partial class StartViewModel : ObservableObject
     {
         private bool Inited { get; set; } = false;
+        private EClientType activeClientType;
+        private bool updatingCaptureSelection;
 
         private DeckWindow _deckWindow;
 
@@ -22,6 +24,8 @@ namespace LumiTracker.ViewModels.Pages
         private readonly IGameEventSource events;
 
         private readonly StyledContentDialogService _contentDialogService;
+        private int unsupportedRatioWarningPending;
+        private System.Windows.Window? unsupportedRatioWarningWindow;
 
         [ObservableProperty]
         private LocalizationTextItem[] _clientTypes = new LocalizationTextItem[(int)EClientType.NumClientTypes];
@@ -77,34 +81,32 @@ namespace LumiTracker.ViewModels.Pages
         [ObservableProperty]
         private double _deckWindowHeightRatio = 1.0;
 
-        partial void OnSelectedClientIndexChanged(int oldValue, int newValue)
+        private void ConfigureCaptureSelection()
         {
-            if (newValue == (int)EClientType.CloudPC)
-            {
-                var binding = LocalizationExtension.Create("CaptureType_CloudGameHint");
-                BindingOperations.SetBinding(CloudGameHint, LocalizationTextItem.TextProperty, binding);
-                BindingOperations.ClearBinding(CloudGameHint_Web, LocalizationTextItem.TextProperty);
-                CloudGameHint_Web.Text = "";
-                SelectedCaptureIndex = (int)ECaptureType.WindowsCapture;
-                CaptureSelectionEnabled = false;
-            }
-            else if (newValue == (int)EClientType.CloudWeb)
-            {
-                var binding = LocalizationExtension.Create("CaptureType_CloudGameHint");
-                BindingOperations.SetBinding(CloudGameHint, LocalizationTextItem.TextProperty, binding);
-                binding = LocalizationExtension.Create("CaptureType_CloudGameHint_Web");
-                BindingOperations.SetBinding(CloudGameHint_Web, LocalizationTextItem.TextProperty, binding);
-                SelectedCaptureIndex = (int)ECaptureType.WindowsCapture;
-                CaptureSelectionEnabled = false;
-            }
-            else
+            updatingCaptureSelection = true;
+            try
             {
                 BindingOperations.ClearBinding(CloudGameHint, LocalizationTextItem.TextProperty);
                 CloudGameHint.Text = "";
                 BindingOperations.ClearBinding(CloudGameHint_Web, LocalizationTextItem.TextProperty);
                 CloudGameHint_Web.Text = "";
-                SelectedCaptureIndex = (int)Configuration.Get<ECaptureType>("capture_type");
-                CaptureSelectionEnabled = true;
+                if (EnumHelpers.BitBltUnavailable(activeClientType))
+                {
+                    BindingOperations.SetBinding(CloudGameHint, LocalizationTextItem.TextProperty,
+                        LocalizationExtension.Create("CaptureType_CloudGameHint"));
+                    if (activeClientType == EClientType.CloudWeb)
+                    {
+                        BindingOperations.SetBinding(CloudGameHint_Web, LocalizationTextItem.TextProperty,
+                            LocalizationExtension.Create("CaptureType_CloudGameHint_Web"));
+                    }
+                }
+                SelectedCaptureIndex = (int)EnumHelpers.ResolveCaptureType(activeClientType,
+                    Configuration.GetToken(EnumHelpers.GetCapturePreferenceKey(activeClientType))?.ToString());
+                CaptureSelectionEnabled = !EnumHelpers.BitBltUnavailable(activeClientType);
+            }
+            finally
+            {
+                updatingCaptureSelection = false;
             }
         }
 
@@ -185,8 +187,6 @@ namespace LumiTracker.ViewModels.Pages
             {
                 CaptureTypes[(int)i] = i.ToString();
             }
-            ECaptureType CaptureType = Configuration.Get<ECaptureType>("capture_type");
-            SelectedCaptureIndex = (int)CaptureType;
 
             // Client types
             for (EClientType i = 0; i < EClientType.NumClientTypes; i++)
@@ -196,10 +196,12 @@ namespace LumiTracker.ViewModels.Pages
                 BindingOperations.SetBinding(textItem, LocalizationTextItem.TextProperty, binding);
                 ClientTypes[(int)i] = textItem;
             }
-            EClientType ClientType = Configuration.Get<EClientType>("client_type");
-            SelectedClientIndex = (int)ClientType;
+            activeClientType = Configuration.Get<EClientType>("client_type");
+            SelectedClientIndex = (int)activeClientType < (int)EClientType.NumClientTypes
+                ? (int)activeClientType : -1;
+            ConfigureCaptureSelection();
 
-            Configuration.Logger.LogInformation($"ClientType = {ClientType.ToString()}, CaptureType = {CaptureType.ToString()}");
+            Configuration.Logger.LogInformation($"ClientType = {activeClientType}, CaptureType = {(ECaptureType)SelectedCaptureIndex}");
 
             // Game Watcher State
             GameWatcherState = EGameWatcherState.NoWindowFound;
@@ -214,7 +216,7 @@ namespace LumiTracker.ViewModels.Pages
             _gameWatcher.WindowWatcherExit  += OnWindowWatcherExit;
             events.EventReceived += OnEventReceived;
 
-            _gameWatcher.Start(ClientType, CaptureType);
+            _gameWatcher.Start(activeClientType, (ECaptureType)SelectedCaptureIndex);
 
             Inited = true;
         }
@@ -256,6 +258,7 @@ namespace LumiTracker.ViewModels.Pages
         {
             Application.Current?.Dispatcher.InvokeAsync(() =>
             {
+                unsupportedRatioWarningWindow?.Close();
                 GameWatcherState = EGameWatcherState.NoWindowFound;
                 if (_deckWindow.Snapper != null)
                 {
@@ -273,20 +276,43 @@ namespace LumiTracker.ViewModels.Pages
         [RelayCommand]
         public void OnSelectedClientChanged()
         {
-            EClientType  SelectedClientType  = (EClientType)SelectedClientIndex;
+            if (!Inited || SelectedClientIndex < 0 || SelectedClientIndex >= (int)EClientType.NumClientTypes
+                || activeClientType == (EClientType)SelectedClientIndex)
+            {
+                return;
+            }
+            activeClientType = (EClientType)SelectedClientIndex;
+            ConfigureCaptureSelection();
+            SaveCaptureSelectionAndRestart();
+        }
+
+        [RelayCommand]
+        public void OnSelectedCaptureChanged()
+        {
+            if (!Inited || updatingCaptureSelection || !CaptureSelectionEnabled
+                || SelectedCaptureIndex < 0 || SelectedCaptureIndex >= (int)ECaptureType.NumCaptureTypes)
+            {
+                return;
+            }
+            SaveCaptureSelectionAndRestart();
+        }
+
+        private void SaveCaptureSelectionAndRestart()
+        {
             ECaptureType SelectedCaptureType = (ECaptureType)SelectedCaptureIndex;
-            Configuration.Logger.LogInformation($"ClientType = {SelectedClientType.ToString()}, CaptureType = {SelectedCaptureType.ToString()}");
+            Configuration.Logger.LogInformation($"ClientType = {activeClientType}, CaptureType = {SelectedCaptureType}");
 
             GameWatcherState = EGameWatcherState.NoWindowFound;
+            unsupportedRatioWarningWindow?.Close();
 
-            Configuration.Set("client_type", SelectedClientType.ToString(), auto_save: false);
-            if (!EnumHelpers.BitBltUnavailable(SelectedClientType))
+            Configuration.Set("client_type", activeClientType.ToString(), auto_save: false);
+            if (!EnumHelpers.BitBltUnavailable(activeClientType))
             {
-                Configuration.Set("capture_type", SelectedCaptureType.ToString(), auto_save: false);
+                Configuration.Set(EnumHelpers.GetCapturePreferenceKey(activeClientType), SelectedCaptureType.ToString(), auto_save: false);
             }
             Configuration.Save();
 
-            _gameWatcher.ChangeGameClient(SelectedClientType, SelectedCaptureType);
+            _gameWatcher.ChangeGameClient(activeClientType, SelectedCaptureType);
         }
 
         [RelayCommand]
@@ -337,14 +363,27 @@ namespace LumiTracker.ViewModels.Pages
         private void OnUnsupportedRatio()
         {
             EClientType? clientType = _gameWatcher.ClientType;
-            Debug.Assert(clientType != null);
-            if (EnumHelpers.ShouldShowUnsupportedRatioWarning(clientType.Value))
+            var application = Application.Current;
+            if (clientType == null || !EnumHelpers.ShouldShowUnsupportedRatioWarning(clientType.Value)
+                || application == null || application.Dispatcher.HasShutdownStarted
+                || Interlocked.CompareExchange(ref unsupportedRatioWarningPending, 1, 0) != 0)
             {
-                Application.Current?.Dispatcher.InvokeAsync(() =>
+                return;
+            }
+            application.Dispatcher.InvokeAsync(() =>
+            {
+                try
                 {
+                    if (_gameWatcher.ClientType != clientType || GameWatcherState != EGameWatcherState.WindowWatcherStarted)
+                    {
+                        return;
+                    }
                     var window = new System.Windows.Window
                     {
                         Title = Lang.AppName,
+                        Owner = application.MainWindow,
+                        ShowInTaskbar = false,
+                        ShowActivated = false,
                         SizeToContent = SizeToContent.WidthAndHeight,
                         Content = new System.Windows.Controls.TextBlock
                         {
@@ -352,9 +391,27 @@ namespace LumiTracker.ViewModels.Pages
                             Margin = new Thickness(24),
                         },
                     };
+                    window.Closed += (_, _) =>
+                    {
+                        unsupportedRatioWarningWindow = null;
+                        Interlocked.Exchange(ref unsupportedRatioWarningPending, 0);
+                    };
+                    unsupportedRatioWarningWindow = window;
                     window.Show();
-                });
-            }
+                }
+                catch (Exception ex)
+                {
+                    unsupportedRatioWarningWindow = null;
+                    Configuration.Logger.LogError(ex, "Failed to display the unsupported-ratio warning.");
+                }
+                finally
+                {
+                    if (unsupportedRatioWarningWindow == null)
+                    {
+                        Interlocked.Exchange(ref unsupportedRatioWarningPending, 0);
+                    }
+                }
+            });
         }
     }
 }

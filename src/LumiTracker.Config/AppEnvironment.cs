@@ -1,3 +1,4 @@
+using System.Globalization;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using Microsoft.Extensions.Logging;
@@ -6,6 +7,8 @@ namespace LumiTracker.Config
 {
     public sealed class AppEnvironment : IDisposable
     {
+        private const int MaxArchivedLogs = 200;
+
         private readonly JObject _defaultConfig;
         private readonly JObject _userConfig;
         private readonly ILoggerFactory _loggerFactory;
@@ -39,15 +42,30 @@ namespace LumiTracker.Config
             var ini = LoadIniSettings(Paths.IniFilePath);
             Ini = ini.TryGetValue("Application", out var application) ? application : new IniSection();
             Database = LoadJObject(Paths.DbFilePath);
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(LogFilePath))!);
+            ArchiveExistingLog(LogFilePath);
+            // Stamp CreationTime before opening with FileShare.Read to defeat NTFS 15-second tunneling.
+            using (new FileStream(LogFilePath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
+            {
+            }
+            try
+            {
+                File.SetCreationTime(LogFilePath, DateTime.Now);
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
             _errorWriter = new StreamWriter(new FileStream(LogFilePath, FileMode.Create, FileAccess.Write, FileShare.Read)) { AutoFlush = true };
+            LogLevel minLevel = debug ? LogLevel.Debug : LogLevel.Information;
             try
             {
                 _loggerFactory = LoggerFactory.Create(builder => builder
                     .AddConsole(options => options.FormatterName = "custom")
                     .AddConsoleFormatter<CustomConsoleFormatter, CustomConsoleFormatterOptions>()
-                    .AddProvider(new FileLoggerProvider(_errorWriter, LogLevel.Information))
-                    .SetMinimumLevel(debug ? LogLevel.Debug : LogLevel.Information));
+                    .AddProvider(new FileLoggerProvider(_errorWriter, minLevel))
+                    .SetMinimumLevel(minLevel));
                 Logger = _loggerFactory.CreateLogger<AppEnvironment>();
                 Regions = new RegionTable(Paths.AssetsDir, Logger);
             }
@@ -56,6 +74,79 @@ namespace LumiTracker.Config
                 _loggerFactory?.Dispose();
                 _errorWriter.Dispose();
                 throw;
+            }
+        }
+
+        private static void ArchiveExistingLog(string logFilePath)
+        {
+            string fullPath = Path.GetFullPath(logFilePath);
+            string? directory = Path.GetDirectoryName(fullPath);
+            if (string.IsNullOrEmpty(directory))
+            {
+                return;
+            }
+            Directory.CreateDirectory(directory);
+            if (!File.Exists(fullPath))
+            {
+                return;
+            }
+
+            string stem = Path.GetFileNameWithoutExtension(fullPath);
+            string ext = Path.GetExtension(fullPath);
+            try
+            {
+                DateTime created = File.GetCreationTime(fullPath);
+                string stamp = created.ToString("yyyy-MM-dd_HH-mm-ss_fff", CultureInfo.InvariantCulture);
+                string archivePath = Path.Combine(directory, $"{stem}_{stamp}{ext}");
+                int suffix = 1;
+                while (File.Exists(archivePath))
+                {
+                    archivePath = Path.Combine(directory, $"{stem}_{stamp}_{suffix.ToString(CultureInfo.InvariantCulture)}{ext}");
+                    suffix++;
+                }
+                File.Move(fullPath, archivePath);
+            }
+            catch (IOException)
+            {
+                return;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return;
+            }
+
+            PruneArchivedLogs(directory, stem, ext, MaxArchivedLogs);
+        }
+
+        private static void PruneArchivedLogs(string directory, string stem, string ext, int maxArchivedLogs)
+        {
+            try
+            {
+                string pattern = $"{stem}_*{ext}";
+                var obsolete = new DirectoryInfo(directory)
+                    .GetFiles(pattern)
+                    .OrderByDescending(file => file.Name, StringComparer.OrdinalIgnoreCase)
+                    .Skip(maxArchivedLogs)
+                    .ToList();
+                foreach (var oldLog in obsolete)
+                {
+                    try
+                    {
+                        oldLog.Delete();
+                    }
+                    catch (IOException)
+                    {
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
             }
         }
 

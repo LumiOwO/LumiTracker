@@ -198,7 +198,24 @@ namespace LumiTracker.Config
 
         public static bool BitBltUnavailable(EClientType clientType)
         {
-            return (clientType == EClientType.CloudPC) || (clientType == EClientType.CloudWeb) || (clientType == EClientType.Video);
+            return (clientType == EClientType.CloudPC) || (clientType == EClientType.CloudWeb);
+        }
+
+        public static string GetCapturePreferenceKey(EClientType clientType)
+            => clientType == EClientType.Video ? "video_capture_type" : "capture_type";
+
+        public static ECaptureType ResolveCaptureType(EClientType clientType, string? preference)
+        {
+            if (BitBltUnavailable(clientType))
+            {
+                return ECaptureType.WindowsCapture;
+            }
+            if (Enum.TryParse<ECaptureType>(preference, out var captureType)
+                && captureType is ECaptureType.BitBlt or ECaptureType.WindowsCapture)
+            {
+                return captureType;
+            }
+            return clientType == EClientType.Video ? ECaptureType.WindowsCapture : ECaptureType.BitBlt;
         }
 
         public static bool ShouldShowUnsupportedRatioWarning(EClientType clientType)

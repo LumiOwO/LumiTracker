@@ -1,4 +1,4 @@
-"""Atomic latest-frame delivery for live capture."""
+"""Single-frame rendezvous; the producer retains ownership until completion."""
 
 import threading
 import time
@@ -12,14 +12,15 @@ class FramePacket:
     width: int
     height: int
     generation: int
+    published_at: float
 
 
 class FrameMailbox:
     def __init__(self):
         self._condition = threading.Condition()
-        self._slot = None
+        self._packet = None
+        self._taken = False
         self._generation = 0
-        self._dropped_frames = 0
         self._closed = False
 
     def PublishFrame(self, frame, width=None, height=None):
@@ -33,49 +34,45 @@ class FrameMailbox:
         with self._condition:
             if self._closed:
                 return False
+            if self._packet is not None:
+                raise RuntimeError("Only one capture callback may publish at a time")
             self._generation += 1
-            if self._slot is not None:
-                self._dropped_frames += 1
-            self._slot = FramePacket(frame, width, height, self._generation)
+            packet = FramePacket(frame, width, height, self._generation, time.perf_counter())
+            self._packet = packet
+            self._taken = False
             self._condition.notify_all()
-            return True
+            # Stop may cancel a pending frame, but never invalidate an active reader.
+            self._condition.wait_for(lambda: self._packet is not packet)
+            return not self._closed
 
-    def Pop(self, min_generation=0, stop_event=None, timeout=None):
-        deadline = None if timeout is None else time.monotonic() + timeout
+    def Pop(self, timeout=None):
         with self._condition:
-            while not self._closed and not (stop_event is not None and stop_event.is_set()):
-                if self._slot is not None:
-                    packet, self._slot = self._slot, None
-                    if packet.generation > min_generation:
-                        return packet
-                remaining = None if deadline is None else deadline - time.monotonic()
-                if remaining is not None and remaining <= 0:
-                    return None
-                # Pipeline cancellation also calls Wake; polling supports standalone Events.
-                if stop_event is not None:
-                    remaining = 0.05 if remaining is None else min(0.05, remaining)
-                self._condition.wait(remaining)
-            return None
+            ready = self._condition.wait_for(
+                lambda: self._closed or (self._packet is not None and not self._taken), timeout)
+            if self._closed or not ready:
+                return None
+            self._taken = True
+            return self._packet
+
+    def Complete(self, packet):
+        with self._condition:
+            if self._packet is not packet or not self._taken:
+                raise RuntimeError("Frame completion does not match the active reader")
+            self._packet = None
+            self._taken = False
+            self._condition.notify_all()
 
     def Close(self):
         with self._condition:
             self._closed = True
-            self._slot = None
-            self._condition.notify_all()
-
-    def Wake(self):
-        with self._condition:
+            if not self._taken:
+                self._packet = None
             self._condition.notify_all()
 
     @property
     def generation(self):
         with self._condition:
             return self._generation
-
-    @property
-    def dropped_frames(self):
-        with self._condition:
-            return self._dropped_frames
 
     @property
     def closed(self):

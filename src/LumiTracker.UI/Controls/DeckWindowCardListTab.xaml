@@ -60,7 +60,7 @@
                 />
         </DataTemplate>
 
-        <Style TargetType="ui:ListViewItem" BasedOn="{StaticResource {x:Type ui:ListViewItem}}">
+        <Style TargetType="ui:ListViewItem" BasedOn="{StaticResource PlainListViewItemStyle}">
             <Setter Property="Focusable" Value="False" />
             <Setter Property="Padding" Value="2,4,4,3"/>
         </Style>

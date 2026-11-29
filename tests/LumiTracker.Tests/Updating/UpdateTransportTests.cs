@@ -8,6 +8,34 @@ namespace LumiTracker.Tests.Updating;
 public sealed class UpdateTransportTests
 {
     [Fact]
+    public async Task DownloadProgressIsThrottledAndStillReportsVerifiedCompletion()
+    {
+        using var workspace = new UpdateWorkspace();
+        byte[] bytes = new byte[10 * 1024 * 1024];
+        using var client = new HttpClient(new MockUpdateHttp((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) })));
+        var samples = new List<UpdateDownloadProgress>();
+        var package = new AttachMeta
+        {
+            ZipPath = Path.Combine(workspace.Root, "progress.zip"),
+            Size = bytes.Length,
+            Checksum = UpdateFormatting.HashBytesToString(System.Security.Cryptography.MD5.HashData(bytes)),
+        };
+        await new PackageDownloader(client).DownloadAsync([package], ["https://one.test"],
+            new InlineProgress<UpdateDownloadProgress>(samples.Add));
+        Assert.True(samples.Count >= 2);
+        Assert.Equal(0, samples[0].DownloadedBytes);
+        Assert.Equal(bytes.Length, samples[^1].DownloadedBytes);
+        Assert.Equal(1, samples[^1].Progress);
+        for (int i = 1; i < samples.Count - 1; i++)
+        {
+            Assert.True(samples[i].ElapsedSeconds - samples[i - 1].ElapsedSeconds >= 0.199);
+        }
+        Assert.True(File.Exists(package.ZipPath));
+        Assert.False(File.Exists(package.ZipPath + ".part"));
+    }
+
+    [Fact]
     public async Task FirstValidMirrorWinsCancelsLosersAndKeepsDeterministicFallbacks()
     {
         var slowStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

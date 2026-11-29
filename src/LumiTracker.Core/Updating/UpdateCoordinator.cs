@@ -18,25 +18,31 @@ public sealed class UpdateCoordinator(IReleaseFeedProvider feed, IMirrorSelector
 
         // Revalidate live INI under the lock so concurrent/stale dialogs never overwrite a newer install.
         var liveIni = ReleaseInstaller.ReadIniApplicationSection(paths.IniFilePath);
+        string? reuseAppDir = null;
         if (liveIni.TryGetValue("Version", out string? liveToken) && !string.IsNullOrWhiteSpace(liveToken))
         {
             UpdatePaths.ValidateToken(liveToken);
-            if (AppVersion.TryParse(liveToken, out AppVersion liveVersion) && liveVersion >= release.version)
+            if (AppVersion.TryParse(liveToken, out AppVersion liveVersion))
             {
                 string liveDir = Path.Combine(paths.InstallRoot, "LumiTrackerApp-" + liveToken);
                 if (Directory.Exists(liveDir))
                 {
-                    stages?.Report(EUpdateState.ReadyToRestart);
-                    return new UpdateInstallResult(liveToken, AlreadyInstalledByAnotherProcess: true);
+                    if (liveVersion >= release.version)
+                    {
+                        stages?.Report(EUpdateState.ReadyToRestart);
+                        return new UpdateInstallResult(liveToken, AlreadyInstalledByAnotherProcess: true);
+                    }
+                    reuseAppDir = liveDir;
                 }
             }
         }
 
-        var effectiveInstalled = new Dictionary<string, string>(installed, StringComparer.OrdinalIgnoreCase);
+        // Reuse IDs and files must describe the same installation, even in an older running app.
+        var effectiveInstalled = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var type in new[] { EPackageType.Patch, EPackageType.Assets, EPackageType.Python })
         {
             string key = type.ToString();
-            if (liveIni.TryGetValue(key, out string? liveId) && !string.IsNullOrWhiteSpace(liveId))
+            if (reuseAppDir != null && liveIni.TryGetValue(key, out string? liveId) && !string.IsNullOrWhiteSpace(liveId))
             {
                 effectiveInstalled[key] = liveId;
             }
@@ -44,6 +50,13 @@ public sealed class UpdateCoordinator(IReleaseFeedProvider feed, IMirrorSelector
 
         stages?.Report(EUpdateState.ProcessMetadata);
         var packages = feed.PlanPackages(release, effectiveInstalled, paths.CacheDir);
+        foreach (var type in new[] { EPackageType.Assets, EPackageType.Python })
+        {
+            if (!effectiveInstalled.ContainsKey(type.ToString()) && !packages.Any(package => package.Package == type))
+            {
+                throw new InvalidDataException($"No verified installation or download is available for {type}.");
+            }
+        }
         var rankedMirrors = await mirrors.RankAsync(release.version.IsBeta, cancellationToken).ConfigureAwait(false);
         stages?.Report(EUpdateState.Download);
         await downloader.DownloadAsync(packages, rankedMirrors, progress, cancellationToken).ConfigureAwait(false);
@@ -53,7 +66,7 @@ public sealed class UpdateCoordinator(IReleaseFeedProvider feed, IMirrorSelector
             ids[package.Package.ToString()] = package.PackageId;
         }
         stages?.Report(EUpdateState.UnzipAndCopy);
-        string staging = await installer.StageAsync(currentVersion, release.version, packages, cancellationToken).ConfigureAwait(false);
+        string staging = await installer.StageAsync(currentVersion, release.version, packages, cancellationToken, reuseAppDir).ConfigureAwait(false);
         try
         {
             stages?.Report(EUpdateState.UpdateLauncher);

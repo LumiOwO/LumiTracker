@@ -11,6 +11,54 @@ namespace LumiTracker.Tests
 {
     public sealed class BackendThreadingConfigTests
     {
+        [Fact]
+        public async Task ProcessWatcherDisposesWithoutPumpingTheStartingContext()
+        {
+            using var workspace = new TestWorkspace();
+            workspace.InitializeConfiguration();
+            var watcher = new ProcessWatcher(() => new InspectBackend());
+            var context = new QueuedContext();
+            var previous = SynchronizationContext.Current;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(context);
+                watcher.Start(new CaptureInfo());
+            }
+            finally
+            {
+                SynchronizationContext.SetSynchronizationContext(previous);
+            }
+            Task disposal = watcher.DisposeAsync().AsTask();
+            try
+            {
+                await disposal.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Empty(context.Pending);
+            }
+            finally
+            {
+                context.Drain();
+                await disposal.WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+
+        private sealed class QueuedContext : SynchronizationContext
+        {
+            public System.Collections.Concurrent.ConcurrentQueue<(SendOrPostCallback Callback, object? State)> Pending { get; } = new();
+
+            public override void Post(SendOrPostCallback callback, object? state)
+            {
+                Pending.Enqueue((callback, state));
+            }
+
+            public void Drain()
+            {
+                while (Pending.TryDequeue(out var item))
+                {
+                    item.Callback(item.State);
+                }
+            }
+        }
+
         [Theory]
         [InlineData(null, null)]
         [InlineData(0.1f, 0.1f)]
@@ -143,6 +191,30 @@ namespace LumiTracker.Tests
         {
             var coordinator = new MatchEventCoordinator(new MatchSessionState([]));
             Assert.Throws<ArgumentNullException>(() => coordinator.ObserveIntegrity(null!));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ForcedStopDistinguishesHungRecognitionFromAcknowledgedIdleCapture(bool acknowledgeStop)
+        {
+            using var workspace = new TestWorkspace();
+            workspace.InitializeConfiguration();
+            string script = Path.Combine(workspace.Root, "blocked_stop.py");
+            await File.WriteAllTextAsync(script,
+                "acknowledge_stop = " + (acknowledgeStop ? "True" : "False") + "\n" + BlockedStopEndpoint);
+            await using var backend = CreateBackend(script);
+            Assert.True(backend.Init(new InitConfig { ClientType = "YuanShen", CaptureType = "Synthetic" }));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            int fatal = 0;
+            backend.FatalErrorDetected += () => Interlocked.Increment(ref fatal);
+            Assert.True(await backend.StartAsync(timeout.Token));
+            backend.ActivateEventDelivery();
+            await backend.StopAsync(timeout.Token);
+            Assert.Equal(!acknowledgeStop, backend.TrackingIncomplete);
+            Assert.Equal(acknowledgeStop ? 0 : 1, fatal);
+            Assert.True(backend.HasExited());
+            Assert.Empty(Directory.EnumerateFiles(workspace.UserDataRoot, "init-*.json"));
         }
 
         [Fact]
@@ -370,6 +442,33 @@ namespace LumiTracker.Tests
                 emit('lifecycle', dict(event='stopped', reason='capture_error', last_frame=1))
             conn.close()
             listener.close()
+            """;
+
+        private const string BlockedStopEndpoint = """
+            import json, socket, sys, time
+            with open(sys.argv[1], encoding='utf-8') as stream:
+                init = json.load(stream)
+            listener = socket.socket()
+            listener.bind(('127.0.0.1', 0))
+            listener.listen(1)
+            sequence = 0
+            def emit(kind, payload, request_id=None):
+                global sequence
+                sequence += 1
+                frame = dict(protocol_version=1, session_id=init['session_id'], kind=kind,
+                             seq=sequence, ts_ms=1, payload=payload)
+                if request_id is not None:
+                    frame['request_id'] = request_id
+                sys.stderr.write(json.dumps(frame, separators=(',', ':')) + '\n')
+                sys.stderr.flush()
+            emit('lifecycle', dict(event='ready', port=listener.getsockname()[1], mode='live', capabilities=['stop']))
+            conn, _ = listener.accept()
+            with conn.makefile('rb') as reader:
+                request = json.loads(reader.readline())
+                if acknowledge_stop:
+                    emit('ack', dict(command='stop', stage='completed', ok=True, state='stopped',
+                                     mode='live', last_frame=0, duplicate=False), request['request_id'])
+                time.sleep(30)
             """;
 
         private const string AbnormalExitEndpoint = """

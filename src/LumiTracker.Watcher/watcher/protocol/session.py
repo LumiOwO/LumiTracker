@@ -24,17 +24,17 @@ class SessionController:
         self.state = "running" if mode == "live" else "idle"
         self.last_frame = 0
         self.lock = threading.RLock()
-        self._permit_cond = threading.Condition(self.lock)
         self.frame_lock = threading.Lock()
         self.stopped = threading.Event()
         self.stop_event = threading.Event()
         self.shutdown_deadline = None
-        self.mailbox = None
         self.capture_pending = False
+        self.mailbox = None
+        self.step_min_generation = 0
         self.cache = OrderedDict()
         self.step_request = None
         self.steps_remaining = 0
-        self.step_min_generation = 0
+        self.capture_requested = False
         self.pending_size = None
         self._applied_size = None
         self.frame_active = False
@@ -142,7 +142,7 @@ class SessionController:
         name = envelope.payload["name"]
         if name == "status":
             self.writer.Flush(timeout=0.1)
-        with self._permit_cond:
+        with self.lock:
             if self._Duplicate(envelope):
                 return
             args = envelope.payload.get("args", {})
@@ -170,7 +170,7 @@ class SessionController:
                               "dropped_diagnostics": self.writer.dropped_diagnostics}
                 self._Ack(envelope, "completed", status=status)
             elif name == "CaptureTest":
-                self.frame_manager.need_capture = True
+                self.capture_requested = True
                 self._Ack(envelope, "applied")
             elif name in {"start", "resume"}:
                 self._CancelStep("Step interrupted by " + name)
@@ -191,46 +191,45 @@ class SessionController:
             elif name == "step":
                 self.step_request = envelope
                 self.steps_remaining = count
-                self.step_min_generation = 0 if self.mailbox is None else self.mailbox.generation
+                self.step_min_generation = self.mailbox.generation if self.mailbox is not None else 0
                 if self.mode == "replay" and self.source is not None:
                     self.source.Step(count)
             elif name == "stop":
                 self.Stop("command", envelope)
-            self._permit_cond.notify_all()
-
-    def WaitConsumePermit(self, stop_event):
-        with self._permit_cond:
-            while not self._stopping and self.state != "stopped" and not stop_event.is_set():
-                if self.state == "running":
-                    return True, 0
-                if self.state == "paused" and self.steps_remaining > 0:
-                    return True, self.step_min_generation
-                self._permit_cond.wait(0.05)
-            return False, 0
 
     def Resize(self, width, height):
         with self.lock:
             self.pending_size = (width, height)
 
-    def OnPacketArrived(self, packet):
-        return self._ProcessFrame(packet.frame, packet)
-
     def OnFrameArrived(self, frame):
         return self._ProcessFrame(frame)
 
-    def _ProcessFrame(self, frame, packet=None):
+    def OnLiveFrameArrived(self, frame):
+        height, width = frame.shape[:2]
+        return self._ProcessFrame(frame, size=(width, height))
+
+    def OnPacketArrived(self, packet):
+        return self._ProcessFrame(packet.frame, size=(packet.width, packet.height),
+                                  generation=packet.generation)
+
+    def _ProcessFrame(self, frame, size=None, generation=None):
         with self.frame_lock:
             with self.lock:
                 if (self._stopping or self.state in {"idle", "stopped"}
                         or (self.state == "paused" and (self.steps_remaining == 0
-                            or (packet is not None and packet.generation <= self.step_min_generation)))):
+                            or (generation is not None and generation <= self.step_min_generation)))):
                     return False
                 step_request = self.step_request
                 if step_request is not None:
                     self.steps_remaining -= 1
-                size = (packet.width, packet.height) if packet is not None else self.pending_size
+                explicit_resize = size is None
+                if size is None:
+                    size = self.pending_size
                 self.pending_size = None
-                needs_resize = size is not None and (packet is None or size != self._applied_size)
+                needs_resize = size is not None and (explicit_resize or size != self._applied_size)
+                if self.capture_requested:
+                    self.frame_manager.need_capture = True
+                    self.capture_requested = False
                 self.frame_active = True
             try:
                 if needs_resize:
@@ -261,7 +260,6 @@ class SessionController:
             self._Ack(request, "completed")
         self._EmitControl("lifecycle", {"event": "stopped", "reason": self.stop_reason, "last_frame": self.last_frame})
         self.stopped.set()
-        self._permit_cond.notify_all()
 
     def ReportFatal(self, error, reason):
         with self.lock:
@@ -279,7 +277,7 @@ class SessionController:
                 self._CompleteStop()
 
     def Stop(self, reason="source_closed", request=None):
-        with self._permit_cond:
+        with self.lock:
             if self.state == "stopped":
                 if request is not None and request.request_id not in self.cache:
                     self._Ack(request, "completed")
@@ -304,7 +302,6 @@ class SessionController:
                         self.source.RequestStop()
                     except Exception as exc:
                         self.ReportFatal(exc, "capture_error")
-            self._permit_cond.notify_all()
             self._CompleteStop()
 
     def Close(self):

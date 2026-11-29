@@ -124,7 +124,7 @@ namespace LumiTracker.Tests
                 Environment.SetEnvironmentVariable("LUMITRACKER_DATA_ROOT", workspace.UserDataRoot);
                 Configuration.DefaultConfigPath = Path.Combine(workspace.AssetsDir, "obconfig.json");
                 Configuration.UserConfigPath = Path.Combine(workspace.UserDataRoot, "custom", "config.json");
-                Configuration.LogFilePath = Path.Combine(workspace.UserDataRoot, "custom", "error.log");
+                Configuration.LogFilePath = Path.Combine(workspace.UserDataRoot, "custom", "LumiTracker.log");
                 TestWorkspace.WriteJson(Configuration.DefaultConfigPath, new JObject { ["answer"] = 42 });
                 Assert.Equal(42, Configuration.Get<int>("answer"));
                 Configuration.Set("saved", true);
@@ -136,6 +136,43 @@ namespace LumiTracker.Tests
                 Configuration.ResetForTesting();
                 Environment.SetEnvironmentVariable("LUMITRACKER_DATA_ROOT", previous);
             }
+        }
+
+        [Fact]
+        public void DebugConfigEnablesFileDebugLogsAndArchivesPreviousLogByCreationTime()
+        {
+            using var workspace = new TestWorkspace();
+            var paths = workspace.Paths();
+            Assert.Equal(Path.Combine(workspace.UserDataRoot, "log", "LumiTracker.log"), paths.LogFilePath);
+
+            TestWorkspace.WriteJson(paths.UserConfigPath, new JObject { ["DEBUG"] = false });
+            using (var first = new AppEnvironment(paths))
+            {
+                first.Logger.LogDebug("hidden debug line");
+                first.Logger.LogInformation("first session info");
+            }
+            string firstContent = File.ReadAllText(paths.LogFilePath);
+            Assert.DoesNotContain("hidden debug line", firstContent);
+            Assert.Contains("first session info", firstContent);
+
+            var expectedCreated = new DateTime(2025, 4, 5, 6, 7, 8, 123, DateTimeKind.Local);
+            File.SetCreationTime(paths.LogFilePath, expectedCreated);
+
+            TestWorkspace.WriteJson(paths.UserConfigPath, new JObject { ["DEBUG"] = true });
+            using (var second = new AppEnvironment(paths))
+            {
+                second.Logger.LogDebug("visible debug line");
+                second.Logger.LogInformation("second session info");
+            }
+
+            string expectedArchive = Path.Combine(paths.LogDir, "LumiTracker_2025-04-05_06-07-08_123.log");
+            Assert.True(File.Exists(expectedArchive));
+            Assert.Contains("first session info", File.ReadAllText(expectedArchive));
+
+            string secondContent = File.ReadAllText(paths.LogFilePath);
+            Assert.Contains("[DEBUG]", secondContent);
+            Assert.Contains("visible debug line", secondContent);
+            Assert.Contains("second session info", secondContent);
         }
     }
 }

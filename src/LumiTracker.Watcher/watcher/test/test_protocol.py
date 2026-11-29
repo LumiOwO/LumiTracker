@@ -245,10 +245,14 @@ class ProtocolTests(unittest.TestCase):
             session.Handle(command("resume"))
             session.OnFrameArrived(4)
             session.Handle(command("CaptureTest"))
+            self.assertTrue(session.capture_requested)
+            self.assertFalse(manager.need_capture)
+            session.OnFrameArrived(5)
             self.assertTrue(manager.need_capture)
             manager.need_capture = False
             session.Handle(command("CaptureTest"))
             self.assertFalse(manager.need_capture)
+            self.assertFalse(session.capture_requested)
             for index in range(260):
                 session.Handle(command("status", "status-" + str(index)))
             self.assertEqual(len(session.cache), 256)

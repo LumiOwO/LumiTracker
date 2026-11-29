@@ -24,8 +24,8 @@ from watcher import pacer as pacer_module
 from watcher.capture.base import IFrameSource
 from watcher.pacer import FramePacer
 from watcher.capture.bit_blt import BitBlt
-from watcher.mailbox import FrameMailbox, FramePacket
 from watcher.main_loop import CapturePipeline
+from watcher.mailbox import FrameMailbox
 from watcher.capture.synthetic import SyntheticFrameSource
 from watcher.capture.windows_capture import WindowsCapture
 from watcher.context import RuntimeContext
@@ -75,34 +75,94 @@ class ControlledSource(IFrameSource):
 
 
 class MailboxSessionTests(unittest.TestCase):
-    def TestAtomicPacketLatestWinsAndCancellation(self):
+    def TestCaptureRequestDuringFrameIsAppliedToNextAdmittedFrame(self):
+        writer = ProtocolWriter(SID, RecordingStream())
+        manager = FakeManager()
+        session = SessionController(manager, writer)
+        entered, release = threading.Event(), threading.Event()
+        samples = []
+        def recognize(frame):
+            samples.append(manager.need_capture)
+            if frame == 1:
+                entered.set()
+                release.wait(2)
+            manager.need_capture = False
+        manager.OnFrameArrived = recognize
+        worker = threading.Thread(target=lambda: session.OnFrameArrived(1))
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            session.Handle(command("CaptureTest"))
+            session.Handle(command("pause"))
+            release.set()
+            worker.join(1)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(session.OnFrameArrived(2))
+            self.assertTrue(session.capture_requested)
+            session.Handle(command("step", count=1))
+            self.assertTrue(session.OnFrameArrived(3))
+            self.assertEqual(samples, [False, True])
+            self.assertFalse(session.capture_requested)
+        finally:
+            release.set()
+            worker.join(2)
+            session.Close()
+            writer.Close()
+
+    def TestBorrowedFrameBlocksPublisherUntilCompletionEvenAfterStop(self):
         mailbox = FrameMailbox()
-        a, b = np.zeros((2, 3, 4)), np.zeros((4, 5, 4))
+        frame = np.zeros((2, 3, 4), np.uint8)
+        returned = threading.Event()
         with self.assertRaises(ValueError):
-            mailbox.PublishFrame(a, 4, 2)
+            mailbox.PublishFrame(frame, 4, 2)
         with self.assertRaises(ValueError):
             mailbox.PublishFrame(np.zeros(3))
-        mailbox.PublishFrame(a)
-        mailbox.PublishFrame(b)
-        self.assertEqual((mailbox.generation, mailbox.dropped_frames), (2, 1))
-        packet = mailbox.Pop(timeout=0)
-        self.assertEqual((packet.width, packet.height, packet.generation), (5, 4, 2))
-        with self.assertRaises(FrozenInstanceError):
-            packet.width = 6
-        self.assertIsNone(mailbox.Pop(timeout=0))
-        mailbox.PublishFrame(a)
-        self.assertIsNone(mailbox.Pop(min_generation=3, timeout=0))
-        stop = threading.Event()
+        def publish():
+            mailbox.PublishFrame(frame)
+            frame[:] = 99
+            returned.set()
+        producer = threading.Thread(target=publish)
+        producer.start()
+        packet = mailbox.Pop(timeout=1)
+        try:
+            self.assertIsNotNone(packet)
+            self.assertIs(packet.frame, frame)
+            self.assertEqual((packet.width, packet.height, packet.generation), (3, 2, 1))
+            with self.assertRaises(FrozenInstanceError):
+                packet.width = 6
+            with self.assertRaises(RuntimeError):
+                mailbox.PublishFrame(frame)
+            mailbox.Close()
+            self.assertFalse(returned.wait(.05))
+            self.assertEqual(int(packet.frame[0, 0, 0]), 0)
+        finally:
+            if packet is not None:
+                mailbox.Complete(packet)
+            mailbox.Close()
+            producer.join(1)
+        self.assertTrue(returned.is_set())
+        self.assertEqual(int(frame[0, 0, 0]), 99)
+        self.assertFalse(mailbox.PublishFrame(frame))
+
+    def TestCloseCancelsPendingFrameWithoutAReader(self):
+        mailbox = FrameMailbox()
         returned = threading.Event()
-        worker = threading.Thread(target=lambda: (mailbox.Pop(stop_event=stop), returned.set()))
-        worker.start()
-        stop.set()
-        mailbox.Wake()
-        self.assertTrue(returned.wait(.3))
-        worker.join(1)
-        mailbox.Close()
-        self.assertTrue(mailbox.closed)
-        self.assertFalse(mailbox.PublishFrame(a))
+        published = threading.Event()
+        original_wait = mailbox._condition.wait_for
+        def wait(predicate, timeout=None):
+            published.set()
+            return original_wait(predicate, timeout)
+        with patch.object(mailbox._condition, "wait_for", side_effect=wait):
+            producer = threading.Thread(target=lambda: (mailbox.PublishFrame(np.zeros((2, 3, 4))), returned.set()))
+            producer.start()
+            try:
+                self.assertTrue(published.wait(1))
+                mailbox.Close()
+                self.assertTrue(returned.wait(1))
+                self.assertIsNone(mailbox.Pop(timeout=0))
+            finally:
+                mailbox.Close()
+                producer.join(1)
 
     def TestAtomicGeometryAndPostPopPauseStepBarrierBothWriters(self):
         for asynchronous in (False, True):
@@ -111,21 +171,32 @@ class MailboxSessionTests(unittest.TestCase):
             session = SessionController(manager, writer)
             mailbox = session.mailbox = FrameMailbox()
             a, b = np.zeros((2, 3, 4)), np.zeros((4, 5, 4))
+            def consume(frame, action):
+                producer = threading.Thread(target=lambda: mailbox.PublishFrame(frame))
+                producer.start()
+                packet = mailbox.Pop(timeout=1)
+                try:
+                    self.assertIsNotNone(packet)
+                    action(packet)
+                finally:
+                    if packet is not None:
+                        mailbox.Complete(packet)
+                    else:
+                        mailbox.Close()
+                    producer.join(1)
+                self.assertFalse(producer.is_alive())
             try:
-                mailbox.PublishFrame(a)
-                self.assertTrue(session.OnPacketArrived(mailbox.Pop()))
-                mailbox.PublishFrame(b)
-                popped = mailbox.Pop()
-                session.Handle(command("pause"))
-                self.assertFalse(session.OnPacketArrived(popped))
-                self.assertEqual(session._applied_size, (3, 2))
-                session.Handle(command("step", count=1))
-                self.assertFalse(session.OnPacketArrived(popped))
-                self.assertEqual(session.steps_remaining, 1)
-                self.assertEqual(session._applied_size, (3, 2))
-                mailbox.PublishFrame(a)
-                self.assertTrue(session.OnPacketArrived(mailbox.Pop()))
-                self.assertEqual([entry for entry in manager.operations if entry[0] == "resize"], [("resize", 3, 2)])
+                consume(a, lambda packet: self.assertTrue(session.OnPacketArrived(packet)))
+                def pause_then_step(packet):
+                    session.Handle(command("pause"))
+                    self.assertFalse(session.OnPacketArrived(packet))
+                    session.Handle(command("step", count=1))
+                    self.assertFalse(session.OnPacketArrived(packet))
+                    self.assertEqual(session.steps_remaining, 1)
+                    self.assertEqual(session._applied_size, (3, 2))
+                consume(b, pause_then_step)
+                consume(a, lambda packet: self.assertTrue(session.OnPacketArrived(packet)))
+                self.assertEqual([op for op in manager.operations if op[0] == "resize"], [("resize", 3, 2)])
                 self.assertEqual((session.last_frame, session.steps_remaining), (2, 0))
                 self.assertTrue(writer.Flush())
             finally:
@@ -183,27 +254,25 @@ class MailboxSessionTests(unittest.TestCase):
                 self.assertEqual(len(errors), int(fail_frame))
                 self.assertEqual([item["request_id"] for item in stream.messages if item["kind"] == "ack" and item["payload"]["stage"] == "completed"], ["first", "second"])
 
-    def TestPermitWaitDoesNotSpinAndReplayRequiresCapabilities(self):
-        writer = ProtocolWriter(SID, RecordingStream())
-        session = SessionController(FakeManager(), writer)
-        session.Handle(command("pause"))
+    def TestIdleMailboxWaitDoesNotSpinAndReplayRequiresCapabilities(self):
+        mailbox = FrameMailbox()
         returned = threading.Event()
-        result = []
-        def wait():
-            result.append(session.WaitConsumePermit(session.stop_event))
-            returned.set()
-        with patch.object(session._permit_cond, "wait", wraps=session._permit_cond.wait) as waits:
-            worker = threading.Thread(target=wait)
+        worker = threading.Thread(target=lambda: (mailbox.Pop(), returned.set()))
+        with patch.object(mailbox._condition, "wait", wraps=mailbox._condition.wait) as waits:
             worker.start()
-            self.assertFalse(returned.wait(.12))
-            self.assertLessEqual(waits.call_count, 4)
-            session.Stop("command")
-            self.assertTrue(returned.wait(.2))
-            worker.join(1)
-        self.assertEqual(result, [(False, 0)])
-        with self.assertRaisesRegex(ValueError, "Replay source"):
-            SessionController(FakeManager(), writer, mode="replay", source=ControlledSource())
-
+            try:
+                self.assertFalse(returned.wait(.05))
+                self.assertLessEqual(waits.call_count, 1)
+            finally:
+                mailbox.Close()
+                worker.join(1)
+        self.assertTrue(returned.is_set())
+        writer = ProtocolWriter(SID, RecordingStream())
+        try:
+            with self.assertRaisesRegex(ValueError, "Replay source"):
+                SessionController(FakeManager(), writer, mode="replay", source=ControlledSource())
+        finally:
+            writer.Close()
 
 class AsyncWriterTests(unittest.TestCase):
     def TestDropOldestPriorityContiguousSequencesAndWatermark(self):
@@ -479,7 +548,121 @@ class AsyncWriterTests(unittest.TestCase):
 
 
 class CaptureTests(unittest.TestCase):
-    def TestWgcDuplicateOwnedCopyAndCallbackFailurePropagation(self):
+    def TestMailboxTransfersRecognitionAndPreservesPauseStepGeometry(self):
+        source = ControlledSource()
+        writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
+        manager = FakeManager()
+        session = SessionController(manager, writer, source=source)
+        entered, release, returned = threading.Event(), threading.Event(), threading.Event()
+        original = np.full((2, 3, 4), 7, np.uint8)
+        samples, threads, errors = [], [], []
+        def recognize(frame):
+            threads.append(threading.current_thread().name)
+            if not samples:
+                self.assertIs(frame, original)
+                entered.set()
+                self.assertTrue(release.wait(2))
+                self.assertFalse(returned.is_set())
+            samples.append(int(frame[0, 0, 0]))
+        manager.OnFrameArrived = recognize
+        def start(hwnd, on_frame, on_resize):
+            on_frame(original)
+            returned.set()
+            original[:] = 99
+            on_frame(np.full((4, 5, 4), 9, np.uint8))
+            on_frame(np.full((6, 7, 4), 11, np.uint8))
+        source.Start = start
+        pipeline = CapturePipeline(source, session)
+        def run():
+            try:
+                pipeline.Run()
+            except Exception as exc:
+                errors.append(exc)
+        worker = threading.Thread(target=run)
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            session.Handle(command("pause"))
+            session.Handle(command("step", count=1))
+        finally:
+            release.set()
+            worker.join(2)
+            session.Close()
+            writer.Close()
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(samples, [7, 9])
+        self.assertEqual(threads, [worker.name, worker.name])
+        self.assertEqual(session.last_frame, 2)
+        self.assertEqual(session._applied_size, (5, 4))
+        self.assertEqual([op for op in manager.operations if op[0] == "resize"],
+                         [("resize", 3, 2), ("resize", 5, 4)])
+
+    def TestWgcPacesPausedAndRejectedFramesButNotDuplicates(self):
+        source = WindowsCapture(False)
+        waits = []
+        source._pacer = SimpleNamespace(WaitRemaining=lambda elapsed, stop: waits.append(stop))
+        writer = ProtocolWriter(SID, RecordingStream())
+        manager = FakeManager()
+        session = SessionController(manager, writer)
+        session.Handle(command("pause"))
+        source.on_frame = session.OnLiveFrameArrived
+        rects = iter([((0, 0, 0, 0), (0, 0)), ((0, 0, 4, 3), (0, 0))])
+        source.GetClientRect = lambda: next(rects)
+        pixels = np.ones((3, 4, 4), np.uint8)
+        control = SimpleNamespace(stop=lambda: None)
+        try:
+            for _ in range(2):
+                frame = SimpleNamespace(width=4, height=3,
+                    crop=lambda *args: SimpleNamespace(frame_buffer=pixels))
+                source.on_frame_arrived(frame, control)
+                source.on_frame_arrived(frame, control)
+            self.assertEqual(waits, [source._stop, source._stop])
+            self.assertEqual(manager.frames, [])
+            self.assertEqual(session.last_frame, 0)
+        finally:
+            source.Close()
+            session.Close()
+            writer.Close()
+
+    def TestStuckRecognitionIsNotTreatedAsIdleNativeCapture(self):
+        source = ControlledSource()
+        source.external_stop_supported = False
+        writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
+        manager = FakeManager()
+        session = SessionController(manager, writer, source=source)
+        entered, release = threading.Event(), threading.Event()
+        def recognize(frame):
+            entered.set()
+            release.wait(3)
+        manager.OnFrameArrived = recognize
+        source.Start = lambda hwnd, on_frame, on_resize: on_frame(np.zeros((2, 3, 4), np.uint8))
+        pipeline = CapturePipeline(source, session)
+        errors = []
+        def run():
+            try:
+                pipeline.Run()
+            except Exception as exc:
+                errors.append(exc)
+        runner = threading.Thread(target=run)
+        runner.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            session.Stop("command")
+            runner.join(1.5)
+            self.assertTrue(runner.is_alive())
+            self.assertEqual(errors, [])
+            self.assertTrue(session.frame_active)
+            self.assertFalse(session.stopped.is_set())
+            self.assertIsNone(source.closed_thread)
+        finally:
+            release.set()
+            runner.join(2)
+            pipeline.thread.join(2)
+            session.Close()
+            writer.Close()
+
+    def TestWgcDuplicateBorrowedBufferAndCallbackFailurePropagation(self):
         class Frame:
             def __init__(self):
                 self.width, self.height = 4, 3
@@ -489,50 +672,105 @@ class CaptureTests(unittest.TestCase):
         with patch.object(pacer_module.winmm, "timeBeginPeriod") as begin:
             source = WindowsCapture(False)
             begin.assert_not_called()
-        mailbox = FrameMailbox()
-        source.on_frame = mailbox.PublishFrame
+        samples = []
+        def consume(buffer):
+            self.assertTrue(np.shares_memory(buffer, frame.frame_buffer))
+            samples.append(int(buffer[0, 0, 0]))
+        source.on_frame = consume
         source.GetClientRect = lambda: ((0, 0, 4, 3), (0, 0))
         stopped = threading.Event()
         control = SimpleNamespace(stop=stopped.set, is_finished=stopped.is_set)
         frame = Frame()
         source.on_frame_arrived(frame, control)
         source.on_frame_arrived(frame, control)
-        self.assertEqual(mailbox.generation, 1)
+        self.assertEqual(samples, [1])
         frame.frame_buffer[:] = 99
-        packet = mailbox.Pop(timeout=0)
-        self.assertTrue(np.all(packet.frame == 1))
-        self.assertTrue(packet.frame.flags.owndata)
+        self.assertEqual(samples, [1])
         source.on_frame = lambda frame: (_ for _ in ()).throw(ValueError("Callback failed"))
         source.on_frame_arrived(Frame(), control)
         self.assertTrue(stopped.is_set())
         self.assertIsInstance(source._callback_error, ValueError)
-        source.capture = SimpleNamespace(start_free_threaded=lambda: control)
+        source.capture = SimpleNamespace(start=lambda: None)
         with self.assertRaisesRegex(ValueError, "Callback failed"):
             source.MainLoop()
         source.Close()
 
-    def TestWgcWaitsForCaptureStopAndHonorsDeadline(self):
+    def TestWgcUsesHwndStartRecoversCropAndStopsGracefullyWhenIdle(self):
+        class Frame:
+            def __init__(self):
+                self.width, self.height = 4, 3
+                self.frame_buffer = np.ones((3, 4, 4), np.uint8)
+            def crop(self, left, top, right, bottom):
+                return SimpleNamespace(frame_buffer=self.frame_buffer[top:bottom, left:right])
+
+        # Transient zero client rect must reset window_size so the next frame recovers.
         source = WindowsCapture(False)
-        finished = threading.Event()
+        frames = []
+        source.on_frame = lambda buffer: frames.append(buffer.shape)
+        rects = iter([((0, 0, 0, 0), (0, 0)), ((0, 0, 4, 3), (0, 0))])
+        source.GetClientRect = lambda: next(rects)
+        control = SimpleNamespace(stop=lambda: None)
+        source.on_frame_arrived(Frame(), control)
+        self.assertEqual(frames, [])
+        self.assertEqual(source.window_size, (0, 0))
+        source.on_frame_arrived(Frame(), control)
+        self.assertEqual(frames, [(3, 4, 4)])
+        source.Close()
+
+        # Blocking start() stops cleanly when a frame arrives after RequestStop().
+        source = WindowsCapture(False)
         stop_called = threading.Event()
-        control = SimpleNamespace(stop=stop_called.set, is_finished=finished.is_set)
-        source.capture = SimpleNamespace(start_free_threaded=lambda: control)
+        entered = threading.Event()
+        def fake_start():
+            entered.set()
+            source._stop.wait(1)
+            source.on_frame_arrived(Frame(), SimpleNamespace(stop=stop_called.set))
+        source.capture = SimpleNamespace(start=fake_start)
         worker = threading.Thread(target=source.MainLoop)
         worker.start()
+        self.assertTrue(entered.wait(1))
         source.RequestStop()
-        self.assertTrue(stop_called.wait(.3))
-        self.assertTrue(worker.is_alive())
-        finished.set()
-        worker.join(.3)
+        worker.join(1)
         self.assertFalse(worker.is_alive())
+        self.assertTrue(stop_called.is_set())
         source.Close()
+
+        # Idle 0-FPS WGC start() does not emit a false fatal timeout on intentional command stop.
         source = WindowsCapture(False)
-        source.capture = SimpleNamespace(start_free_threaded=lambda: SimpleNamespace(stop=lambda: None, is_finished=lambda: False))
-        source.RequestStop()
-        source.shutdown_deadline = time.monotonic()
-        with self.assertRaises(TimeoutError):
-            source.MainLoop()
-        source.Close()
+        release = threading.Event()
+        entered = threading.Event()
+        source.OnStart = lambda hwnd: None
+        def idle_start():
+            entered.set()
+            release.wait(2)
+        source.capture = SimpleNamespace(start=idle_start)
+        writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
+        session = SessionController(FakeManager(), writer, source=source)
+        pipeline = CapturePipeline(source, session)
+        errors = []
+        def run_pipeline():
+            try:
+                pipeline.Run()
+            except Exception as exc:
+                errors.append(exc)
+        runner = threading.Thread(target=run_pipeline)
+        runner.start()
+        self.assertTrue(entered.wait(1))
+        session.Stop("command")
+        runner.join(1.5)
+        self.assertFalse(runner.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(session.stop_reason, "command")
+        self.assertFalse(session._fatal_reported)
+        release.set()
+        pipeline.thread.join(1)
+        session.Close()
+        self.assertTrue(writer.Close())
+
+        # Real wheel regression: invalid hwnd must fail immediately rather than capturing the monitor.
+        real_source = WindowsCapture(False)
+        with self.assertRaises(Exception):
+            real_source.Start(hwnd=999999999, on_frame=lambda buf: None)
 
     def TestPacerBalancedInterruptibleAndBitBltMinimizedOwnership(self):
         with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
@@ -588,7 +826,7 @@ class CaptureTests(unittest.TestCase):
             worker.join(1)
             close.assert_called_once()
 
-    def TestBitBltProducerAndConsumerHaveTwoBalancedLeases(self):
+    def TestBitBltInlineRecognitionHasOneBalancedLease(self):
         source = BitBlt()
         source.OnStart = lambda hwnd: setattr(source, "_owner", threading.current_thread())
         source.OnClosed = lambda: None
@@ -597,11 +835,11 @@ class CaptureTests(unittest.TestCase):
         manager = FakeManager()
         session = SessionController(manager, writer, source=source)
         manager.OnFrameArrived = lambda frame: session.Stop("command")
-        pipeline = CapturePipeline(source, session, RuntimeContext(db=fake_database()))
+        pipeline = CapturePipeline(source, session)
         with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
                 patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
             pipeline.Run()
-            self.assertEqual((begin.call_count, end.call_count), (2, 2))
+            self.assertEqual((begin.call_count, end.call_count), (1, 1))
         self.assertEqual(session.last_frame, 1)
         self.assertTrue(writer.Close())
 
@@ -612,7 +850,7 @@ class CaptureTests(unittest.TestCase):
             manager = FakeManager()
             session = SessionController(manager, writer, source=source)
             ctx = RuntimeContext(db=fake_database())
-            pipeline = CapturePipeline(source, session, ctx)
+            pipeline = CapturePipeline(source, session)
             errors, release = [], threading.Event()
             if outcome == "capture_error":
                 def start(*args):
@@ -629,8 +867,7 @@ class CaptureTests(unittest.TestCase):
                     pipeline.Run()
                 except Exception as exc:
                     errors.append(exc)
-            with patch.object(session, "WaitConsumePermit", wraps=session.WaitConsumePermit) as permit, \
-                    patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
+            with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
                     patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
                 worker = threading.Thread(target=run)
                 worker.start()
@@ -643,10 +880,9 @@ class CaptureTests(unittest.TestCase):
                         source.RequestStop()
                     else:
                         session.Stop("command")
-                worker.join(1)
+                worker.join(1.5)
                 self.assertFalse(worker.is_alive())
-                self.assertLessEqual(permit.call_count, 1)
-                self.assertEqual((begin.call_count, end.call_count), (1, 1))
+                self.assertEqual((begin.call_count, end.call_count), (0, 0))
             if outcome == "timeout":
                 self.assertIsNone(source.closed_thread)
                 self.assertIsInstance(errors[0], TimeoutError)
@@ -660,9 +896,9 @@ class CaptureTests(unittest.TestCase):
             self.assertTrue(writer.Close())
             self.assertTrue(session.stopped.is_set())
 
-    def TestHonestWgcFpsAt24And120Presentations(self):
+    def TestWgcCallbackPacingAt24And144Presentations(self):
         from datetime import datetime
-        for rate in (24, 120):
+        for rate in (24, 144):
             current = [0.0]
             clock = SimpleNamespace(PerfCounter=lambda: current[0], Now=lambda: datetime(2020, 1, 1))
             payloads = []
@@ -679,41 +915,34 @@ class CaptureTests(unittest.TestCase):
             source.GetClientRect = lambda: ((0, 0, 640, 360), (0, 0))
             source_control = SimpleNamespace(stop=lambda: None)
             pixels = np.zeros((360, 640, 4), np.uint8)
-            class ScheduledMailbox(FrameMailbox):
-                next_tick = 0
-                def Pop(self, min_generation=0, stop_event=None, timeout=None):
-                    if current[0] >= 2.0:
-                        session.Stop("source_closed")
-                        return None
-                    current[0] = max(current[0], self.next_tick / rate)
-                    while self.next_tick / rate <= current[0] + 1e-9:
-                        frame = SimpleNamespace(width=640, height=360,
-                            crop=lambda *args: SimpleNamespace(frame_buffer=pixels))
-                        source.on_frame_arrived(frame, source_control)
-                        source.on_frame_arrived(frame, source_control)
-                        self.next_tick += 1
-                    return super().Pop(min_generation, stop_event, timeout=0)
-            mailbox = ScheduledMailbox()
-            source.on_frame = mailbox.PublishFrame
-            pipeline = CapturePipeline(source, session, ctx, mailbox)
+            callbacks = []
+            def capture():
+                next_frame = 0
+                while current[0] < 2.0:
+                    current[0] = max(current[0], next_frame)
+                    next_frame = current[0] + 1.0 / rate
+                    callbacks.append(current[0])
+                    frame = SimpleNamespace(width=640, height=360,
+                        crop=lambda *args: SimpleNamespace(frame_buffer=pixels))
+                    source.on_frame_arrived(frame, source_control)
+                    source.on_frame_arrived(frame, source_control)
+            source.capture = SimpleNamespace(start=capture)
+            source.on_frame = session.OnLiveFrameArrived
             def wait(pacer, elapsed, stop_event):
                 current[0] += max(0, pacer.frame_interval - elapsed)
-            with patch.object(FramePacer, "WaitRemaining", wait):
-                pipeline.MainLoop()
+            with patch.object(FramePacer, "WaitRemaining", wait), \
+                    patch("watcher.capture.windows_capture.time.perf_counter", clock.PerfCounter):
+                source.MainLoop()
             fps = [float(data["fps"]) for data in payloads if data.get("type") == "LogFps"]
             self.assertGreater(len(fps), 10)
             expected = min(rate, 50)
             self.assertAlmostEqual(sum(fps[1:]) / len(fps[1:]), expected, delta=expected * .05)
-            if rate == 24:
-                self.assertEqual(mailbox.dropped_frames, 0)
-            else:
-                self.assertGreater(mailbox.dropped_frames, 50)
+            self.assertLessEqual(len(callbacks), 102)
+            self.assertEqual(session.last_frame, len(callbacks))
             before = len(fps)
             current[0] += 5
             self.assertEqual(len([data for data in payloads if data.get("type") == "LogFps"]), before)
-            with session.lock:
-                session.capture_pending = False
-                session._CompleteStop()
+            session.Stop("source_closed")
             source.Close()
             writer.Close()
 
@@ -839,6 +1068,7 @@ import numpy as np
 from watcher.config import LoadConfig
 from watcher.context import RuntimeContext
 from watcher.main_loop import CapturePipeline
+from watcher.mailbox import FrameMailbox
 from watcher.protocol.session import SessionController
 from watcher.protocol.mailer import ProtocolWriter
 class Source:
@@ -863,7 +1093,7 @@ ctx = RuntimeContext(cfg=LoadConfig())
 source = Source()
 session = SessionController(Manager(), writer, source=source)
 session.state = 'paused'
-pipeline = CapturePipeline(source, session, ctx)
+pipeline = CapturePipeline(source, session)
 session.Start()
 try:
     pipeline.Run()

@@ -52,8 +52,9 @@ public sealed class ReleaseInstaller
     }
 
     public async Task<string> StageAsync(AppVersion currentVersion, AppVersion targetVersion, IReadOnlyList<AttachMeta> packages,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, string? reuseAppDir = null)
     {
+        reuseAppDir ??= _paths.AppDir;
         string staging = Path.Combine(_paths.InstallRoot,
             $".staging-{GetActivatedDirectoryToken(currentVersion, targetVersion)}-{Guid.NewGuid():N}");
         try
@@ -72,12 +73,12 @@ public sealed class ReleaseInstaller
             }
             if (!packages.Any(package => package.Package == EPackageType.Assets))
             {
-                await CopyDirectoryAsync(Path.Combine(_paths.AppDir, "assets", "images"),
+                await CopyDirectoryAsync(Path.Combine(reuseAppDir, "assets", "images"),
                     Path.Combine(staging, "assets", "images"), cancellationToken).ConfigureAwait(false);
             }
             if (!packages.Any(package => package.Package == EPackageType.Python))
             {
-                await CopyDirectoryAsync(Path.Combine(_paths.AppDir, "python"), Path.Combine(staging, "python"), cancellationToken).ConfigureAwait(false);
+                await CopyDirectoryAsync(Path.Combine(reuseAppDir, "python"), Path.Combine(staging, "python"), cancellationToken).ConfigureAwait(false);
             }
             cancellationToken.ThrowIfCancellationRequested();
             ValidateLayout(staging);

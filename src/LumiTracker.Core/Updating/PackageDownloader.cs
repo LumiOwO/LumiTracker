@@ -12,12 +12,18 @@ public sealed class PackageDownloader(HttpClient client, int attemptsPerMirror =
         long total = packages.Sum(package => package.Size);
         long completed = 0;
         var watch = Stopwatch.StartNew();
-        void Report(long bytes)
+        double nextReport = 0;
+        void Report(long bytes, bool force = false)
         {
             double elapsed = watch.Elapsed.TotalSeconds;
+            if (!force && elapsed < nextReport)
+            {
+                return;
+            }
+            nextReport = elapsed + 0.2;
             progress?.Report(new(bytes, total, elapsed > 0 ? bytes / elapsed : 0, elapsed));
         }
-        Report(0);
+        Report(0, force: true);
         foreach (var package in packages)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -92,7 +98,7 @@ public sealed class PackageDownloader(HttpClient client, int attemptsPerMirror =
                 throw new IOException("All package download routes failed.", failure);
             }
             completed += package.Size;
-            Report(completed);
+            Report(completed, force: true);
         }
     }
 }

@@ -18,6 +18,35 @@ Game window -> Python capture -> FrameManager -> states/tasks -> JSON events
                                                            -> OB client/server
 ```
 
+Live capture uses `capture -> FrameMailbox -> CapturePipeline.MainLoop -> SessionController
+-> FrameManager`. The mailbox transfers a borrowed frame reference and geometry, not a
+full-frame copy. Capture waits for `Complete()` before returning to native WGC or
+acquiring another BitBlt frame. Only capture owns pacing; MainLoop blocks for deliveries.
+Stop cancels pending deliveries but cannot release a buffer while recognition reads it.
+The C# subprocess timeout remains the escape for hung native capture or recognition.
+Termination without a completed stop acknowledgement marks tracking incomplete;
+an acknowledged stop followed by idle native teardown does not create a false fatal.
+
+For live performance diagnosis, set `DEBUG` in the user config. `LiveCaptureStart` logs
+the effective capture adapter (Video mode defaults to WGC). `LiveCaptureTiming` summaries
+arrive approximately every `LOG_INTERVAL` seconds without saving images:
+
+- WGC `between_callbacks` includes native capture and scheduling outside the callback;
+  it is not a direct GPU readback measurement. `prepare` covers geometry and cropping.
+- `handoff` includes delivery, recognition and producer wakeup; compare it with the
+  recognition component's `delivery_wait` and `recognition` timings. These overlap and
+  must not be added together as independent stages.
+- `pacing_requested` and `pacing_actual` distinguish intended throttling from oversleep.
+  BitBlt additionally reports its `capture` duration. Values are mean/max milliseconds
+  and sample counts; counters include rejected crops, duplicate callbacks and skipped
+  recognition deliveries. Each component reports on its own interval, which may span
+  a resize; the size shown is the most recent delivery.
+
+Live checks for the borrowed-frame handoff are still required: small/2K video playback,
+draw/create events, pause/step/resume, static zero-FPS stop, resize/minimize/restore,
+client switching and app exit. The native buffer and diagnostic changes do not by
+themselves establish that the remaining 2K slowdown is fixed.
+
 `App.xaml.cs` registers the main app's services and view models. `Models/GameWatcher.cs` manages the watcher lifecycle. `LumiTracker.Watcher/PythonBackend.cs` launches bundled Python with `-m watcher.window_watcher`: Python emits framed NDJSON through stderr, while C# sends commands through a loopback TCP socket. `GameEventHook.cs` dispatches recognized events and implements Core's `ITrackingIntegritySource`; `MainMatchService` binds integrity signals through `MatchEventCoordinator.ObserveIntegrity`. Keep event names and payloads compatible across both languages.
 
 | Task | Start with |
@@ -129,7 +158,7 @@ This restores NuGet packages and builds all projects. Use `Release` when release
 
 Check the versioned output for `LumiTrackerApp.exe`, `LumiTrackerOB.exe`, and the `assets`, `python` and `watcher` junctions. The launcher hook also creates the parent `LumiTracker.ini` and launcher files. These are generated during the build, not inputs to copy from the maintainer's machine. Changing files through output junctions changes their targets.
 
-After steps 2-3, run `LumiTrackerApp.exe` or `LumiTrackerOB.exe` from that output directory. Alternatively, open `LumiTracker.sln` in Visual Studio and select the desired startup project with Debug/x64. Live recognition requires a supported game/client window. User configuration, deck builds and logs are created under the Windows Documents special folder's `LumiTracker` directory; see `AppPaths.cs` and `AppEnvironment.cs`. `LUMITRACKER_DATA_ROOT` overrides this root for isolated runs; `LUMITRACKER_INSTANCE_ID` adds a mutex/pipe suffix. Main logs use `log/error.log`; OB uses `ob/error.log`.
+After steps 2-3, run `LumiTrackerApp.exe` or `LumiTrackerOB.exe` from that output directory. Alternatively, open `LumiTracker.sln` in Visual Studio and select the desired startup project with Debug/x64. Live recognition requires a supported game/client window. User configuration, deck builds and logs are created under the Windows Documents special folder's `LumiTracker` directory; see `AppPaths.cs` and `AppEnvironment.cs`. `LUMITRACKER_DATA_ROOT` overrides this root for isolated runs; `LUMITRACKER_INSTANCE_ID` adds a mutex/pipe suffix. Main logs use `log/LumiTracker.log`; OB uses `ob/LumiTrackerOB.log` (existing logs are archived on launch as `<name>_yyyy-MM-dd_HH-mm-ss_fff.log`, retaining the latest 200).
 
 ### Without Internet
 
@@ -309,3 +338,26 @@ Publishing invokes copy hooks and publishes OB with the same explicit `PublishDi
 ## Keeping Guidance Small
 
 Keep mandatory rules in `AGENTS.md`, navigation/build guidance here, card commands in `scripts/README.md`, and release state in `release.md`. Update the relevant section when an entry point or command changes instead of adding a parallel guide. Consult existing specs under `agent/openspec/specs/` for the relevant behavior; create or manage OpenSpec artifacts only under `agent/openspec/`.
+
+
+### Video capture and ordinary list follow-up
+
+Video remains an extra client selected through user configuration. Its optional
+`video_capture_type` preference defaults to `WindowsCapture`; explicit `BitBlt` is
+now honored. The regular `capture_type` game preference is independent. Capture
+selection rules live in `EnumHelpers` in `src/LumiTracker.Config/Enums.cs`. Cloud
+clients still require WGC. Use Capture Test to check for blank BitBlt player frames;
+FPS alone does not establish useful image capture. Video-specific diagnostics stay
+in the log; new or changed UI wording requires separate maintainer approval.
+The deferred PotPlayer/WGC 2K
+investigation and measured evidence are recorded in the
+[threading spec follow-up](openspec/changes/backend-threading-config/specs/backend-threading-config/spec.md#live-capture-follow-up-2026-11-29).
+
+Ordinary lists use `PlainListViewItemStyle` with WPF-UI's existing ordinary item
+template, avoiding its ancestor-dependent `ViewState` style triggers. The application
+implicit item style also uses this replacement so detached containers cannot fall
+back to WPF-UI's ancestor bindings. Card views
+retain their observable collection and update items/order incrementally. The shared
+resource smoke checks cover collection identity, ordering and template resolution;
+they have not been run for this change. After building, check overlay updates,
+reset/end, tabs/history and closure in Visual Studio's XAML Binding Failures window.

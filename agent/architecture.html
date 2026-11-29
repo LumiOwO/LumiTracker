@@ -417,24 +417,24 @@
             <text x="241" y="77" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700">(1) Capture Thread</text>
             <text x="241" y="94" text-anchor="middle" fill="#cbd5e1" font-size="10.5">backend-capture + WGC</text>
             <text x="241" y="112" text-anchor="middle" fill="#94a3b8" font-size="10">BitBlt: GDI poll @ limit</text>
-            <text x="241" y="128" text-anchor="middle" fill="#94a3b8" font-size="10">WGC: 1.2.0 dedupe + copy</text>
-            <text x="241" y="144" text-anchor="middle" fill="#6ee7b7" font-size="10">No CV / No sleep in WGC</text>
+            <text x="241" y="128" text-anchor="middle" fill="#94a3b8" font-size="10">WGC: dedupe + borrowed view</text>
+            <text x="241" y="144" text-anchor="middle" fill="#6ee7b7" font-size="10">Wait for completion + pace</text>
           </g>
 
           <g class="node" id="n-mailbox" data-id="mailbox">
             <rect x="362" y="64" width="158" height="96" rx="10" fill="#1c2138" stroke="#60a5fa" stroke-width="1.6"/>
             <text x="441" y="86" text-anchor="middle" fill="#93c5fd" font-size="12" font-weight="700">FrameMailbox</text>
-            <text x="441" y="103" text-anchor="middle" fill="#cbd5e1" font-size="10.5">1-Slot Latest-Wins</text>
+            <text x="441" y="103" text-anchor="middle" fill="#cbd5e1" font-size="10.5">1 Borrowed Frame In Flight</text>
             <text x="441" y="120" text-anchor="middle" fill="#94a3b8" font-size="10">Atomic FramePacket</text>
             <text x="441" y="136" text-anchor="middle" fill="#94a3b8" font-size="10">(frame, w, h, gen)</text>
-            <text x="441" y="151" text-anchor="middle" fill="#fbbf24" font-size="10">dropped_frames counter</text>
+            <text x="441" y="151" text-anchor="middle" fill="#fbbf24" font-size="10">Publish waits for Complete</text>
           </g>
 
           <g class="node" id="n-main" data-id="main">
             <rect x="556" y="56" width="218" height="110" rx="10" fill="#172434" stroke="#34d399" stroke-width="1.6"/>
             <text x="665" y="77" text-anchor="middle" fill="#34d399" font-size="12" font-weight="700">(2) MainLoop &amp; Engine</text>
-            <text x="665" y="94" text-anchor="middle" fill="#cbd5e1" font-size="10.5">FramePacer @ frame_limit</text>
-            <text x="665" y="111" text-anchor="middle" fill="#94a3b8" font-size="10">WaitConsumePermit (0% paused)</text>
+            <text x="665" y="94" text-anchor="middle" fill="#cbd5e1" font-size="10.5">Frame-driven; no second pacer</text>
+            <text x="665" y="111" text-anchor="middle" fill="#94a3b8" font-size="10">Pop -> admit -> CV -> Complete</text>
             <text x="665" y="127" text-anchor="middle" fill="#94a3b8" font-size="10">OnPacketArrived (atomic gen+size)</text>
             <text x="665" y="143" text-anchor="middle" fill="#6ee7b7" font-size="10">FrameManager -> Tasks (OpenCV/Annoy)</text>
           </g>
@@ -552,9 +552,10 @@
           <h3>Quick Highlights</h3>
           <ul class="detail-list">
             <li><strong>Zero shared CV/UI coupling:</strong> Python backend never touches WPF; OB never references <code>LumiTracker.Watcher</code>.</li>
-            <li><strong>Bounded queues everywhere:</strong> 1-slot <code>FrameMailbox</code>, 2-lane Python mailer, 256-item command queue, C# 2-channel dispatcher, OB client channel.</li>
+            <li><strong>One frame in flight:</strong> <code>FrameMailbox</code> passes a borrowed reference and geometry; capture waits for completion before returning or reusing pixels. No full-frame handoff copy.</li>
+            <li><strong>Bounded messages:</strong> 2-lane Python mailer, 256-item command queue, C# 2-channel dispatcher, OB client channel.</li>
             <li><strong>Contiguous sequence safety:</strong> <code>seq</code> is assigned only at wire write time inside <code>backend-event-writer</code> after Lane 2 drops.</li>
-            <li><strong>Deterministic replay preserved:</strong> <code>SyntheticFrameSource</code> and Stage 1A bypass live mailbox drops for deterministic corpus replay (human ground-truth acceptance remains pending).</li>
+            <li><strong>Deterministic replay preserved:</strong> <code>SyntheticFrameSource</code> and Stage 1A use their source clock without live pacing. Live 2K performance validation remains pending.</li>
           </ul>
         </div>
       </aside>
@@ -597,13 +598,13 @@
     <div class="card" style="margin-bottom: 16px;">
       <h2>Thread Model &amp; GIL Swimlanes (Illustrative Scheduling at a 50 FPS Cap)</h2>
       <p style="font-size:13px; color:var(--muted);">
-        Native capture, OpenCV/Annoy computation, and blocking I/O/waits can run while the GIL is released; Python state and queue operations acquire it. Lanes illustrate possible overlap, not measured durations or fixed CPU affinity. Five Python execution threads comprise the calling MainLoop and four named workers; WGC also owns native callback threads.
+        Native operations and blocking I/O/waits can release the GIL; Python state and queue operations acquire it. Capture waits while MainLoop reads the borrowed pixels; command and event workers can proceed independently. Lanes are illustrative, not measured durations or fixed CPU affinity. Five Python execution threads comprise the calling MainLoop and four named workers; WGC also owns native callback threads.
       </p>
       <div class="legend">
-        <span><i style="background:rgba(52,211,153,0.4);border:1px solid var(--green)"></i>Native C/C++/Rust / OS (GIL Released!)</span>
+        <span><i style="background:rgba(52,211,153,0.4);border:1px solid var(--green)"></i>Native C/C++/Rust / OS (can release GIL)</span>
         <span><i style="background:rgba(167,139,250,0.4);border:1px solid var(--purple)"></i>Python Glue (Holds GIL briefly)</span>
         <span><i style="background:rgba(56,189,248,0.35);border:1px solid var(--cyan)"></i>Socket / Pipe I/O (GIL Released!)</span>
-        <span><i style="background:rgba(148,163,184,0.2);border:1px dashed #64748b"></i>Condition Wait / Pacer Sleep (0% CPU)</span>
+        <span><i style="background:rgba(148,163,184,0.2);border:1px dashed #64748b"></i>Condition Wait / Pacer Sleep (no busy polling)</span>
         <span><i style="background:rgba(251,191,36,0.35);border:1px solid var(--amber)"></i>.NET 8 ThreadPool / UI Dispatcher</span>
       </div>
 
@@ -611,25 +612,29 @@
       <div class="swimlane-row">
         <div class="swim-label" style="color:var(--cyan)">1. backend-capture / WGC<span>Producer / native callback (core illustrative)</span></div>
         <div class="swim-bar-track">
-          <div class="seg seg-native" style="left:1%;width:18%">WGC / BitBlt (No GIL)</div>
-          <div class="seg seg-py" style="left:19.5%;width:5%">Copy+Put</div>
-          <div class="seg seg-sleep" style="left:25%;width:24%">Wait next OS frame / poll</div>
-          <div class="seg seg-native" style="left:50%;width:18%">WGC / BitBlt (No GIL)</div>
-          <div class="seg seg-py" style="left:68.5%;width:5%">Put</div>
-          <div class="seg seg-sleep" style="left:74%;width:25%">Wait next OS frame</div>
+          <div class="seg seg-native" style="left:1%;width:11%">Capture</div>
+          <div class="seg seg-py" style="left:12%;width:4%">Ref</div>
+          <div class="seg seg-sleep" style="left:16%;width:20%">Wait for Complete</div>
+          <div class="seg seg-sleep" style="left:36%;width:13%">Pace / OS wait</div>
+          <div class="seg seg-native" style="left:50%;width:11%">Capture</div>
+          <div class="seg seg-py" style="left:61%;width:4%">Ref</div>
+          <div class="seg seg-sleep" style="left:65%;width:20%">Wait for Complete</div>
+          <div class="seg seg-sleep" style="left:85%;width:14%">Pace / OS wait</div>
         </div>
       </div>
 
       <div class="swimlane-row">
         <div class="swim-label" style="color:var(--green)">2. MainLoop (Engine)<span>Main calling thread (core illustrative)</span></div>
         <div class="swim-bar-track">
-          <div class="seg seg-sleep" style="left:1%;width:23%">Pop() wait</div>
-          <div class="seg seg-py" style="left:24.5%;width:4%">Admit</div>
-          <div class="seg seg-native" style="left:29%;width:24%">OpenCV + Annoy C++ (No GIL)</div>
-          <div class="seg seg-py" style="left:53.5%;width:4%">Emit</div>
-          <div class="seg seg-sleep" style="left:58%;width:15%">FramePacer sleep</div>
-          <div class="seg seg-py" style="left:73.5%;width:4%">Admit</div>
-          <div class="seg seg-native" style="left:78%;width:21%">OpenCV + Annoy (No GIL)</div>
+          <div class="seg seg-sleep" style="left:1%;width:15%">Pop() wait</div>
+          <div class="seg seg-py" style="left:16%;width:4%">Admit</div>
+          <div class="seg seg-native" style="left:20%;width:12%">OpenCV / Annoy</div>
+          <div class="seg seg-py" style="left:32%;width:4%">Ack</div>
+          <div class="seg seg-sleep" style="left:36%;width:29%">Pop() wait; no frame timer</div>
+          <div class="seg seg-py" style="left:65%;width:4%">Admit</div>
+          <div class="seg seg-native" style="left:69%;width:12%">OpenCV / Annoy</div>
+          <div class="seg seg-py" style="left:81%;width:4%">Ack</div>
+          <div class="seg seg-sleep" style="left:85%;width:14%">Pop() wait</div>
         </div>
       </div>
 
@@ -681,13 +686,13 @@
             <td><code>backend-capture</code> (+ WGC Rust)</td>
             <td><code>main_loop.py</code>, <code>bit_blt.py</code>, <code>windows_capture.py</code></td>
             <td><code>FrameMailbox</code> (1-slot <code>Condition</code>), <code>stop_event</code></td>
-            <td>WGC copies cropped buffer &amp; dedupes 1.2.0 double callback; GDI handles freed only on owning thread or confirmed join.</td>
+            <td>WGC passes a borrowed crop &amp; dedupes 1.2.0 double callback; waits for recognition completion, then paces. Native handles remain owned by capture.</td>
           </tr>
           <tr>
             <td><code>MainLoop</code> (Coordinator thread)</td>
             <td><code>main_loop.py</code>, <code>protocol/session.py</code>, <code>engine/frame_manager.py</code></td>
-            <td><code>SessionController.lock</code>, <code>frame_lock</code>, <code>_permit_cond</code>, <code>FramePacer</code></td>
-            <td>Atomic <code>OnPacketArrived(packet)</code> checks state, <code>packet.generation &gt; step_min_generation</code>, and size under lock; ~0% CPU when paused.</td>
+            <td><code>SessionController.lock</code>, <code>frame_lock</code>, mailbox <code>Condition</code></td>
+            <td>Atomic admission checks state, step generation and size. Paused packets complete without CV. frame_lock serializes recognition; session.lock is released during CV, and the mailbox Condition releases its lock while waiting. Complete runs in finally.</td>
           </tr>
           <tr>
             <td><code>backend-event-writer</code> (daemon)</td>
@@ -818,8 +823,9 @@
       <div class="layer-stack"><div class="layer l4"><div class="layer-title"><span>Layer 4: Game-Engine Entrypoint</span><span class="badge b-cyan">Composition</span></div><div class="layer-files"><span class="fchip">main_loop.py (CapturePipeline.MainLoop + backend-capture)</span><span class="fchip">window_watcher.py (CLI composition root)</span></div></div><div class="layer l3"><div class="layer-title"><span>Layer 3: Pure Recognition Logic</span><span class="badge b-cyan">Domain</span></div><div class="layer-files"><span class="fchip">engine/{frame_manager,match_state,task_registry}.py</span><span class="fchip">states/{base,game_not_started,starting_hand,action_phase,nature_and_wisdom}.py</span><span class="fchip">tasks/{base,card_back,card_flow,card_played,card_select,characters,game_over,game_phase,game_start,round}.py</span><span class="fchip">feature.py</span><span class="fchip">stream_filter.py</span><span class="fchip">regions.py</span></div></div><div class="layer l2"><div class="layer-title"><span>Layer 2: OS Drivers & Read-Only DB</span><span class="badge b-cyan">Platform</span></div><div class="layer-files"><span class="fchip">capture/{base,bit_blt,windows_capture,synthetic,preprocess}.py</span><span class="fchip">db/runtime.py (CardDatabase)</span></div></div><div class="layer l1"><div class="layer-title"><span>Layer 1: Messaging & IPC Transport</span><span class="badge b-cyan">Bounded delivery</span></div><div class="layer-files"><span class="fchip">mailbox.py (FramePacket / FrameMailbox)</span><span class="fchip">protocol/schema.py (Envelope / InitConfig / SequenceTracker)</span><span class="fchip">protocol/framing.py (FramedNdjsonReader)</span><span class="fchip">protocol/mailer.py (ProtocolWriter)</span><span class="fchip">protocol/command_server.py (BoundedCommandQueue / CommandServer)</span><span class="fchip">protocol/session.py (SessionController)</span></div></div><div class="layer l0"><div class="layer-title"><span>Layer 0: Base Primitives & Config</span><span class="badge b-cyan">Foundation</span></div><div class="layer-files"><span class="fchip">config.py</span><span class="fchip">context.py</span><span class="fchip">clock.py</span><span class="fchip">enums.py</span><span class="fchip">_enums_gen.py</span><span class="fchip">image_io.py</span><span class="fchip">pacer.py (FramePacer / kernel32 / winmm)</span><span class="fchip">database.py (preserved CLI shim)</span></div></div></div>
       <div class="scenario-banner" style="margin-top:14px;margin-bottom:0">
         <strong>Ownership boundaries</strong>
-        <code>capture/</code> contains drivers and preprocessing; <code>main_loop.py</code> owns live scheduling.
-        The shared timer DLL objects live in <code>pacer.py</code>. Offline builds delegate through
+        <code>capture/</code> contains drivers and preprocessing; <code>main_loop.py</code> coordinates capture lifetime and frame-driven recognition.
+        Capture owns the shared timer leases in <code>pacer.py</code>; <code>clock.py</code>
+        provides the injectable recognition clock and debug-only live timing summaries using real elapsed time. Offline builds delegate through
         <code>python -m watcher.database</code> to <code>agent/scripts/build_database.py</code>.
         Recognition thresholds, generated IDs, regions, v1 payloads, and runtime package layout remain unchanged.
       </div>
@@ -868,6 +874,11 @@
           <div>Core-owned <code>ITrackingIntegritySource</code> + <code>MatchEventCoordinator.ObserveIntegrity</code>, normal non-WPF test references, flat Python runtime modules, split framing/mailer/command server, this architecture map, and human verification shortcuts.</div>
           <div><span class="badge b-cyan">M6 Implemented</span></div>
         </div>
+        <div class="pr-node">
+          <div><strong>Live-capture follow-up</strong></div>
+          <div>Preserves Capture &rarr; FrameMailbox &rarr; MainLoop with borrowed-frame completion acknowledgement, capture-owned pacing, stop-safe buffer lifetime and debug timing summaries. Replaces the M5 copied latest-frame slot.</div>
+          <div><span class="badge b-amber">Build and live verification pending</span></div>
+        </div>
       </div>
     </div>
   </section>
@@ -890,27 +901,28 @@ const NODES = {
     thread: "backend-capture (+ Rust WGC callback thread)",
     bullets: [
       "BitBlt: polls Win32 GDI at frame_limit with balanced FramePacer; skips minimized windows; frees GDI handles only on owning thread or confirmed join.",
-      "WindowsCapture: dedupes pinned 1.2.0 wheel's padded-row double callback (frame is self._last_wgc_frame), copies cropped frame to owned memory, captures callback exceptions, never sleeps or runs CV in callback."
+      "WindowsCapture: uses hwnd-bound start(), dedupes the pinned 1.2.0 padded-row double callback, passes a borrowed crop, waits for completion, then paces. No CV or extra full-frame copy in the callback.",
+      "Only capture owns FramePacer. Its budget includes native capture, mailbox handoff and recognition; waits are interruptible."
     ]
   },
   mailbox: {
-    title: "1-Slot FrameMailbox",
+    title: "Borrowed-Frame Mailbox",
     files: "watcher/mailbox.py",
     thread: "Lock + Condition shared between Capture & MainLoop",
     bullets: [
-      "Stores immutable FramePacket(frame, width, height, generation) so pixels and geometry are atomically bound.",
-      "Non-blocking O(1) overwrite increments dropped_frames when capture outruns MainLoop.",
-      "Pop(min_generation, stop_event) clears slot atomically and wakes immediately on stop."
+      "FramePacket fields bind a pixel reference, dimensions, generation and publication timestamp. The fields are frozen; the borrowed pixel buffer itself is not made immutable. No pixel copy.",
+      "One frame in flight. PublishFrame waits on a Condition until MainLoop calls Complete; the producer retains buffer ownership and cannot return or reuse pixels during recognition.",
+      "Close cancels queued frames and wakes Pop. A packet already taken by MainLoop stays borrowed until Complete, even after stop."
     ]
   },
   main: {
     title: "(2) MainLoop & Recognition Engine",
-    files: "watcher/main_loop.py, watcher/pacer.py, watcher/engine/frame_manager.py, watcher/states/*, watcher/tasks/*",
-    thread: "Coordinator / MainLoop thread (FramePacer @ frame_limit)",
+    files: "watcher/main_loop.py, watcher/mailbox.py, watcher/engine/frame_manager.py, watcher/states/*, watcher/tasks/*",
+    thread: "Calling MainLoop thread (frame-driven, no independent pacer)",
     bullets: [
-      "Calls SessionController.WaitConsumePermit(stop_event) -> sleeps at ~0% CPU while paused.",
+      "Blocks in FrameMailbox.Pop at zero FPS. Paused deliveries are acknowledged without recognition so capture never holds a buffer waiting for resume.",
       "Calls atomic SessionController.OnPacketArrived(packet): re-checks state, step generation, and geometry under lock before claiming frame.",
-      "Runs OpenCV C++ & Annoy C++ (both release Python GIL) and emits typed events."
+      "Runs OpenCV/Annoy and emits typed events; releases the borrowed frame in finally, including on exceptions. FrameTimings in clock.py emits DEBUG summaries at LOG_INTERVAL using real elapsed time, independent of the injectable recognition clock."
     ]
   },
   ctx: {
@@ -943,7 +955,7 @@ const NODES = {
       "Bounded 64 KiB FramedNdjsonReader over loopback TCP (Channel B) -> BoundedCommandQueue (256 / 1 MiB).",
       "Single terminal-state owner (_stopping vs stopped, queued concurrent stop requests, stop-reason precedence, exactly-once fatal lifecycle:error).",
       "Handle('status') runs brief non-locked Flush(0.1s) before snapshotting/caching counters.",
-      "Shared 1.2s absolute shutdown deadline fits inside C# StopAsync(2s)."
+      "Cooperative cleanup shares a 1.2s deadline. C# allows 2s for graceful stop, then terminates remaining work and allows up to 2s for worker drain. Forced termination without a completed stop acknowledgement after ready marks tracking incomplete."
     ]
   },
   pw: {
@@ -953,7 +965,7 @@ const NODES = {
     bullets: [
       "Resolves one validated LOG_INTERVAL (0.1..3600, default 10) per session and forwards it to Python via init-<sid>.json.",
       "Resets _last_fps_time / _fps_sum / _fps_count per session.",
-      "Averages host FPS by sample count (_fps_sum / _fps_count) so non-default intervals & dropped telemetry never bias FPS."
+      "Reports the sample-count average of received FPS values (_fps_sum / _fps_count). This smooths short dips; dropped telemetry leaves missing samples."
     ]
   },
   pb: {
@@ -1040,19 +1052,19 @@ const SCENARIOS = {
   },
   normal: {
     title: "Normal Gameplay (60 FPS -> 50 FPS Cap)",
-    desc: "Capture pushes 60 FPS into 1-slot FrameMailbox (overwriting ~10 excess frames/sec into dropped_frames). MainLoop pops fresh packets every 20 ms, runs OpenCV/Annoy off-GIL, emits events via Lane 1 and LogFps (~50) via Lane 2.",
+    desc: "Capture publishes one borrowed frame and waits for MainLoop to finish recognition. MainLoop acknowledges completion; capture spends only the remaining 50 FPS budget in its pacer. No pixel handoff copy, mailbox overwrite or second recognition timer. Actual throughput requires live measurement.",
     nodes: ["game", "capture", "mailbox", "main", "ctx", "mailer", "pb", "disp", "pw"],
     edges: ["e-win-cap", "e-cap-mb", "e-mb-main", "e-main-ctx", "e-ctx-mailer", "e-ch-a", "e-pb-disp", "e-disp-pw"]
   },
   fps24: {
-    title: "24 FPS Game under WGC (True Video FPS)",
-    desc: "WGC pushes 24 unique presentation frames/sec (1.2.0 padded-row duplicate filtered out). MainLoop finishes each frame in ~3 ms, finishes its 20 ms pacer budget, then sleeps in Mailbox.Pop() for the remaining 21.7 ms -> LogFps reports true ~24 FPS (not fake 50 FPS).",
+    title: "Low-FPS Source under WGC (One Tick per Delivery)",
+    desc: "WGC delivers native frames; the pinned wheel's duplicate callback for the same Frame object is ignored. MainLoop processes each admitted delivery once and completes it. Capture pacing includes time between callbacks. WGC delivery rate need not equal video content FPS, and unchanged pixels are not deduplicated. No synthetic recognition ticks occur between deliveries.",
     nodes: ["game", "capture", "mailbox", "main", "ctx", "mailer", "pb", "disp", "pw"],
     edges: ["e-win-cap", "e-cap-mb", "e-mb-main", "e-main-ctx", "e-ctx-mailer", "e-ch-a", "e-pb-disp", "e-disp-pw"]
   },
   pause: {
-    title: "Pause & Live Step (0% CPU MainLoop + Generation Linearization)",
-    desc: "Channel B delivers pause -> WaitConsumePermit() puts MainLoop to sleep at ~0% CPU (zero LogFps emitted). When step(1) arrives, SessionController snapshots mailbox.generation; OnPacketArrived() rejects any pre-command packet under session.lock so only a post-step frame satisfies the step.",
+    title: "Pause & Live Step (No CV + Generation Linearization)",
+    desc: "Channel B handles commands independently. Paused deliveries are acknowledged without CV; capture remains paced. A frame already admitted may finish. Step snapshots mailbox.generation and rejects older deliveries under session.lock; only a newly published frame consumes a step. At zero FPS MainLoop blocks in Pop.",
     nodes: ["ui", "pb", "control", "mailbox", "main", "mailer"],
     edges: ["e-ch-b", "e-ctrl-sess", "e-ctrl-mailer", "e-mb-main", "e-ch-a"]
   },
@@ -1064,7 +1076,7 @@ const SCENARIOS = {
   },
   fatal: {
     title: "Graceful Stop & Post-Ready Fatal Error -> TrackingIncomplete",
-    desc: "On stop, Python runs one shared 1.2s deadline (stop_event -> MainLoop -> bounded capture join -> Lane 1 drain); C# StopAsync(2s) awaits stderr/channel worker drain BEFORE Kill(). On post-ready fatal lifecycle:error, PythonBackend sets tracker.MarkIncomplete(); GameEventHook emits ITrackingIntegritySource signals and MatchEventCoordinator.ObserveIntegrity marks the match incomplete.",
+    desc: "Stop closes mailbox admission and cancels queued frames, but never releases a buffer still read by recognition. Once CV returns, Complete releases capture and Python joins/drains within its remaining shutdown budget. Hung CV requires the C# subprocess timeout/kill fallback. Idle WGC may need process teardown because this wheel cannot stop externally; a completed stop acknowledgement avoids a false fatal in that case. Post-ready fatal errors and forced termination without a completed stop acknowledgement mark tracking incomplete.",
     nodes: ["pw", "pb", "control", "main", "mailer", "disp", "match"],
     edges: ["e-pw-pb", "e-ch-b", "e-ctrl-sess", "e-ctrl-mailer", "e-ch-a", "e-pb-disp", "e-disp-match"]
   },
@@ -1547,7 +1559,7 @@ document.getElementById("recognition-graph").innerHTML = marker("rec-arrow") + r
   '<text x="550" y="303" fill="#94a3b8" font-size="10.5">state.CollectTasks()</text>' +
   '<rect x="30" y="318" width="1020" height="116" rx="12" fill="rgba(167,139,250,0.03)" stroke="#334155"/>' +
   '<text x="48" y="337" fill="#a78bfa" font-size="11" font-weight="700">DETECTOR ROLES (watcher/tasks/) &mdash; grouped by role to stay stable across Stage 2-5 CV updates</text>' +
-  '<text x="55" y="596" fill="#8fa3bf" font-size="12">Pure recognition layer: MainLoop pacing and live capture sit outside this diagram; Stage 1A offline replay drives the exact same FrameManager.</text>' +
+  '<text x="55" y="596" fill="#8fa3bf" font-size="12">Pure recognition layer: capture pacing and frame handoff sit outside this diagram; Stage 1A replay drives the same FrameManager.</text>' +
   Object.entries(RECOGNITION).map(([id, info]) => logicNode(id, info, "recognition")).join("");
 
 const REC_STATES = ["notstarted", "starting", "action", "nature"];

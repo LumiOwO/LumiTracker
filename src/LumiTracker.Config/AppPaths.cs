@@ -25,7 +25,8 @@ namespace LumiTracker.Config
         public string SharedConstantsConfigPath => Path.Combine(AssetsDir, "config.json");
         public string UserConfigPath => Path.Combine(AppFlavor == EAppFlavor.OB ? OBWorkingDir : ConfigDir,
             AppFlavor == EAppFlavor.OB ? "obconfig.json" : "config.json");
-        public string LogFilePath => Path.Combine(AppFlavor == EAppFlavor.OB ? OBWorkingDir : LogDir, "error.log");
+        public string LogFilePath => Path.Combine(AppFlavor == EAppFlavor.OB ? OBWorkingDir : LogDir,
+            AppFlavor == EAppFlavor.OB ? "LumiTrackerOB.log" : "LumiTracker.log");
         public string IniFilePath => Path.Combine(InstallRoot, "LumiTracker.ini");
         public string DbFilePath => Path.Combine(AssetsDir, "database", "db.json");
         public string GuidFilePath => Path.Combine(UserDataRoot, "GUID.txt");

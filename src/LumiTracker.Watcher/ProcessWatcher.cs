@@ -109,7 +109,10 @@ namespace LumiTracker.Watcher
 
         private List<IntPtr> GetWindowHandlesByPids(HashSet<uint> processIds)
         {
-            int largestArea  = 0;
+            const int MinClientWidth  = 200;
+            const int MinClientHeight = 100;
+
+            long largestArea = 0;
             int largestIndex = 0;
 
             var windowHandles = new List<IntPtr>();
@@ -121,7 +124,11 @@ namespace LumiTracker.Watcher
 
                 var rect = new RECT();
                 GetClientRect(hwnd, out rect);
-                int area = (rect.Right - rect.Left) * (rect.Bottom - rect.Top);
+                int width  = rect.Right - rect.Left;
+                int height = rect.Bottom - rect.Top;
+                if (width < MinClientWidth || height < MinClientHeight) return true;
+
+                long area = (long)width * height;
                 // Check if it's the largest
                 if (area > largestArea)
                 {
@@ -185,7 +192,7 @@ namespace LumiTracker.Watcher
 
         private Task? _windowWatcherTask;
 
-        private IBackend? backend = null;
+        private volatile IBackend? backend = null;
 
         public async ValueTask DisposeAsync()
         {
@@ -194,17 +201,32 @@ namespace LumiTracker.Watcher
 
             if (_windowWatcherTask != null)
             {
-                await _windowWatcherTask;
+                await _windowWatcherTask.ConfigureAwait(false);
             }
             if (_processWatcherTask != null)
             {
-                await _processWatcherTask;
+                await _processWatcherTask.ConfigureAwait(false);
             }
         }
 
         public void Start(CaptureInfo info)
         {
-            _processWatcherTask = StartProcessWatcher(info);
+            // Lifecycle continuations must remain runnable while App.OnExit waits on the UI thread.
+            _processWatcherTask = Task.Run(() => StartProcessWatcher(info));
+        }
+
+        public void ForceStop()
+        {
+            ShouldCancel = true;
+            lifetime.Cancel();
+            try
+            {
+                backend?.Kill();
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "Failed to force backend termination.");
+            }
         }
 
         public async Task StartProcessWatcher(CaptureInfo info)
@@ -222,11 +244,11 @@ namespace LumiTracker.Watcher
                         if (info.hwnd != IntPtr.Zero)
                         {
                             _windowWatcherTask = RunBackend(info, interval);
-                            await _windowWatcherTask;
+                            await _windowWatcherTask.ConfigureAwait(false);
                             break;
                         }
                     }
-                    await Task.Delay(interval, lifetime.Token);
+                    await Task.Delay(interval, lifetime.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
@@ -263,8 +285,8 @@ namespace LumiTracker.Watcher
                     return;
                 }
                 bool ready = running is PythonBackend starting
-                    ? await starting.StartAsync(lifetime.Token)
-                    : await running.StartAsync();
+                    ? await starting.StartAsync(lifetime.Token).ConfigureAwait(false)
+                    : await running.StartAsync().ConfigureAwait(false);
                 if (!ready || ShouldCancel)
                 {
                     return;
@@ -278,7 +300,7 @@ namespace LumiTracker.Watcher
                 (running as PythonBackend)?.ActivateEventDelivery();
                 while (!running.HasExited() && !ShouldCancel)
                 {
-                    await Task.Delay(interval, lifetime.Token);
+                    await Task.Delay(interval, lifetime.Token).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
@@ -288,7 +310,7 @@ namespace LumiTracker.Watcher
             {
                 if (running is IAsyncDisposable disposable)
                 {
-                    await disposable.DisposeAsync();
+                    await disposable.DisposeAsync().ConfigureAwait(false);
                 }
                 else
                 {

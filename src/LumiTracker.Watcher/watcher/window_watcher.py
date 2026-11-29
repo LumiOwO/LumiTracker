@@ -61,9 +61,11 @@ class WindowWatcher:
                 else:
                     capture = SyntheticFrameSource(ctx=ctx)
             self.capture = capture
+            ctx.LogDebug(info="LiveCaptureStart", source=type(capture).__name__,
+                         frame_limit=ctx.cfg.frame_limit, session_mode=params.session_mode)
             self.session = SessionController(manager, writer, params.session_mode, capture)
             if not isinstance(capture, SyntheticFrameSource) and params.session_mode != "replay":
-                self.pipeline = CapturePipeline(capture, self.session, ctx)
+                self.pipeline = CapturePipeline(capture, self.session)
             self.session.Start(params.port)
             if self.pipeline is None:
                 capture.Start(params.hwnd, self.session.OnFrameArrived, self.session.Resize)
@@ -96,7 +98,10 @@ class WindowWatcher:
                         self.session.Close()
                 finally:
                     try:
-                        if ctx is not None:
+                        worker_alive = (self.pipeline is not None and self.pipeline.thread is not None
+                                        and self.pipeline.thread.is_alive())
+                        # A timed-out worker retains its database until process termination.
+                        if ctx is not None and not worker_alive:
                             ctx.db.Close()
                     finally:
                         ResetLogListener()

@@ -335,6 +335,7 @@
                 <ui:ListView
                     Grid.Row="0"
                     x:Name="UserDeckListView"
+                    ItemContainerStyle="{StaticResource PlainListViewItemStyle}"
                     Margin="0, 0, 0, 2"
                     ScrollViewer.HorizontalScrollBarVisibility="Hidden"
                     ItemsSource="{Binding ViewModel.DeckItems}"

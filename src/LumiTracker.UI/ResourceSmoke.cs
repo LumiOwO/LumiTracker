@@ -8,6 +8,7 @@ using LumiTracker.ViewModels.Windows;
 using Newtonsoft.Json.Linq;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using System.Collections.Specialized;
 
 namespace LumiTracker.UI
 {
@@ -15,6 +16,29 @@ namespace LumiTracker.UI
     {
         public static async Task VerifyPresentationAsync()
         {
+            var plainStyle = (Style)Application.Current.FindResource("PlainListViewItemStyle");
+            var list = new Wpf.Ui.Controls.ListView();
+            list.Resources[typeof(Wpf.Ui.Controls.ListViewItem)] = plainStyle;
+            list.BeginInit();
+            list.Items.Add("resource smoke");
+            list.EndInit();
+            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            list.ApplyTemplate();
+            list.Measure(new Size(300, 300));
+            list.Arrange(new Rect(0, 0, 300, 300));
+            list.UpdateLayout();
+            var item = list.ItemContainerGenerator.ContainerFromIndex(0) as Wpf.Ui.Controls.ListViewItem
+                ?? throw new InvalidOperationException("Ordinary list container was not generated.");
+            list.Items.Clear();
+            list.UpdateLayout();
+            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert(item.Style != null, "Detached list container lost its application style.");
+            for (Style? style = item.Style; style != null; style = style.BasedOn)
+            {
+                Assert(style.Triggers.Count == 0,
+                    "Detached list container fell back to ancestor-dependent view triggers.");
+            }
+
             var coordinator = new MatchEventCoordinator(new MatchSessionState(Configuration.Constants));
             using var model = new DeckWindowViewModel(coordinator);
             int tracked = (int)Configuration.Constants.TrackedCards.First();
@@ -44,8 +68,22 @@ namespace LumiTracker.UI
             Assert(keepZero.Count == 0 && keepZero.Data[ordinary].Count == 0 && keepZero.Data[ordinary].Opacity == 0.3,
                 "Zero-count card presentation failed.");
             Assert(chronological.View[0].Key == tracked, "Timestamp sorting failed.");
+            var originalView = chronological.View;
+            var originalTrackedItem = chronological.Data[tracked];
+            var changes = new List<NotifyCollectionChangedAction>();
+            ((INotifyCollectionChanged)chronological.View).CollectionChanged += (_, e) => changes.Add(e.Action);
             chronological.Add(ordinary);
             Assert(chronological.View[0].Key == ordinary && chronological.Data[ordinary].ShouldNotify(), "Card blink notification failed.");
+            Assert(ReferenceEquals(originalView, chronological.View)
+                && ReferenceEquals(originalTrackedItem, chronological.Data[tracked]), "Routine updates replaced presentation objects.");
+            Assert(changes.SequenceEqual([NotifyCollectionChangedAction.Move]), "Count/order update regenerated list items.");
+            changes.Clear();
+            chronological.Remove(tracked);
+            Assert(chronological.View.Count == 1 && !chronological.Data.ContainsKey(tracked)
+                && changes.SequenceEqual([NotifyCollectionChangedAction.Remove]), "Card removal reset the list.");
+            chronological.Reset();
+            Assert(ReferenceEquals(originalView, chronological.View) && chronological.View.Count == 0,
+                "Match reset replaced the observable view.");
 
             await Task.Run(() => coordinator.Process(new GameEventMessage { Event = EGameEvent.GameOver }));
             await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
@@ -69,6 +107,12 @@ namespace LumiTracker.UI
 
         public static void Verify()
         {
+            var plainStyle = (Style)Application.Current.FindResource("PlainListViewItemStyle");
+            Assert(plainStyle.BasedOn == null && plainStyle.Triggers.Count == 0,
+                "Ordinary list style inherited ancestor-dependent view triggers.");
+            var plainItem = new Wpf.Ui.Controls.ListViewItem { Style = plainStyle, Content = "resource smoke" };
+            plainItem.ApplyTemplate();
+            Assert(plainItem.Template != null, "Ordinary list item template was not resolved.");
             string[] resources =
             [
                 "pack://application:,,,/LumiTracker.UI;component/Assets/LumiTracker.png",

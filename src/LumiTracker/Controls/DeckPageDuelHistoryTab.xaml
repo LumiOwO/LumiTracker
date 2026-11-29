@@ -40,7 +40,7 @@
         <SolidColorBrush x:Key="BadWinRateBrush" Color="#f5222d" />
         <SolidColorBrush x:Key="DeckPageBorderBrush" Color="#5aaaaaaa" />
 
-        <Style TargetType="ui:ListViewItem" BasedOn="{StaticResource {x:Type ui:ListViewItem}}">
+        <Style TargetType="ui:ListViewItem" BasedOn="{StaticResource PlainListViewItemStyle}">
             <Setter Property="Padding" Value="0"/>
             <Setter Property="Margin" Value="0"/>
             <Setter Property="BorderThickness" Value="0"/>

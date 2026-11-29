@@ -4,9 +4,8 @@ using System.Windows.Threading;
 using LumiTracker.Helpers;
 using LumiTracker.Services;
 using Microsoft.Extensions.Logging;
-using Swordfish.NET.Collections;
+using System.Collections.ObjectModel;
 using System.Windows.Data;
-using System.Collections.Specialized;
 using System.Windows.Controls;
 
 namespace LumiTracker.Models
@@ -29,6 +28,7 @@ namespace LumiTracker.Models
         // For blink animation
         private CardList? Parent;
         private int OperationIndex { get; set; } = 1;
+        internal int NotificationVersion => OperationIndex;
         private DateTime NotifiedTime { get; set; } = DateTime.Now;
 
         public ActionCardView(CardList? parent, int card_id, bool inGame, int count = 1)
@@ -102,9 +102,10 @@ namespace LumiTracker.Models
         }
 
         private readonly CardCollection cards;
-        [ObservableProperty]
-        private ConcurrentObservableSortedDictionary<int, ActionCardView> _data = [];
-        public IList<KeyValuePair<int, ActionCardView>> View => Data.CollectionView;
+        private readonly Dictionary<int, ActionCardView> data = [];
+        private readonly ObservableCollection<KeyValuePair<int, ActionCardView>> view = [];
+        public IReadOnlyDictionary<int, ActionCardView> Data => data;
+        public ReadOnlyObservableCollection<KeyValuePair<int, ActionCardView>> View { get; }
         public bool InGame { get; }
         public ESortType SortType { get; }
         public bool KeepZero => cards.KeepZero;
@@ -126,6 +127,7 @@ namespace LumiTracker.Models
         internal CardList(CardCollection cards, bool inGame = true)
         {
             this.cards = cards;
+            View = new(view);
             InGame = inGame;
             SortType = (ESortType)cards.SortType;
         }
@@ -197,27 +199,37 @@ namespace LumiTracker.Models
 
         internal void Refresh(bool reset = false)
         {
-            // Freeze the reducer order before constructing the observable dictionary.
             var snapshot = cards.Cards;
-            var ranks = snapshot.Select((pair, index) => (pair.Key, index)).ToDictionary(x => x.Key, x => x.index);
-            var next = new ConcurrentObservableSortedDictionary<int, ActionCardView>(
-                Comparer<int>.Create((a, b) => ranks[a].CompareTo(ranks[b])));
-            foreach (var pair in snapshot)
+            var keys = snapshot.Select(pair => pair.Key).ToHashSet();
+            for (int index = view.Count - 1; index >= 0; index--)
             {
-                if (reset || !Data.TryGetValue(pair.Key, out var view))
+                if (reset || !keys.Contains(view[index].Key))
                 {
-                    view = new ActionCardView(this, pair.Key, InGame, pair.Value);
+                    data.Remove(view[index].Key);
+                    view.RemoveAt(index);
+                }
+            }
+            for (int index = 0; index < snapshot.Count; index++)
+            {
+                var pair = snapshot[index];
+                if (!data.TryGetValue(pair.Key, out var item))
+                {
+                    item = new ActionCardView(this, pair.Key, InGame, pair.Value);
+                    data.Add(pair.Key, item);
+                    view.Insert(index, new(pair.Key, item));
                 }
                 else
                 {
-                    view.Count = pair.Value;
+                    item.Count = pair.Value;
+                    int previousIndex = view.IndexOf(new(pair.Key, item));
+                    if (previousIndex != index)
+                    {
+                        view.Move(previousIndex, index);
+                    }
                 }
-                next.Add(pair.Key, view);
             }
             OperationCount++;
-            Data = next;
             Count = cards.Count;
-            OnPropertyChanged(nameof(View));
         }
     }
 }
