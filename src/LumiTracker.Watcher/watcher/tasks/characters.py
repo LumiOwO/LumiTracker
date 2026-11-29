@@ -96,7 +96,7 @@ class AllCharactersTask(TaskBase):
         if self.frame_buffer is not None:
             height = self.frame_buffer.shape[0]
             width  = self.frame_buffer.shape[1]
-            self.OnResize(width, height, self.ctx.regions.GetRatioType(width, height, sink=self.ctx.Emit))
+            self.OnResize(width, height, self.ctx.regions.GetRatioType(width, height))
 
     @override
     def SetFrameBuffer(self, frame_buffer):
@@ -190,16 +190,14 @@ class AllCharactersTask(TaskBase):
         cards = [task.card_id for task in self.tasks]
         my_sum = sum(my_ctx)
         if my_ctx[1] > 0 and my_sum == 3:
-            self.ctx.LogInfo(
-                type=EGameEvent.MyCharacters.name,
+            self.ctx.EmitEvent(EGameEvent.MyCharacters,
                 cards=cards[:3],
                 names=[ChracterName(card_id, self.db) for card_id in cards[:3]],
                 )
 
         op_sum = sum(op_ctx)
         if my_sum == 3 and op_ctx[1] > 0 and op_sum == 3:
-            self.ctx.LogInfo(
-                type=EGameEvent.OpCharacters.name,
+            self.ctx.EmitEvent(EGameEvent.OpCharacters,
                 cards=cards,
                 names=[ChracterName(card_id, self.db) for card_id in cards[3:]],
                 )
@@ -243,8 +241,7 @@ class AllCharactersTask(TaskBase):
         if should_trigger:
             my_card_id = self.tasks[self.my_active].card_id if self.my_active >= 0 else -1
             op_card_id = self.tasks[self.op_active].card_id if self.op_active >= 0 else -1
-            self.ctx.LogInfo(
-                type=f"{EGameEvent.ActiveIndices.name}",
+            self.ctx.EmitEvent(EGameEvent.ActiveIndices,
                 my=self.my_active,
                 op=self.op_active,
                 names=[ChracterName(my_card_id, self.db), ChracterName(op_card_id, self.db)]

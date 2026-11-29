@@ -49,9 +49,8 @@ class GameOverTask(TaskBase):
             game_end_time = self.ctx.clock.Now()
             duration = (game_end_time - self.fm.game_start_time).total_seconds()
             starts_first = (self.fm.first_turn == ETurn.My) if self.fm.first_turn != ETurn.Null else None
-            self.ctx.LogInfo(
+            self.ctx.EmitEvent(self.event_type,
                 info=f"Game Over, last dist in window = {dist}",
-                type=f"{self.event_type.name}",
                 # Same fields as DuelRecord, so it can be directly deserialize
                 win=(res == EGameResult.Win),
                 duration=duration,

@@ -1,7 +1,8 @@
-"""Session controls run independently of synchronous recognition callbacks."""
+"""Atomic frame admission and single-owner session termination."""
 
 import copy
 import threading
+import time
 from collections import OrderedDict
 
 from .schema import COMMANDS, Envelope, ProtocolError
@@ -9,37 +10,80 @@ from .transport import CommandServer
 
 
 class SessionController:
+    STOP_PRIORITY = {"closed": 0, "source_closed": 1, "command": 2,
+                     "writer_error": 3, "capture_error": 4, "frame_error": 5}
+
     def __init__(self, frame_manager, writer, mode="live", source=None):
         if mode not in {"live", "replay"}:
             raise ValueError("Invalid session mode")
+        if mode == "replay" and source is not None and not all(
+                callable(getattr(source, name, None)) for name in ("Pause", "Resume", "Step")):
+            raise ValueError("Replay source requires Pause, Resume and Step")
         self.frame_manager, self.writer, self.mode = frame_manager, writer, mode
         self.source = source
         self.state = "running" if mode == "live" else "idle"
         self.last_frame = 0
         self.lock = threading.RLock()
+        self._permit_cond = threading.Condition(self.lock)
         self.frame_lock = threading.Lock()
         self.stopped = threading.Event()
+        self.stop_event = threading.Event()
+        self.shutdown_deadline = None
+        self.mailbox = None
+        self.capture_pending = False
         self.cache = OrderedDict()
         self.step_request = None
         self.steps_remaining = 0
+        self.step_min_generation = 0
         self.pending_size = None
+        self._applied_size = None
         self.frame_active = False
-        self.stop_request = None
+        self._stopping = False
+        self._pending_stops = []
+        self._fatal_reported = False
+        self._fatal_depth = 0
         self.stop_reason = None
         self.server = None
         self.ready = threading.Event()
+        previous_failure = writer.on_failure
+
+        def on_failure(error):
+            self.ReportFatal(error, "writer_error")
+            if previous_failure is not None:
+                previous_failure(error)
+
+        writer.on_failure = on_failure
+        with writer.lock:
+            existing_failure = writer._error if writer.state == "FAILED" else None
+            already_failed = writer.state == "FAILED"
+        if already_failed:
+            self.ReportFatal(existing_failure or ProtocolError("INTERNAL_ERROR", "Outbound writer failed"), "writer_error")
         if mode == "replay" and source is not None:
             source.Pause()
 
+    def _EmitControl(self, kind, payload, request_id=None, error=None):
+        try:
+            self.writer.Write(kind, payload, request_id, error=error)
+            return True
+        except ProtocolError:
+            return False
+
     def Start(self, port=0):
         with self.lock:
+            if self._stopping or self.state == "stopped":
+                raise ProtocolError("INVALID_STATE", "Session is stopping or stopped")
             if self.server is not None:
                 return self.server.port
             self.server = CommandServer(self.writer.session_id, self.writer, self._Dispatch,
                                         port=port, reject=self.Reject)
             self.server.Start()
-            self.writer.Write("lifecycle", {"event": "ready", "port": self.server.port,
-                                           "mode": self.mode, "capabilities": list(COMMANDS)})
+            if not self._EmitControl("lifecycle", {"event": "ready", "port": self.server.port,
+                                                   "mode": self.mode, "capabilities": list(COMMANDS)}):
+                server, self.server = self.server, None
+                server.Close(timeout=0.3)
+                failure = self.writer._error or ProtocolError("INTERNAL_ERROR", "Failed to emit ready")
+                self.ReportFatal(failure, "writer_error")
+                raise failure if isinstance(failure, ProtocolError) else ProtocolError("INTERNAL_ERROR", str(failure))
             self.ready.set()
             return self.server.port
 
@@ -53,7 +97,7 @@ class SessionController:
     def _Ack(self, envelope, stage, ok=True, error=None, duplicate=False, **extra):
         payload = {"command": envelope.payload["name"], "stage": stage, "ok": ok,
                    **self._Status(), "duplicate": duplicate, **extra}
-        self.writer.Write("ack", payload, envelope.request_id, error=error)
+        self._EmitControl("ack", payload, envelope.request_id, error=error)
         if stage in {"applied", "completed", "rejected"} and not duplicate:
             self.cache[envelope.request_id] = (copy.deepcopy(payload), copy.deepcopy(error))
             self.cache.move_to_end(envelope.request_id)
@@ -72,39 +116,41 @@ class SessionController:
             self.cache.move_to_end(envelope.request_id)
             payload, error = copy.deepcopy(cached)
             payload.update(stage="completed", duplicate=True)
-            self.writer.Write("ack", payload, envelope.request_id, error=error)
+            self._EmitControl("ack", payload, envelope.request_id, error=error)
             return True
-        if self.stop_request is not None and envelope.request_id == self.stop_request.request_id:
-            self._Ack(envelope, "completed", duplicate=True)
+        if any(request.request_id == envelope.request_id for request in self._pending_stops):
+            self._Ack(envelope, "accepted", duplicate=True)
             return True
         if self.step_request is not None and envelope.request_id == self.step_request.request_id:
-            self._Ack(envelope, "completed", duplicate=True, replay_equivalent=self.mode == "replay")
+            self._Ack(envelope, "accepted", duplicate=True, replay_equivalent=self.mode == "replay")
             return True
         return False
 
     def _CancelStep(self, reason):
         if self.step_request is not None:
-            error = ProtocolError("INVALID_STATE", reason)
-            self._Ack(self.step_request, "completed", ok=False, error=error.ToDict(),
-                      replay_equivalent=self.mode == "replay")
-            self.step_request = None
+            request, self.step_request = self.step_request, None
             self.steps_remaining = 0
+            error = ProtocolError("INVALID_STATE", reason)
+            self._Ack(request, "completed", ok=False, error=error.ToDict(),
+                      replay_equivalent=self.mode == "replay")
 
     def Handle(self, envelope):
         envelope = Envelope.Decode(envelope.ToDict() if isinstance(envelope, Envelope) else envelope,
                                    self.writer.session_id, allow_legacy=True)
         if envelope.kind != "command":
             raise ProtocolError("INVALID_FRAME", "Expected command envelope")
-        with self.lock:
+        name = envelope.payload["name"]
+        if name == "status":
+            self.writer.Flush(timeout=0.1)
+        with self._permit_cond:
             if self._Duplicate(envelope):
                 return
-            name = envelope.payload["name"]
             args = envelope.payload.get("args", {})
             if name not in COMMANDS:
                 self.Reject(envelope, ProtocolError("UNKNOWN_COMMAND", "Unknown command: " + name))
                 return
-            if self.state == "stopped" and name not in {"status", "stop"}:
-                self.Reject(envelope, ProtocolError("INVALID_STATE", "Session is stopped"))
+            if (self._stopping or self.state == "stopped") and name not in {"status", "stop"}:
+                self.Reject(envelope, ProtocolError("INVALID_STATE", "Session is stopping or stopped"))
                 return
             if name == "step":
                 count = args.get("count", 1)
@@ -113,99 +159,155 @@ class SessionController:
                     return
             extra = {"replay_equivalent": self.mode == "replay"} if name == "step" else {}
             self._Ack(envelope, "accepted", **extra)
+            if (self._stopping or self.state == "stopped") and name not in {"status", "stop"}:
+                self.Reject(envelope, ProtocolError("INVALID_STATE", "Session is stopping or stopped"))
+                return
             if name == "status":
-                status = {**self._Status(), "last_event_seq": self.writer.last_event_seq,
-                          "command_queue_depth": self.server.queue.Depth() if self.server is not None else 0,
-                          "dropped_telemetry": self.writer.dropped_telemetry,
-                          "dropped_diagnostics": self.writer.dropped_diagnostics}
+                with self.writer.lock:
+                    status = {**self._Status(), "last_event_seq": self.writer.last_event_seq,
+                              "command_queue_depth": self.server.queue.Depth() if self.server is not None else 0,
+                              "dropped_telemetry": self.writer.dropped_telemetry,
+                              "dropped_diagnostics": self.writer.dropped_diagnostics}
                 self._Ack(envelope, "completed", status=status)
             elif name == "CaptureTest":
                 self.frame_manager.need_capture = True
                 self._Ack(envelope, "applied")
             elif name in {"start", "resume"}:
                 self._CancelStep("Step interrupted by " + name)
+                if self._stopping or self.state == "stopped":
+                    return
                 self.state = "running"
                 if self.mode == "replay" and self.source is not None:
                     self.source.Resume()
                 self._Ack(envelope, "applied")
             elif name == "pause":
-                self.state = "paused"
                 self._CancelStep("Step interrupted by pause")
+                if self._stopping or self.state == "stopped":
+                    return
+                self.state = "paused"
                 if self.mode == "replay" and self.source is not None:
                     self.source.Pause()
                 self._Ack(envelope, "applied")
             elif name == "step":
                 self.step_request = envelope
                 self.steps_remaining = count
+                self.step_min_generation = 0 if self.mailbox is None else self.mailbox.generation
                 if self.mode == "replay" and self.source is not None:
                     self.source.Step(count)
             elif name == "stop":
-                if self.state != "stopped":
-                    self.stop_request = envelope
-                    self.Stop("command")
-                else:
-                    self._Ack(envelope, "completed")
+                self.Stop("command", envelope)
+            self._permit_cond.notify_all()
+
+    def WaitConsumePermit(self, stop_event):
+        with self._permit_cond:
+            while not self._stopping and self.state != "stopped" and not stop_event.is_set():
+                if self.state == "running":
+                    return True, 0
+                if self.state == "paused" and self.steps_remaining > 0:
+                    return True, self.step_min_generation
+                self._permit_cond.wait(0.05)
+            return False, 0
 
     def Resize(self, width, height):
         with self.lock:
             self.pending_size = (width, height)
 
+    def OnPacketArrived(self, packet):
+        return self._ProcessFrame(packet.frame, packet)
+
     def OnFrameArrived(self, frame):
+        return self._ProcessFrame(frame)
+
+    def _ProcessFrame(self, frame, packet=None):
         with self.frame_lock:
             with self.lock:
-                if self.state in {"idle", "stopped"} or (self.state == "paused" and self.steps_remaining == 0):
+                if (self._stopping or self.state in {"idle", "stopped"}
+                        or (self.state == "paused" and (self.steps_remaining == 0
+                            or (packet is not None and packet.generation <= self.step_min_generation)))):
                     return False
                 step_request = self.step_request
                 if step_request is not None:
                     self.steps_remaining -= 1
-                size, self.pending_size = self.pending_size, None
+                size = (packet.width, packet.height) if packet is not None else self.pending_size
+                self.pending_size = None
+                needs_resize = size is not None and (packet is None or size != self._applied_size)
                 self.frame_active = True
             try:
-                if size is not None:
+                if needs_resize:
                     self.frame_manager.Resize(*size)
+                    with self.lock:
+                        self._applied_size = size
                 self.frame_manager.OnFrameArrived(frame)
             except Exception as exc:
                 with self.lock:
                     self.frame_active = False
-                    self._CancelStep("Frame processing failed")
-                self.writer.Write("lifecycle", {"event": "error", "fatal": True, "last_frame": self.last_frame},
-                                  error=ProtocolError("INTERNAL_ERROR", str(exc)).ToDict())
-                self.Stop("frame_error")
-                with self.lock:
-                    self._CompleteStop()
+                    self.ReportFatal(exc, "frame_error")
                 raise
             with self.lock:
                 self.last_frame += 1
                 self.frame_active = False
                 if step_request is not None and self.step_request is step_request and self.steps_remaining == 0:
-                    self._Ack(step_request, "completed", replay_equivalent=self.mode == "replay")
                     self.step_request = None
+                    self._Ack(step_request, "completed", replay_equivalent=self.mode == "replay")
                 self._CompleteStop()
             return True
 
     def _CompleteStop(self):
-        if self.frame_active or self.stop_reason is None:
+        if not self._stopping or self.frame_active or self.capture_pending or self._fatal_depth or self.state == "stopped":
             return
-        if self.stop_request is not None:
-            self._Ack(self.stop_request, "completed")
-            self.stop_request = None
-        self.writer.Write("lifecycle", {"event": "stopped", "reason": self.stop_reason, "last_frame": self.last_frame})
-        self.stop_reason = None
+        self.state = "stopped"
+        requests, self._pending_stops = self._pending_stops, []
+        for request in requests:
+            self._Ack(request, "completed")
+        self._EmitControl("lifecycle", {"event": "stopped", "reason": self.stop_reason, "last_frame": self.last_frame})
         self.stopped.set()
+        self._permit_cond.notify_all()
 
-    def Stop(self, reason="source_closed"):
+    def ReportFatal(self, error, reason):
         with self.lock:
+            self._fatal_depth += 1
+            try:
+                if not self._fatal_reported:
+                    self._fatal_reported = True
+                    error = error if isinstance(error, ProtocolError) else ProtocolError("INTERNAL_ERROR", str(error))
+                    error = ProtocolError(error.code, str(error)[:1024])
+                    self._EmitControl("lifecycle", {"event": "error", "fatal": True, "last_frame": self.last_frame},
+                                      error=error.ToDict())
+                self.Stop(reason)
+            finally:
+                self._fatal_depth -= 1
+                self._CompleteStop()
+
+    def Stop(self, reason="source_closed", request=None):
+        with self._permit_cond:
             if self.state == "stopped":
+                if request is not None and request.request_id not in self.cache:
+                    self._Ack(request, "completed")
                 return
-            self.writer.Write("lifecycle", {"event": "stopping", "reason": reason, "last_frame": self.last_frame})
-            self._CancelStep("Session stopped")
-            self.state = "stopped"
-            self.stop_reason = reason
-            if self.source is not None:
-                self.source.RequestStop()
+            if request is not None and not any(item.request_id == request.request_id for item in self._pending_stops):
+                self._pending_stops.append(request)
+            first = not self._stopping
+            if first or self.STOP_PRIORITY[reason] > self.STOP_PRIORITY[self.stop_reason]:
+                self.stop_reason = reason
+            self._stopping = True
+            if first:
+                self.shutdown_deadline = time.monotonic() + 1.2
+                self.stop_event.set()
+                if self.mailbox is not None:
+                    self.mailbox.Close()
+                self._EmitControl("lifecycle", {"event": "stopping", "reason": reason, "last_frame": self.last_frame})
+                self._CancelStep("Session stopped")
+                if self.source is not None:
+                    try:
+                        if hasattr(self.source, "shutdown_deadline"):
+                            self.source.shutdown_deadline = self.shutdown_deadline
+                        self.source.RequestStop()
+                    except Exception as exc:
+                        self.ReportFatal(exc, "capture_error")
+            self._permit_cond.notify_all()
             self._CompleteStop()
 
     def Close(self):
         self.Stop("closed")
         if self.server is not None:
-            self.server.Close()
+            self.server.Close(timeout=min(0.3, max(0, self.shutdown_deadline - time.monotonic())))

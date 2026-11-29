@@ -53,8 +53,15 @@ namespace LumiTracker.Watcher
 
         private void InvokeEventReceived(GameEventMessage message) => EventReceived?.Invoke(message);
         public event Action<ulong, ulong>? SequenceGapDetected;
+        public event Action? TrackingIncompleteDetected;
         private int sequenceIncomplete;
         public bool TrackingIncomplete => Volatile.Read(ref sequenceIncomplete) != 0;
+
+        protected void InvokeTrackingIncomplete()
+        {
+            Volatile.Write(ref sequenceIncomplete, 1);
+            TrackingIncompleteDetected?.Invoke();
+        }
 
         protected void InvokeSequenceGapDetected(ulong expected, ulong actual)
         {
@@ -182,6 +189,7 @@ namespace LumiTracker.Watcher
             other.EventReceived += InvokeEventReceived;
             Volatile.Write(ref sequenceIncomplete, other.TrackingIncomplete ? 1 : 0);
             other.SequenceGapDetected += InvokeSequenceGapDetected;
+            other.TrackingIncompleteDetected += InvokeTrackingIncomplete;
             other.GenshinWindowFound += InvokeGenshinWindowFound;
             other.WindowWatcherStart += InvokeWindowWatcherStart;
             other.WindowWatcherExit  += InvokeWindowWatcherExit;
@@ -207,6 +215,7 @@ namespace LumiTracker.Watcher
         {
             other.EventReceived -= InvokeEventReceived;
             other.SequenceGapDetected -= InvokeSequenceGapDetected;
+            other.TrackingIncompleteDetected -= InvokeTrackingIncomplete;
             other.GenshinWindowFound -= InvokeGenshinWindowFound;
             other.WindowWatcherStart -= InvokeWindowWatcherStart;
             other.WindowWatcherExit  -= InvokeWindowWatcherExit;

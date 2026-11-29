@@ -1,6 +1,26 @@
+import copy
 import json
-from types import SimpleNamespace
-from pathlib import Path
+import math
+from types import MappingProxyType, SimpleNamespace
+
+INTERNAL_DEFAULTS = MappingProxyType({
+    "frame_limit": 50,
+    "feature_crop_box0": (0.16666666666666666, 0.4444444444444444, 0.23809523809523808, 0.4166666666666667),
+    "feature_crop_box1": (0.42857142857142855, 0.3055555555555556, 0.23809523809523808, 0.2777777777777778),
+    "feature_crop_box2": (0.5285714285714286, 0.7055555555555556, 0.23809523809523808, 0.1388888888888889),
+    "feature_image_size": (200, 300),
+    "database_dir": "assets/database",
+    "db_filename": "db.json",
+    "hash_size": 10,
+    "threshold": 26,
+    "strict_threshold": 19,
+    "ann_metric": "hamming",
+    "LOG_INTERVAL": 10,
+    "DEBUG": False,
+    "DEBUG_SAVE": False,
+    "debug_dir": "temp",
+    "cards_dir": "cards",
+})
 
 def dict_to_simplenamespace(d):
     """
@@ -9,45 +29,42 @@ def dict_to_simplenamespace(d):
     if isinstance(d, dict):
         # Convert each dictionary value to SimpleNamespace
         return SimpleNamespace(**{k: dict_to_simplenamespace(v) for k, v in d.items()})
-    elif isinstance(d, list):
+    elif isinstance(d, (list, tuple)):
         # If the value is a list, apply the conversion to each item in the list
         return [dict_to_simplenamespace(i) for i in d]
     else:
         # Return the value as is if it's not a dictionary or list
         return d
 
-def LoadConfig(assets_config_path="assets/config.json", user_config_path=None):
-    with open(assets_config_path, 'r', encoding='utf-8') as stream:
-        data = json.load(stream)
-    if not isinstance(data, dict):
-        raise ValueError("Public configuration must be an object")
-    if user_config_path:
+def LoadConfig(user_config_path=None, overrides=None, base_config_path=None):
+    data = copy.deepcopy(dict(INTERNAL_DEFAULTS))
+    for path in (base_config_path, user_config_path):
+        if not path:
+            continue
         try:
-            with open(user_config_path, 'r', encoding='utf-8') as stream:
-                overrides = json.load(stream)
+            with open(path, 'r', encoding='utf-8') as stream:
+                overlay = json.load(stream)
         except OSError:
-            overrides = {}
-        if not isinstance(overrides, dict):
-            raise ValueError("User configuration must be an object")
-        data.update(overrides)
-    for key, value in {"DEBUG": False, "DEBUG_SAVE": False, "debug_dir": "temp", "cards_dir": "cards"}.items():
-        data.setdefault(key, value)
+            continue
+        if not isinstance(overlay, dict):
+            raise ValueError("Configuration must be an object")
+        data.update(overlay)
+    if overrides is not None:
+        data.update(copy.deepcopy({key: value for key, value in overrides.items() if value is not None}))
+    for key, minimum, maximum in (("LOG_INTERVAL", 0.1, 3600), ("frame_limit", 1, 1000)):
+        value = data[key]
+        try:
+            valid = (type(value) in (int, float) and math.isfinite(value)
+                     and minimum <= value <= maximum)
+        except (OverflowError, TypeError):
+            valid = False
+        if not valid:
+            LogWarning(info="Invalid " + key + "; using internal default")
+            data[key] = INTERNAL_DEFAULTS[key]
     return dict_to_simplenamespace(data)
 
 
-def _public_config_path():
-    path = Path("assets/config.json")
-    if path.is_file():
-        return path
-    module_path = Path(__file__).resolve()
-    for parent in module_path.parents:
-        candidate = parent / "assets/config.json"
-        if candidate.is_file():
-            return candidate
-    return path
-
-
-cfg = LoadConfig(_public_config_path())
+cfg = LoadConfig()
 
 import logging
 logging.basicConfig(level=logging.DEBUG if cfg.DEBUG else logging.INFO,

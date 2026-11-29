@@ -3,7 +3,7 @@ from .config import LogInfo, LogWarning
 import json
 import copy
 
-def GetRatioType(client_width, client_height, sink=None):
+def GetRatioType(client_width, client_height, sink=None, event_sink=None):
     ratio = client_width / client_height
     EPSILON = 0.005
     if   abs( ratio - 16 / 9 ) < EPSILON:
@@ -19,7 +19,9 @@ def GetRatioType(client_width, client_height, sink=None):
     else:
         payload = dict(type=EGameEvent.UnsupportedRatio.name,
                        client_width=client_width, client_height=client_height)
-        if sink is None:
+        if event_sink is not None:
+            event_sink(EGameEvent.UnsupportedRatio, client_width=client_width, client_height=client_height)
+        elif sink is None:
             LogInfo(payload)
         else:
             sink("INFO", payload)
@@ -29,12 +31,13 @@ def GetRatioType(client_width, client_height, sink=None):
 
 
 class RegionTable:
-    def __init__(self, path="assets/regions.json", sink=None):
+    def __init__(self, path="assets/regions.json", sink=None, event_sink=None):
         with open(path, encoding="utf-8") as stream:
             data = json.load(stream)
         self.defaults = {ERatioType[ratio]: {ERegionType[key]: value for key, value in entries.items()}
                          for ratio, entries in data.items()}
         self.sink = sink
+        self.event_sink = event_sink
         self.ResetOverrides()
 
     def ResetOverrides(self):
@@ -57,7 +60,8 @@ class RegionTable:
             raise ValueError("Unknown ratio or region: " + str(exc)) from exc
 
     def GetRatioType(self, client_width, client_height, sink=None):
-        return GetRatioType(client_width, client_height, self.sink if sink is None else sink)
+        return GetRatioType(client_width, client_height, sink,
+                            self.event_sink if sink is None else None)
 
     def __getitem__(self, ratio_type):
         return _RegionOfRatio(self, ratio_type)

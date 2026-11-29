@@ -110,7 +110,7 @@ if (-not (Get-Item -LiteralPath .\watcher -Force -ErrorAction SilentlyContinue))
 .\python\python.exe -E -B -c "import watcher; print(watcher.__file__)"
 ```
 
-Expect the imported package to resolve through the junction to `src/LumiTracker.Watcher/watcher/`. Do not replace an existing directory or broken link blindly. The junction does not install packages or supply card data. Python configuration reads `assets/config.json` relative to the working directory. Launching `window_watcher` directly also requires live initialization parameters; use the app for normal capture testing.
+Expect the imported package to resolve through the junction to `src/LumiTracker.Watcher/watcher/`. Do not replace an existing directory or broken link blindly. The junction does not install packages or supply card data. Python runtime defaults live in `watcher/config.py` and never read `assets/config.json` by default. The latter contains 19 frontend/app defaults; offline ANN build settings live in `agent/scripts/build_database.py`. Live sessions overlay an explicit user config and the host's validated per-session `log_interval` (0.1 through 3600 seconds). Explicit test-only `base_config_path` precedes user overrides; Stage 1A uses internal defaults without user overlays. Launching `window_watcher` directly also requires live initialization parameters; use the app for normal capture testing.
 
 ### 5. Restore, Build and Run
 

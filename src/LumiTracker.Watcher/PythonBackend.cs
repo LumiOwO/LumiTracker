@@ -27,8 +27,10 @@ namespace LumiTracker.Watcher
         private Task[] workers = [];
         private InitConfig? init;
         private string? initFilePath;
+        private int fatalNotified;
         public event OnMessageReceivedCallback? MessageReceived;
         public event Action<ulong, ulong>? SequenceGapDetected;
+        public event Action? FatalErrorDetected;
         public long DroppedTelemetryCount => dispatcher?.DroppedTelemetryCount ?? 0;
         public long DroppedDiagnosticCount => dispatcher?.DroppedDiagnosticCount ?? 0;
         public long StaleSessionCount => tracker?.StaleSessionCount ?? 0;
@@ -52,6 +54,8 @@ namespace LumiTracker.Watcher
                     "Windows.Graphics.Capture.GraphicsCaptureSession", "IsBorderRequired") ? 1 : 0,
                 LogDir = Configuration.LogDir,
                 UserConfigPath = Configuration.UserConfigPath,
+                LogInterval = info.LogInterval is >= 0.1f and <= 3600f
+                    ? info.LogInterval : ResolveLogInterval(),
             });
         }
 
@@ -71,12 +75,28 @@ namespace LumiTracker.Watcher
                 TestOnResize = customInit.TestOnResize,
                 UserConfigPath = customInit.UserConfigPath,
                 SessionMode = customInit.SessionMode,
+                LogInterval = customInit.LogInterval is float value ? NormalizeLogInterval(value) : null,
             };
             initFilePath = Path.Combine(Configuration.DocumentsDir, "init-" + init.SessionId + ".json");
             return Configuration.SaveJObject(JObject.FromObject(init), initFilePath);
         }
 
         public Task<bool> StartAsync() => StartAsync(CancellationToken.None);
+
+        internal static float NormalizeLogInterval(float value) =>
+            float.IsFinite(value) && value is >= 0.1f and <= 3600f ? value : 10f;
+
+        internal static float ResolveLogInterval()
+        {
+            try
+            {
+                return NormalizeLogInterval(Configuration.Get<float>("LOG_INTERVAL"));
+            }
+            catch (Exception ex) when (ex is OverflowException or FormatException or InvalidCastException or JsonException)
+            {
+                return 10f;
+            }
+        }
 
         public async Task<bool> StartAsync(CancellationToken ct)
         {
@@ -106,6 +126,7 @@ namespace LumiTracker.Watcher
             ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
             eventDelivery = new(TaskCreationOptions.RunContinuationsAsynchronously);
             tracker = new(init.SessionId);
+            Volatile.Write(ref fatalNotified, 0);
             tracker.SequenceGapDetected += (expected, actual) => SequenceGapDetected?.Invoke(expected, actual);
             Task gameplay = ConsumeAsync(dispatcher.Gameplay, isGameplay: true, lifetime.Token);
             Task telemetry = ConsumeAsync(dispatcher.Telemetry, isGameplay: false, lifetime.Token);
@@ -233,6 +254,21 @@ namespace LumiTracker.Watcher
                             ready!.TrySetResult(payload);
                         }
                     }
+                    else if (envelope.Kind == "lifecycle" && envelope.Payload.Value<string>("event") == "error")
+                    {
+                        Configuration.Logger.LogError("[python] {Code}: {Message}", envelope.Error?.Code, envelope.Error?.Message);
+                        if (envelope.Payload["fatal"]?.Type == JTokenType.Boolean && envelope.Payload.Value<bool>("fatal"))
+                        {
+                            var exception = new InvalidDataException(envelope.Error?.Message ?? "Fatal backend error.");
+                            tracker!.MarkIncomplete();
+                            ready!.TrySetException(exception);
+                            if (Interlocked.Exchange(ref fatalNotified, 1) == 0)
+                            {
+                                FatalErrorDetected?.Invoke();
+                            }
+                            MessageReceived?.Invoke(null, exception);
+                        }
+                    }
                     else if (envelope.Kind == "ack")
                     {
                         AckPayload? ack;
@@ -280,6 +316,22 @@ namespace LumiTracker.Watcher
             {
                 if (isGameplay)
                 {
+                    if (!ct.IsCancellationRequested && ready?.Task.IsCompletedSuccessfully == true && process != null)
+                    {
+                        try
+                        {
+                            if (process.HasExited || process.WaitForExit(200))
+                            {
+                                if (process.ExitCode != 0)
+                                {
+                                    NotifyAbnormalPostReadyExit(process.ExitCode);
+                                }
+                            }
+                        }
+                        catch (InvalidOperationException)
+                        {
+                        }
+                    }
                     ready!.TrySetException(new EndOfStreamException("Backend exited before ready."));
                     foreach (var request in requests.Values)
                     {
@@ -287,6 +339,17 @@ namespace LumiTracker.Watcher
                     }
                 }
             }
+        }
+
+        private void NotifyAbnormalPostReadyExit(int exitCode)
+        {
+            if (ready?.Task.IsCompletedSuccessfully != true || Interlocked.Exchange(ref fatalNotified, 1) != 0)
+            {
+                return;
+            }
+            tracker?.MarkIncomplete();
+            Configuration.Logger.LogWarning("Backend exited abnormally with code {ExitCode}.", exitCode);
+            FatalErrorDetected?.Invoke();
         }
 
         public async Task<AckPayload> SendCommandAsync(string commandName, JObject? args = null,
@@ -358,14 +421,23 @@ namespace LumiTracker.Watcher
 
         public async Task StopAsync(CancellationToken ct = default)
         {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
             try
             {
                 if (client != null && !HasExited())
                 {
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    timeout.CancelAfter(TimeSpan.FromSeconds(1));
                     await SendCommandAsync("stop", ct: timeout.Token).ConfigureAwait(false);
+                }
+                if (process != null)
+                {
                     await process!.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+                }
+                // EOF completes the channels; drain terminal records before cancelling readers.
+                await Task.WhenAll(workers).WaitAsync(timeout.Token).ConfigureAwait(false);
+                if (process != null && process.HasExited && process.ExitCode != 0)
+                {
+                    NotifyAbnormalPostReadyExit(process.ExitCode);
                 }
             }
             catch (Exception ex) when (ex is OperationCanceledException or IOException or SocketException or InvalidOperationException)

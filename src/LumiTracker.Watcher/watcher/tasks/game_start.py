@@ -52,9 +52,8 @@ class GameStartTask(TaskBase):
         if start:
             self.fm.game_started = True
 
-            self.ctx.LogInfo(
+            self.ctx.EmitEvent(self.event_type,
                 info=f"Game Started, last dist in window = {dists[0]}",
-                type=self.event_type.name,
                 )
             if self.ctx.cfg.DEBUG_SAVE:
                 SaveImage(buffer, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}.png"))

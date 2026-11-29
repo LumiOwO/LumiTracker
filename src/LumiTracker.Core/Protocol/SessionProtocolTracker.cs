@@ -9,6 +9,8 @@ namespace LumiTracker.Core.Protocol
         public bool TrackingIncomplete { get; private set; }
         public event Action<ulong, ulong>? SequenceGapDetected;
 
+        public void MarkIncomplete() => TrackingIncomplete = true;
+
         public bool Accept(ProtocolEnvelope envelope, out ProtocolError? error)
         {
             error = null;

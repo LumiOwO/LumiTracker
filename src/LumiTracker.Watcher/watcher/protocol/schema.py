@@ -1,6 +1,7 @@
 """Version 1 envelopes and launch configuration, without transport dependencies."""
 
 import json
+import math
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -159,6 +160,8 @@ class InitConfig:
     session_id: str = field(default_factory=lambda: str(uuid.uuid4()))
     protocol_version: int = PROTOCOL_VERSION
 
+    log_interval: Optional[float] = None
+
     @classmethod
     def Load(cls, path):
         with open(path, encoding="utf-8") as stream:
@@ -167,6 +170,14 @@ class InitConfig:
             result = cls(**{key: value for key, value in values.items() if key in cls.__dataclass_fields__})
         except TypeError as exc:
             raise ProtocolError("INVALID_FRAME", "Missing launch fields") from exc
+        if result.log_interval is not None:
+            try:
+                if (type(result.log_interval) not in (int, float) or not math.isfinite(result.log_interval)
+                        or not 0.1 <= result.log_interval <= 3600):
+                    raise ValueError()
+                result.log_interval = float(result.log_interval)
+            except (ValueError, OverflowError, TypeError) as exc:
+                raise ProtocolError("INVALID_FRAME", "Invalid log_interval") from exc
         if type(result.protocol_version) is not int or result.protocol_version != PROTOCOL_VERSION:
             raise ProtocolError("UNSUPPORTED_VERSION", "Unsupported protocol version")
         if not isinstance(result.session_mode, str) or result.session_mode not in {"live", "replay"}:

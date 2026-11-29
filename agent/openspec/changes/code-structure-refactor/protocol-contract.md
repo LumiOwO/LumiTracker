@@ -228,3 +228,12 @@ Command semantics:
   2. When `MyCharacters` arrives, synchronously queries an immutable deck snapshot (`IDeckSummaryProvider`). If a saved deck matches, synchronously emits `InitialDeck` immediately after `MyCharacters` and BEFORE processing the next queued event.
   3. If `MyDrawn` arrives before `MyCharacters`, no deck matches, or characters are missing/unknown (`-1`), gameplay continues seamlessly using unknown `-1` placeholders.
   4. Duplicate or late `InitialDeck` arriving after deck state was already initialized or cards were already drawn/played MUST NOT wipe existing played/drawn state; late initialization reconciles remaining deck cards cleanly without duplicating or erasing played/drawn history.
+
+## M5 Additive v1 Note
+
+The M2.0 text and golden fixtures above remain frozen history. M5 adds optional
+`init.json` `log_interval`: a finite, non-boolean number from 0.1 through 3600
+seconds. The host forwards one validated session snapshot; omission preserves
+legacy launches. Python now overlays explicit user configuration on internal
+defaults, then applies non-null launch overrides, without reading frontend
+`assets/config.json`. Wire envelopes and event payloads remain v1-compatible.

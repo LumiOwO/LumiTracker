@@ -492,7 +492,7 @@ class CardFlowTask(CenterCropTask):
             cards = info.cards
             if not info.valid:
                 self.ctx.LogError(info=f"{event_type.name}: Some cards are not detected.")
-            self.ctx.LogInfo(type=event_type.name,
+            self.ctx.EmitEvent(event_type,
                     cards=cards,
                     names=[CardName(card, self.db) for card in cards])
 

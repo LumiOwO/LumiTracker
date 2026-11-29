@@ -92,9 +92,8 @@ class RoundTask(TaskBase):
 
         if (cur_round != -1) and (self.fm.round != cur_round):
             self.fm.round = cur_round
-            self.ctx.LogInfo(
+            self.ctx.EmitEvent(self.event_type,
                 info=f"Found Round Text",
-                type=self.event_type.name, 
                 round=self.fm.round,
                 )
 

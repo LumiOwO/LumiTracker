@@ -13,6 +13,7 @@ namespace LumiTracker.Watcher
     {
         public EClientType ClientType { get; set; } = EClientType.YuanShen;
         public ECaptureType CaptureType { get; set; } = ECaptureType.BitBlt;
+        public float? LogInterval { get; set; }
 
         // Should be assigned by FindProcessWindow()
         public IntPtr hwnd { get; set; }  = IntPtr.Zero;
@@ -50,8 +51,15 @@ namespace LumiTracker.Watcher
             public int Bottom;
         }
 
-        public ProcessWatcher()
+        private readonly Func<IBackend> backendFactory;
+
+        public ProcessWatcher() : this(() => BackendFactory.Create(EBackend.Python))
         {
+        }
+
+        public ProcessWatcher(Func<IBackend> backendFactory)
+        {
+            this.backendFactory = backendFactory;
             LogFPS += OnLogFPS;
         }
 
@@ -154,7 +162,7 @@ namespace LumiTracker.Watcher
             return GetWindowText(hWnd, Buff, nChars) > 0 ? Buff.ToString() : "";
         }
 
-        private static readonly float LOG_INTERVAL = Configuration.Get<float>("LOG_INTERVAL");
+        private float logInterval = 10f;
 
         private SpinLock cancelLock = new SpinLock();
         private bool _ShouldCancel = false;
@@ -234,13 +242,19 @@ namespace LumiTracker.Watcher
         public async Task RunBackend(CaptureInfo info, int interval)
         {
             Configuration.Logger.LogInformation($"Begin to start window watcher, hwnd = {info.hwnd}");
-            var running = BackendFactory.Create(EBackend.Python);
+            logInterval = PythonBackend.ResolveLogInterval();
+            info.LogInterval = logInterval;
+            _last_fps_time = null;
+            _fps_sum = 0;
+            _fps_count = 0;
+            var running = backendFactory();
             backend = running;
             bool started = false;
             running.MessageReceived += BackendMessageHandler;
             if (running is PythonBackend python)
             {
                 python.SequenceGapDetected += InvokeSequenceGapDetected;
+                python.FatalErrorDetected += InvokeTrackingIncomplete;
             }
             try
             {
@@ -257,6 +271,10 @@ namespace LumiTracker.Watcher
                 }
                 InvokeWindowWatcherStart(info.hwnd);
                 started = true;
+                if (running is PythonBackend active && active.TrackingIncomplete)
+                {
+                    InvokeTrackingIncomplete();
+                }
                 (running as PythonBackend)?.ActivateEventDelivery();
                 while (!running.HasExited() && !ShouldCancel)
                 {
@@ -280,6 +298,7 @@ namespace LumiTracker.Watcher
                 if (running is PythonBackend stopped)
                 {
                     stopped.SequenceGapDetected -= InvokeSequenceGapDetected;
+                    stopped.FatalErrorDetected -= InvokeTrackingIncomplete;
                 }
                 backend = null;
                 if (started)
@@ -369,6 +388,7 @@ namespace LumiTracker.Watcher
 
         private long?  _last_fps_time = null;
         private double _fps_sum       = 0;
+        private int _fps_count = 0;
 
         private void OnLogFPS(float fps)
         {
@@ -377,18 +397,20 @@ namespace LumiTracker.Watcher
                 _last_fps_time = Stopwatch.GetTimestamp();
             }
             _fps_sum += fps;
+            _fps_count++;
 
             long last_fps_time    = (long)_last_fps_time;
             long cur_fps_time     = Stopwatch.GetTimestamp();
             double elapsedSeconds = (cur_fps_time - last_fps_time) / (double)Stopwatch.Frequency;
 
-            if (elapsedSeconds >= LOG_INTERVAL)
+            if (elapsedSeconds >= logInterval)
             {
-                string message_str = $"{LogHelper.AnsiMagenta}@{LogHelper.AnsiEnd} FPS = {_fps_sum / elapsedSeconds}";
+                string message_str = $"{LogHelper.AnsiMagenta}@{LogHelper.AnsiEnd} FPS = {_fps_sum / _fps_count}";
                 Configuration.Logger.LogInformation(message_str);
 
                 _last_fps_time = cur_fps_time;
                 _fps_sum       = 0;
+                _fps_count = 0;
             }
         }
     }

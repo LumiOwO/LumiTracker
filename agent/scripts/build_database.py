@@ -80,9 +80,13 @@ class DatabaseUpdateContext:
         self.num_artifacts          = 0
         self.num_characters         = 0
 
+DEFAULT_ANN_N_TREES = 20
+
+
 class DatabaseBuilder:
     def __init__(self, cards_dir, assets_dir, repo_root, allow_shared_write=False):
-        self.cfg = LoadConfig(SOURCE_ROOT / "assets/config.json")
+        self.cfg = LoadConfig()
+        self.ann_n_trees = DEFAULT_ANN_N_TREES
         self.cfg.cards_dir = str(Path(cards_dir).resolve())
         self.cfg.assets_dir = str(Path(assets_dir).resolve())
         self.cfg.database_dir = str(Path(assets_dir).resolve() / "database")
@@ -583,7 +587,7 @@ class DatabaseBuilder:
         ann = AnnoyIndex(index_len, self.cfg.ann_metric)
         for i in range(len(features)):
             ann.add_item(i, features[i])
-        ann.build(self.cfg.ann_n_trees)
+        ann.build(self.ann_n_trees)
         ann_filename = f"{ann_type.name.lower()}.ann"
         ann.save(str(self.CheckWrite(os.path.join(self.cfg.database_dir, ann_filename))))
         return ann

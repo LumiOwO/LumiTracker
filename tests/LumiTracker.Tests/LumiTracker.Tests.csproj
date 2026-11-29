@@ -7,6 +7,7 @@
     <IsPackable>false</IsPackable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/LumiTracker/Services/MainMatchService.Tracking.cs" Link="MainMatchService.Tracking.cs" />
     <ProjectReference Include="../../src/LumiTracker.Config/LumiTracker.Config.csproj" />
     <ProjectReference Include="../../src/LumiTracker.Core/LumiTracker.Core.csproj" />
     <ProjectReference Include="../../src/LumiTracker.Watcher/LumiTracker.Watcher.csproj" />

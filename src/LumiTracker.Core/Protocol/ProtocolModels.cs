@@ -107,5 +107,7 @@ namespace LumiTracker.Core.Protocol
         [JsonProperty("test_on_resize")] public int TestOnResize { get; set; }
         [JsonProperty("user_config_path")] public string UserConfigPath { get; set; } = "";
         [JsonProperty("session_mode")] public string SessionMode { get; set; } = "live";
+        [JsonProperty("log_interval", NullValueHandling = NullValueHandling.Ignore)]
+        public float? LogInterval { get; set; }
     }
 }

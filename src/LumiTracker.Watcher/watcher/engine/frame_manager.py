@@ -70,7 +70,7 @@ class FrameManager:
         if client_width == 0 or client_height == 0:
             return
         # Update ratio
-        ratio_type = self.ctx.regions.GetRatioType(client_width, client_height, sink=self.ctx.Emit)
+        ratio_type = self.ctx.regions.GetRatioType(client_width, client_height)
 
         self.content_box = ()
         self.content_not_found_warned = False
@@ -96,8 +96,7 @@ class FrameManager:
         path = os.path.join(self.log_dir, filename)
 
         SaveImage(image, path, remove_alpha=True)
-        self.ctx.LogInfo(
-            type=f"{EGameEvent.CaptureTest.name}",
+        self.ctx.EmitEvent(EGameEvent.CaptureTest,
             filename=filename,
             width=image.shape[1],
             height=image.shape[0],
@@ -158,8 +157,7 @@ class FrameManager:
 
         if cur_time - self.prev_log_time >= self.fps_interval:
             fps = self.frame_count / (cur_time - self.prev_log_time)
-            self.ctx.LogInfo(
-                type=f"{EGameEvent.LogFps.name}",
+            self.ctx.EmitTelemetry(EGameEvent.LogFps,
                 fps=f"{fps}"
                 )
 

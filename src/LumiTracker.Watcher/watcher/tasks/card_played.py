@@ -53,8 +53,7 @@ class CardPlayedTask(TaskBase):
         self.card_id_signal = card_id
 
         if card_id >= 0:
-            self.ctx.LogInfo(
-                type=self.event_type.name,
+            self.ctx.EmitEvent(self.event_type,
                 card_id=card_id,
                 name=CardName(card_id, self.db),
                 )

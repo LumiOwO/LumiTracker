@@ -133,7 +133,9 @@ try {
     foreach ($extraTest in @(
         'src\LumiTracker.Watcher\watcher\test\test_protocol.py',
         'src\LumiTracker.Watcher\watcher\test\test_runtime.py',
-        'src\LumiTracker.Watcher\watcher\test\test_database_builder.py'
+        'src\LumiTracker.Watcher\watcher\test\test_database_builder.py',
+        'src\LumiTracker.Watcher\watcher\test\test_m5_config_events.py',
+        'src\LumiTracker.Watcher\watcher\test\test_m5_threading.py'
     )) {
         if (Test-Path -LiteralPath (Join-Path $repoRoot $extraTest)) {
             Invoke-Checked $python @('-E', '-B', $extraTest)

@@ -6,6 +6,7 @@ import logging
 from . import clock as default_clock
 from . import config
 from .db import CardDatabase
+from .enums import EGameEvent
 from .regions import RegionTable
 
 
@@ -15,9 +16,11 @@ class RuntimeContext:
         self.clock = default_clock if clock is None else clock
         self.event_sink = event_sink
         self.observer = observer
-        self.regions = RegionTable(sink=self.Emit) if regions is None else regions
+        self.regions = RegionTable() if regions is None else regions
         if self.regions.sink is None:
-            self.regions.sink = self.Emit
+            self.regions.sink = self.LogWarningSink
+        if self.regions.event_sink is None:
+            self.regions.event_sink = self.EmitEvent
         self.db = CardDatabase(ctx=self) if db is None else db
 
     def Emit(self, level, payload):
@@ -33,7 +36,30 @@ class RuntimeContext:
             return
         payload = {} if message_dict is None else dict(message_dict)
         payload.update(kwargs)
-        self.Emit(level, payload)
+        if hasattr(self.event_sink, "EmitDiagnostic"):
+            self.event_sink.EmitDiagnostic(level, payload)
+        else:
+            self.Emit(level, payload)
+
+    def LogWarningSink(self, level, payload):
+        self.Log(level, payload)
+
+    def EmitEvent(self, event_type, **payload):
+        if (not isinstance(event_type, EGameEvent) or event_type in (EGameEvent.Invalid, EGameEvent.LogFps)
+                or "type" in payload):
+            raise ValueError("Invalid event type or conflicting type field")
+        if hasattr(self.event_sink, "EmitEvent"):
+            self.event_sink.EmitEvent(event_type, payload)
+        else:
+            self.Emit("INFO", {"type": event_type.name, **payload})
+
+    def EmitTelemetry(self, telemetry_type, **payload):
+        if not isinstance(telemetry_type, EGameEvent) or telemetry_type != EGameEvent.LogFps or "type" in payload:
+            raise ValueError("Invalid telemetry type or conflicting type field")
+        if hasattr(self.event_sink, "EmitTelemetry"):
+            self.event_sink.EmitTelemetry(telemetry_type, payload)
+        else:
+            self.Emit("INFO", {"type": telemetry_type.name, **payload})
 
     def LogDebug(self, message_dict=None, indent=None, **kwargs):
         self.Log("DEBUG", message_dict, indent, **kwargs)

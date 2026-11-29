@@ -1,0 +1,178 @@
+[
+  {
+    "site": "engine/frame_manager.py",
+    "index": 0,
+    "payload": {
+      "type": "CaptureTest",
+      "filename": "capture.png",
+      "width": 640,
+      "height": 360
+    }
+  },
+  {
+    "site": "engine/frame_manager.py",
+    "index": 1,
+    "payload": {
+      "type": "LogFps",
+      "fps": "24.0"
+    }
+  },
+  {
+    "site": "regions.py",
+    "index": 0,
+    "payload": {
+      "type": "UnsupportedRatio",
+      "client_width": 500,
+      "client_height": 500
+    }
+  },
+  {
+    "site": "tasks/card_flow.py",
+    "index": 0,
+    "payload": {
+      "type": "MyDrawn",
+      "cards": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "names": [
+        "card:1",
+        "card:2",
+        "card:3",
+        "card:4",
+        "card:5",
+        "card:6"
+      ]
+    }
+  },
+  {
+    "site": "tasks/card_played.py",
+    "index": 0,
+    "payload": {
+      "type": "MyPlayed",
+      "card_id": 10,
+      "name": "card:10"
+    }
+  },
+  {
+    "site": "tasks/card_select.py",
+    "index": 0,
+    "payload": {
+      "type": "MyDrawn",
+      "cards": [
+        10,
+        11
+      ],
+      "names": [
+        "card:10",
+        "card:11"
+      ]
+    }
+  },
+  {
+    "site": "tasks/card_select.py",
+    "index": 1,
+    "payload": {
+      "type": "MyCreateDeck",
+      "cards": [
+        12
+      ],
+      "names": [
+        "card:12"
+      ]
+    }
+  },
+  {
+    "site": "tasks/characters.py",
+    "index": 0,
+    "payload": {
+      "type": "MyCharacters",
+      "cards": [
+        1,
+        2,
+        3
+      ],
+      "names": [
+        "character:1",
+        "character:2",
+        "character:3"
+      ]
+    }
+  },
+  {
+    "site": "tasks/characters.py",
+    "index": 1,
+    "payload": {
+      "type": "OpCharacters",
+      "cards": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "names": [
+        "character:4",
+        "character:5",
+        "character:6"
+      ]
+    }
+  },
+  {
+    "site": "tasks/characters.py",
+    "index": 2,
+    "payload": {
+      "type": "ActiveIndices",
+      "my": 1,
+      "op": 4,
+      "names": [
+        "character:2",
+        "character:5"
+      ]
+    }
+  },
+  {
+    "site": "tasks/game_over.py",
+    "index": 0,
+    "payload": {
+      "type": "GameOver",
+      "info": "Game Over, last dist in window = 8",
+      "win": true,
+      "duration": 123.5,
+      "rounds": 3,
+      "endtime": "2020/01/02 03:04:05",
+      "op": [
+        4,
+        5,
+        6
+      ],
+      "starting_hand": [
+        10,
+        11
+      ],
+      "starts_first": true
+    }
+  },
+  {
+    "site": "tasks/game_start.py",
+    "index": 0,
+    "payload": {
+      "type": "GameStart",
+      "info": "Game Started, last dist in window = 7"
+    }
+  },
+  {
+    "site": "tasks/round.py",
+    "index": 0,
+    "payload": {
+      "type": "Round",
+      "info": "Found Round Text",
+      "round": 3
+    }
+  }
+]

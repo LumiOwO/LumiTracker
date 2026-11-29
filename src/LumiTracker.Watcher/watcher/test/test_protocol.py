@@ -63,6 +63,17 @@ class FakeManager:
 
 
 class ProtocolTests(unittest.TestCase):
+    async_writer = False
+
+    def SessionWriter(self, stream):
+        stream.writer = ProtocolWriter(SID, stream, async_writer=self.async_writer)
+        self.addCleanup(stream.writer.Close)
+        return stream.writer
+
+    def Messages(self, stream):
+        self.assertTrue(stream.writer.Flush())
+        return stream.messages
+
     def TestAllSharedValidEnvelopes(self):
         for vector in VECTORS["valid_envelopes"]:
             with self.subTest(vector=vector["name"]):
@@ -213,7 +224,7 @@ class ProtocolTests(unittest.TestCase):
     def TestSessionIdempotencyLruAndStepModes(self):
         for mode in ("live", "replay"):
             stream, manager = RecordingStream(), FakeManager()
-            session = SessionController(manager, ProtocolWriter(SID, stream), mode)
+            session = SessionController(manager, self.SessionWriter(stream), mode)
             session.Handle(command("pause"))
             self.assertFalse(session.OnFrameArrived(0))
             session.Handle(command("step", "step", count=2))
@@ -224,10 +235,10 @@ class ProtocolTests(unittest.TestCase):
             self.assertTrue(session.OnFrameArrived(2))
             self.assertFalse(session.OnFrameArrived(3))
             self.assertEqual(manager.operations, [("resize", 640, 360), ("frame", 1), ("frame", 2)])
-            terminal = [m for m in stream.messages if m.get("request_id") == "step" and m["payload"]["stage"] == "completed"]
+            terminal = [m for m in self.Messages(stream) if m.get("request_id") == "step" and m["payload"]["stage"] == "completed"]
             self.assertTrue(all(m["payload"]["replay_equivalent"] == (mode == "replay") for m in terminal))
             session.Handle(command("step", "step"))
-            self.assertTrue(stream.messages[-1]["payload"]["duplicate"])
+            self.assertTrue(self.Messages(stream)[-1]["payload"]["duplicate"])
             self.assertEqual(session.last_frame, 2)
             session.Handle(command("resume"))
             session.OnFrameArrived(4)
@@ -243,19 +254,19 @@ class ProtocolTests(unittest.TestCase):
             self.assertTrue(session.stopped.is_set())
             self.assertFalse(session.OnFrameArrived(5))
             session.Handle(command("start", "after-stop"))
-            self.assertEqual(stream.messages[-1]["error"]["code"], "INVALID_STATE")
+            self.assertEqual(self.Messages(stream)[-1]["error"]["code"], "INVALID_STATE")
             session.Handle(command("bogus"))
-            self.assertEqual(stream.messages[-1]["error"]["code"], "UNKNOWN_COMMAND")
+            self.assertEqual(self.Messages(stream)[-1]["error"]["code"], "UNKNOWN_COMMAND")
             session.Close()
 
     def TestLoopbackZeroFrameControlsAndCleanShutdown(self):
         stream, manager = RecordingStream(), FakeManager()
-        session = SessionController(manager, ProtocolWriter(SID, stream))
+        session = SessionController(manager, self.SessionWriter(stream))
         port = session.Start(0)
         self.addCleanup(session.Close)
         self.assertGreater(port, 0)
-        self.assertEqual(stream.messages[0]["seq"], 1)
-        self.assertEqual(stream.messages[0]["payload"]["port"], port)
+        self.assertEqual(self.Messages(stream)[0]["seq"], 1)
+        self.assertEqual(self.Messages(stream)[0]["payload"]["port"], port)
         with socket.create_connection(("127.0.0.1", port), timeout=1) as conn:
             for name in ("pause", "status", "resume", "stop"):
                 begin = time.perf_counter()
@@ -280,7 +291,7 @@ class ProtocolTests(unittest.TestCase):
                 raise AssertionError("Fixture release timeout")
             manager.frames.append(frame)
         manager.OnFrameArrived = slow_frame
-        session = SessionController(manager, ProtocolWriter(SID, stream))
+        session = SessionController(manager, self.SessionWriter(stream))
         worker = threading.Thread(target=session.OnFrameArrived, args=(1,))
         worker.start()
         try:
@@ -291,13 +302,13 @@ class ProtocolTests(unittest.TestCase):
             session.Handle(command("stop"))
             self.assertLess(time.perf_counter() - begin, .2)
             self.assertFalse(session.stopped.is_set())
-            self.assertFalse(any(m["payload"].get("event") == "stopped" for m in stream.messages))
+            self.assertFalse(any(m["payload"].get("event") == "stopped" for m in self.Messages(stream)))
         finally:
             release.set()
             worker.join(timeout=1)
             session.Close()
         self.assertFalse(worker.is_alive())
-        self.assertEqual(stream.messages[-1]["payload"], {"event": "stopped", "reason": "command", "last_frame": 1})
+        self.assertEqual(self.Messages(stream)[-1]["payload"], {"event": "stopped", "reason": "command", "last_frame": 1})
 
     def TestInitLoaderAndRealSyntheticEntrypoint(self):
         from pipeline.test_pipeline import workspace
@@ -381,6 +392,15 @@ class ProtocolTests(unittest.TestCase):
         server.Close()
         self.assertFalse(server.reader_thread.is_alive())
         self.assertFalse(server.dispatch_thread.is_alive())
+
+
+class AsyncSessionTests(unittest.TestCase):
+    async_writer = True
+    SessionWriter = ProtocolTests.SessionWriter
+    Messages = ProtocolTests.Messages
+    TestSessionIdempotencyLruAndStepModes = ProtocolTests.TestSessionIdempotencyLruAndStepModes
+    TestLoopbackZeroFrameControlsAndCleanShutdown = ProtocolTests.TestLoopbackZeroFrameControlsAndCleanShutdown
+    TestStopWaitsForInflightFrameWithoutBlockingStatus = ProtocolTests.TestStopWaitsForInflightFrameWithoutBlockingStatus
 
 
 if __name__ == "__main__":

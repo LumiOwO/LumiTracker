@@ -10,11 +10,12 @@ using Newtonsoft.Json.Linq;
 
 namespace LumiTracker.Services
 {
-    public sealed class MainMatchService : IDisposable
+    public sealed partial class MainMatchService : IDisposable
     {
         private readonly GameWatcher watcher;
         private readonly DeckViewModel decks;
         private readonly IDuelRecordSink records;
+        private readonly IDisposable trackingSubscription;
         private readonly object _saveLock = new();
         private Guid activeBuild;
         private Task pendingSave = Task.CompletedTask;
@@ -29,11 +30,9 @@ namespace LumiTracker.Services
             Coordinator.EventReceived += OnEvent;
             Coordinator.DeckMatched += OnDeckMatched;
             watcher.EventReceived += Coordinator.Process;
-            watcher.SequenceGapDetected += OnSequenceGap;
+            trackingSubscription = ObserveTrackingIntegrity(watcher, Coordinator);
             watcher.WindowWatcherStart += OnWatcherStart;
         }
-
-        private void OnSequenceGap(ulong expected, ulong actual) => Coordinator.MarkTrackingIncomplete();
 
         private void OnWatcherStart(IntPtr hwnd)
         {
@@ -106,7 +105,7 @@ namespace LumiTracker.Services
         public void Dispose()
         {
             watcher.EventReceived -= Coordinator.Process;
-            watcher.SequenceGapDetected -= OnSequenceGap;
+            trackingSubscription.Dispose();
             watcher.WindowWatcherStart -= OnWatcherStart;
             Coordinator.EventReceived -= OnEvent;
             Coordinator.DeckMatched -= OnDeckMatched;

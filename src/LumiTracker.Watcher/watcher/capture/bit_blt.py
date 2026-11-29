@@ -1,4 +1,5 @@
 import time
+import threading
 import logging
 
 import win32gui
@@ -8,7 +9,7 @@ import win32con
 import numpy as np
 
 from ..config import cfg, override, LogWarning
-from .base import CaptureBase
+from .base import CaptureBase, FramePacer
 
 
 class BitBlt(CaptureBase):
@@ -17,19 +18,27 @@ class BitBlt(CaptureBase):
     MINIMIZED = 2
 
     def __init__(self, ctx=None):
-        super().__init__(ctx=ctx)
+        super().__init__(ctx=ctx, timer_lease=False)
 
         self.hdc     = None
         self.memdc   = None
         self.bitmap  = None
         self.width   = 0
         self.height  = 0
+        self._owner = None
+
+    def Close(self):
+        if self._owner is not None and self._owner is not threading.current_thread() and self._owner.is_alive():
+            self.RequestStop()
+            return
+        super().Close()
 
     def LogWarning(self, **kwargs):
         (self.ctx.LogWarning if self.ctx is not None else LogWarning)(**kwargs)
 
     @override
     def OnStart(self, hwnd):
+        self._owner = threading.current_thread()
         # Get window device context
         self.hdc   = win32gui.GetWindowDC(hwnd)
         self.memdc = win32gui.CreateCompatibleDC(self.hdc)
@@ -53,25 +62,18 @@ class BitBlt(CaptureBase):
 
     @override
     def MainLoop(self):
-        while not self._stop.is_set():
-            start_time = time.perf_counter()
-
-            self.BeforeFrameArrived()
-
-            # Capture frame
-            frame_buffer, status = self.CaptureWindow()
-            if status == BitBlt.SUCCESS:
-                self.OnFrameArrived(frame_buffer)
-            elif status == BitBlt.FAILED:
-                self.Close()
-                break
-            elif status == BitBlt.MINIMIZED:
-                pass
-            else:
-                raise NotImplementedError()
-
-            dt = time.perf_counter() - start_time
-            self.WaitForFrameRateLimit(elapsed_time=dt)
+        with FramePacer(1.0 / self.frame_interval) as pacer:
+            while not self._stop.is_set():
+                start_time = time.perf_counter()
+                self.BeforeFrameArrived()
+                frame_buffer, status = self.CaptureWindow()
+                if status == BitBlt.SUCCESS:
+                    self.OnFrameArrived(frame_buffer)
+                elif status == BitBlt.FAILED:
+                    break
+                elif status != BitBlt.MINIMIZED:
+                    raise NotImplementedError()
+                pacer.WaitRemaining(time.perf_counter() - start_time, self._stop)
     
     @override
     def OnResize(self, width, height):

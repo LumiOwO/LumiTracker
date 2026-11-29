@@ -16,6 +16,41 @@ winmm.timeBeginPeriod.restype = ctypes.c_uint
 winmm.timeEndPeriod.argtypes = [ctypes.c_uint]
 winmm.timeEndPeriod.restype = ctypes.c_uint
 
+class FramePacer:
+    def __init__(self, frame_limit):
+        self.frame_interval = 1.0 / frame_limit
+        self._lock = threading.Lock()
+        self._active = False
+        self._active = winmm.timeBeginPeriod(1) == 0
+
+    def WaitRemaining(self, elapsed_time, stop_event=None):
+        remaining = self.frame_interval - elapsed_time
+        if remaining > 0:
+            if stop_event is None:
+                kernel32.Sleep(int(remaining * 1000))
+            else:
+                stop_event.wait(remaining)
+
+    def Close(self):
+        with self._lock:
+            if self._active:
+                self._active = False
+                winmm.timeEndPeriod(1)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.Close()
+
+    def __del__(self):
+        if hasattr(self, "_lock"):
+            try:
+                self.Close()
+            except Exception:
+                pass
+
+
 class IFrameSource(ABC):
     @abstractmethod
     def Start(self, hwnd=0, on_frame=None, on_resize=None):
@@ -31,7 +66,7 @@ class IFrameSource(ABC):
 
 
 class CaptureBase(IFrameSource):
-    def __init__(self, ctx=None):
+    def __init__(self, ctx=None, timer_lease=True):
         self.ctx = ctx
         self.hwnd = 0
         self.frame_interval = 1.0 / (ctx.cfg if ctx is not None else cfg).frame_limit
@@ -41,7 +76,9 @@ class CaptureBase(IFrameSource):
         self._close_lock = threading.Lock()
         self._closed = False
         self._timer_period_active = False
-        self._timer_period_active = winmm.timeBeginPeriod(1) == 0
+        if timer_lease:
+            self._timer_period_active = winmm.timeBeginPeriod(1) == 0
+        self.shutdown_deadline = None
 
     def Start(self, hwnd=0, on_frame=None, on_resize=None):
         if self._closed:

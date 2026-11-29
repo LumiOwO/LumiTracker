@@ -2,14 +2,14 @@ import windows_capture
 from windows_capture import Frame, InternalCaptureControl
 
 import time
-import logging
+import numpy as np
 
 from ..config import cfg, override, LogDebug
 from .base import CaptureBase
 
 class WindowsCapture(CaptureBase):
     def __init__(self, can_hide_border, ctx=None):
-        super().__init__(ctx=ctx)
+        super().__init__(ctx=ctx, timer_lease=False)
 
         self.capture         = None
         self.draw_border     = False if can_hide_border else None
@@ -18,7 +18,8 @@ class WindowsCapture(CaptureBase):
         self.window_size     = (0, 0) # border included
         self.client_size     = (0, 0)
 
-        self.prev_frame_time = time.perf_counter()
+        self._last_wgc_frame = None
+        self._callback_error = None
 
     @override
     def OnStart(self, hwnd):
@@ -38,11 +39,22 @@ class WindowsCapture(CaptureBase):
     @override
     def MainLoop(self):
         control = self.capture.start_free_threaded()
+        stop_requested = False
         try:
             while not control.is_finished():
-                if self._stop.wait(0.02):
-                    control.stop()
-                    break
+                if self._stop.is_set():
+                    if not stop_requested:
+                        stop_requested = True
+                        if self.shutdown_deadline is None:
+                            self.shutdown_deadline = time.monotonic() + 1.2
+                        control.stop()
+                    if time.monotonic() >= self.shutdown_deadline:
+                        raise TimeoutError("Windows capture shutdown timed out")
+                    time.sleep(0.01)
+                else:
+                    self._stop.wait(0.02)
+            if self._callback_error is not None:
+                raise self._callback_error
         finally:
             self.RequestStop()
 
@@ -66,28 +78,30 @@ class WindowsCapture(CaptureBase):
 
     # Called Every Time A New Frame Is Available
     def on_frame_arrived(self, frame: Frame, capture_control: InternalCaptureControl):
-        if self._stop.is_set():
-            capture_control.stop()
-            return
-        self.BeforeFrameArrived()
-
-        if frame.width != self.window_size[0] or frame.height != self.window_size[1]:
-            self.OnResize(frame.width, frame.height)
-
-        left   = self.border_size[0]
-        top    = self.border_size[1]
-        right  = left + self.client_size[0]
-        bottom = top  + self.client_size[1]
-        if right > frame.width or bottom > frame.height:
-            return
-        frame  = frame.crop(left, top, right, bottom)
-
-        self.OnFrameArrived(frame.frame_buffer)
-
-        dt = time.perf_counter() - self.prev_frame_time
-        self.WaitForFrameRateLimit(elapsed_time=dt)
-        cur_time = time.perf_counter()
-        self.prev_frame_time = cur_time
+        try:
+            if self._stop.is_set():
+                capture_control.stop()
+                return
+            if frame is self._last_wgc_frame:
+                return
+            self._last_wgc_frame = frame
+            if (frame.width, frame.height) != self.window_size:
+                self.OnResize(frame.width, frame.height)
+            left, top = self.border_size
+            right = left + self.client_size[0]
+            bottom = top + self.client_size[1]
+            if left < 0 or top < 0 or right > frame.width or bottom > frame.height or right <= left or bottom <= top:
+                return
+            cropped = frame.crop(left, top, right, bottom)
+            self.OnFrameArrived(np.array(cropped.frame_buffer, copy=True))
+        except Exception as exc:
+            if self._callback_error is None:
+                self._callback_error = exc
+            self.RequestStop()
+            try:
+                capture_control.stop()
+            except Exception:
+                pass
 
     # Called When The Capture Item Closes Usually When The Window Closes, Capture
     # Session Will End After This Function Ends

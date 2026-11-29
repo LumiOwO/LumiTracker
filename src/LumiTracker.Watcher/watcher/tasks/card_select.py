@@ -72,15 +72,13 @@ class CardSelectTask(CenterCropTask):
                 create += [card_id] * (-count)
 
         if drawn:
-            self.ctx.LogInfo(
-                type=EGameEvent.MyDrawn.name,
+            self.ctx.EmitEvent(EGameEvent.MyDrawn,
                 cards=drawn,
                 names=[CardName(card, self.db) for card in drawn])
             if self.is_starting_hand:
                 self.fm.starting_hand = drawn
         if create:
-            self.ctx.LogInfo(
-                type=EGameEvent.MyCreateDeck.name,
+            self.ctx.EmitEvent(EGameEvent.MyCreateDeck,
                 cards=create,
                 names=[CardName(card, self.db) for card in create])
 
