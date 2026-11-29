@@ -20,18 +20,19 @@ os.chdir(REPO)
 
 import numpy as np
 from watcher import config
-from watcher.capture import base
-from watcher.capture.base import FramePacer, IFrameSource
+from watcher import pacer as pacer_module
+from watcher.capture.base import IFrameSource
+from watcher.pacer import FramePacer
 from watcher.capture.bit_blt import BitBlt
-from watcher.capture.mailbox import FrameMailbox, FramePacket
-from watcher.capture.pipeline import CapturePipeline
+from watcher.mailbox import FrameMailbox, FramePacket
+from watcher.main_loop import CapturePipeline
 from watcher.capture.synthetic import SyntheticFrameSource
 from watcher.capture.windows_capture import WindowsCapture
 from watcher.context import RuntimeContext
-from watcher.frame_manager import FrameManager
+from watcher.engine.frame_manager import FrameManager
 from watcher.protocol.schema import ProtocolError, MAX_FRAME_BYTES
 from watcher.protocol.session import SessionController
-from watcher.protocol.transport import ProtocolWriter
+from watcher.protocol.mailer import ProtocolWriter
 from watcher.window_watcher import WindowWatcher, main
 from pipeline.test_pipeline import fake_database, workspace
 from test_protocol import FakeManager, RecordingStream, SID, command
@@ -485,7 +486,7 @@ class CaptureTests(unittest.TestCase):
                 self.frame_buffer = np.ones((3, 4, 4), np.uint8)
             def crop(self, left, top, right, bottom):
                 return SimpleNamespace(frame_buffer=self.frame_buffer[top:bottom, left:right])
-        with patch.object(base.winmm, "timeBeginPeriod") as begin:
+        with patch.object(pacer_module.winmm, "timeBeginPeriod") as begin:
             source = WindowsCapture(False)
             begin.assert_not_called()
         mailbox = FrameMailbox()
@@ -534,8 +535,8 @@ class CaptureTests(unittest.TestCase):
         source.Close()
 
     def TestPacerBalancedInterruptibleAndBitBltMinimizedOwnership(self):
-        with patch.object(base.winmm, "timeBeginPeriod", return_value=0) as begin, \
-                patch.object(base.winmm, "timeEndPeriod", return_value=0) as end:
+        with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
+                patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
             event = threading.Event()
             event.set()
             pacer = FramePacer(1)
@@ -546,8 +547,8 @@ class CaptureTests(unittest.TestCase):
             pacer.Close()
             pacer.__del__()
             self.assertEqual((begin.call_count, end.call_count), (1, 1))
-        with patch.object(base.winmm, "timeBeginPeriod", return_value=0) as begin, \
-                patch.object(base.winmm, "timeEndPeriod", return_value=0) as end:
+        with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
+                patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
             source = BitBlt()
             frames, polls, closed = [], [], []
             frame = np.zeros((2, 3, 4), np.uint8)
@@ -597,8 +598,8 @@ class CaptureTests(unittest.TestCase):
         session = SessionController(manager, writer, source=source)
         manager.OnFrameArrived = lambda frame: session.Stop("command")
         pipeline = CapturePipeline(source, session, RuntimeContext(db=fake_database()))
-        with patch.object(base.winmm, "timeBeginPeriod", return_value=0) as begin, \
-                patch.object(base.winmm, "timeEndPeriod", return_value=0) as end:
+        with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
+                patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
             pipeline.Run()
             self.assertEqual((begin.call_count, end.call_count), (2, 2))
         self.assertEqual(session.last_frame, 1)
@@ -629,8 +630,8 @@ class CaptureTests(unittest.TestCase):
                 except Exception as exc:
                     errors.append(exc)
             with patch.object(session, "WaitConsumePermit", wraps=session.WaitConsumePermit) as permit, \
-                    patch.object(base.winmm, "timeBeginPeriod", return_value=0) as begin, \
-                    patch.object(base.winmm, "timeEndPeriod", return_value=0) as end:
+                    patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
+                    patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
                 worker = threading.Thread(target=run)
                 worker.start()
                 if outcome != "capture_error":
@@ -745,7 +746,7 @@ class EntrypointTests(unittest.TestCase):
         stream = RecordingStream()
         writer = ProtocolWriter(SID, stream, async_writer=True)
         watcher = WindowWatcher()
-        with patch("watcher.frame_manager.FrameManager.OnFrameArrived", side_effect=ValueError("Frame failed")):
+        with patch("watcher.engine.frame_manager.FrameManager.OnFrameArrived", side_effect=ValueError("Frame failed")):
             with self.assertRaises(ValueError):
                 watcher.Run(params, source, writer)
         self.assertTrue(watcher.fatal_reported)
@@ -837,9 +838,9 @@ sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'src/LumiTracker.Watcher'))
 import numpy as np
 from watcher.config import LoadConfig
 from watcher.context import RuntimeContext
-from watcher.capture.pipeline import CapturePipeline
+from watcher.main_loop import CapturePipeline
 from watcher.protocol.session import SessionController
-from watcher.protocol.transport import ProtocolWriter
+from watcher.protocol.mailer import ProtocolWriter
 class Source:
     def __init__(self):
         self.stop = threading.Event()

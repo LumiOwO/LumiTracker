@@ -23,11 +23,11 @@ from watcher.context import RuntimeContext
 from watcher.db import CardDatabase
 from watcher.enums import ERegionType, ERatioType, EActionCard
 from watcher.feature import ActionCardHandler, CardHandler, CropBox
-from watcher.frame_manager import FrameManager
+from watcher.engine.frame_manager import FrameManager
 from watcher.capture.base import CaptureBase
 from watcher.capture.synthetic import SyntheticFrameSource
 from watcher.protocol.session import SessionController
-from watcher.protocol.transport import ProtocolWriter
+from watcher.protocol.mailer import ProtocolWriter
 from watcher.tasks.base import TaskBase
 from watcher.stream_filter import StreamFilter
 from pipeline.backend import BackendSession, MediaClock, Observer
@@ -201,9 +201,9 @@ class RuntimeTests(unittest.TestCase):
 
 class CaptureTests(unittest.TestCase):
     def TestTimerCleanupDoubleCloseDestructorAndExceptions(self):
-        from watcher.capture import base
-        with patch.object(base.winmm, "timeBeginPeriod", return_value=0) as begin, \
-                patch.object(base.winmm, "timeEndPeriod", return_value=0) as end:
+        from watcher import pacer as pacer_module
+        with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
+                patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
             source = SyntheticFrameSource([])
             source.Start()
             source.Close()
@@ -211,8 +211,8 @@ class CaptureTests(unittest.TestCase):
             begin.assert_called_once_with(1)
             end.assert_called_once_with(1)
         for method in ("OnStart", "OnClosed", "RequestStop"):
-            with patch.object(base.winmm, "timeBeginPeriod", return_value=0), \
-                    patch.object(base.winmm, "timeEndPeriod", return_value=0) as end:
+            with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0), \
+                    patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
                 source = SyntheticFrameSource([])
                 with patch.object(source, method, side_effect=RuntimeError("fixture")):
                     with self.assertRaises(RuntimeError):
@@ -220,7 +220,7 @@ class CaptureTests(unittest.TestCase):
                 source.Close()
                 source.__del__()
                 end.assert_called_once_with(1)
-        with patch.object(base.winmm, "timeBeginPeriod", return_value=1), patch.object(base.winmm, "timeEndPeriod") as end:
+        with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=1), patch.object(pacer_module.winmm, "timeEndPeriod") as end:
             source = SyntheticFrameSource([])
             source.Close()
             source.__del__()

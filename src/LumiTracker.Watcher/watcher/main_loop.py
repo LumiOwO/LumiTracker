@@ -3,7 +3,7 @@
 import threading
 import time
 
-from .base import FramePacer
+from .pacer import FramePacer
 from .mailbox import FrameMailbox
 
 

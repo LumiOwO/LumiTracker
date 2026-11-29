@@ -4,6 +4,10 @@ Start with [AGENTS.md](../AGENTS.md) for project rules. Paths and PowerShell com
 
 ## Architecture and Entry Points
 
+Open the [Architecture & Runtime Dataflow Map](architecture.html) for interactive runtime,
+project/module, thread, configuration, and milestone views. Update `agent/architecture.html`
+only on structural/milestone changes, never routine card updates or small bug fixes.
+
 LumiTracker tracks Genshin Impact TCG gameplay using screen capture and image recognition. The main WPF application manages decks, match history, overlays, settings, and updates. The OB application receives game events for observer display.
 
 The runtime flow is:
@@ -14,20 +18,21 @@ Game window -> Python capture -> FrameManager -> states/tasks -> JSON events
                                                            -> OB client/server
 ```
 
-`App.xaml.cs` registers the main app's services and view models. `Models/GameWatcher.cs` manages the watcher lifecycle. `LumiTracker.Watcher/Backend.cs` launches bundled Python with `-m watcher.window_watcher`: Python emits structured JSON through stderr, while C# sends commands through a loopback TCP socket. `GameEventHook.cs` dispatches recognized events. Keep event names and payloads compatible across both languages.
+`App.xaml.cs` registers the main app's services and view models. `Models/GameWatcher.cs` manages the watcher lifecycle. `LumiTracker.Watcher/PythonBackend.cs` launches bundled Python with `-m watcher.window_watcher`: Python emits framed NDJSON through stderr, while C# sends commands through a loopback TCP socket. `GameEventHook.cs` dispatches recognized events and implements Core's `ITrackingIntegritySource`; `MainMatchService` binds integrity signals through `MatchEventCoordinator.ObserveIntegrity`. Keep event names and payloads compatible across both languages.
 
 | Task | Start with |
 | --- | --- |
 | UI or navigation | `src/LumiTracker/Views/`, `ViewModels/`, `Controls/`, and `App.xaml.cs` |
-| Deck import, tracking, history | `src/LumiTracker/Models/DeckUtils.cs`, `DeckData.cs`, `CardList.cs`, and `ViewModels/Pages/DeckViewModel.cs` |
+| Deck import, tracking, history | `src/LumiTracker.Core/Decks/`, `State/`; `src/LumiTracker.UI/Models/CardList.cs`; `src/LumiTracker/Models/DeckData.cs`, `ViewModels/Pages/DeckViewModel.cs` |
 | Game detection or backend lifecycle | `src/LumiTracker/Models/GameWatcher.cs`; `src/LumiTracker.Watcher/ProcessWatcher.cs`, `Backend.cs` |
-| Recognition or capture | `src/LumiTracker.Watcher/watcher/window_watcher.py`, `capture/`, `frame_manager.py`, `states/`, `tasks/`, `feature.py` |
+| Recognition or capture | `src/LumiTracker.Watcher/watcher/window_watcher.py`, `main_loop.py`, `mailbox.py`, `pacer.py`, `capture/`, `engine/frame_manager.py`, `states/`, `tasks/`, `feature.py` |
+| Backend messaging and session control | `src/LumiTracker.Watcher/watcher/protocol/{schema,framing,mailer,command_server,session}.py` |
 | Recognition regions | `src/LumiTracker.Watcher/watcher/regions.py`, `src/LumiTracker.Config/Regions.cs`, `assets/regions.json` |
 | Events shared across languages | `src/LumiTracker.Watcher/GameEventHook.cs`, `src/LumiTracker.Config/Enums.cs`, `src/LumiTracker.Watcher/watcher/enums.py` |
 | Configuration or localization | `src/LumiTracker.Config/Configuration.cs`, `Localization.cs`, `Lang*.resx`; `assets/config.json`, `assets/obconfig.json` |
-| Observer connections | `src/LumiTracker/Services/OBClientService.cs`; `src/LumiTracker.OB/Services/OBServerService.cs`, `Models/OBGameWatcherProxy.cs` |
+| Observer connections | `src/LumiTracker.Core/Protocol/OBClientService.cs`; `src/LumiTracker.OB/Services/OBServerService.cs`, `Models/OBGameWatcherProxy.cs` |
 | Card data and generated enums | [Card-update workflow](scripts/README.md); `src/LumiTracker.Watcher/watcher/database.py` |
-| Updates, launcher, release | [Release pipeline and current boundaries](release.md); `src/LumiTracker/Services/UpdateService.cs`, `src/LumiTracker.Launcher/`, `Directory.Build.props`, `cicd/` |
+| Updates, launcher, release | [Release pipeline and current boundaries](release.md); `src/LumiTracker.Core/Updating/`, `src/LumiTracker.UI/Services/UpdateService.cs`, `src/LumiTracker.Launcher/`, `Directory.Build.props`, `cicd/` |
 
 ## Fresh-Clone Setup
 
@@ -137,9 +142,28 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\cicd\verify.ps1
 dotnet test tests/LumiTracker.Tests/LumiTracker.Tests.csproj -p:Configuration=Debug -p:Platform=x64 -p:LumiTestBuild=true
 ```
 
-`verify.ps1` discovers VS 2022 MSBuild, builds Debug/Release x64, checks test output isolation, runs both EXEs with `--smoke-resources` in both configurations, then runs Stage 1A framework tests, `validate --all`, and the selected suite (default `fast`). Smoke mode initializes resources/configuration and exits without windows, watchers, or network activity. Temporary user roots are created and removed under `agent/temp/smoke-resources/`.
+`verify.ps1` discovers VS 2022 MSBuild, builds Debug/Release x64, checks test output isolation, runs both EXEs with `--smoke-resources` in both configurations, then runs the backend unit suites, tooling Python card-script tests and `cicd/tests/`, Stage 1A `validate --all`, and the selected suite (default `fast`). Any unit-test failure fails verification. Smoke mode initializes resources/configuration and exits without windows, watchers, or network activity. Temporary user roots are created and removed under `agent/temp/smoke-resources/`.
 
 Use `-Suite all -Benchmark -Repeat 3 -BaselineReport <report.json>` for benchmark comparison. `cicd/compare_runs.py` enforces identical case sets unless `--allow-subset` is explicit, preserves PASS/XFAIL/OBSERVED status and normalized semantics, and limits p95 regression to the larger of 25% or 2 ms. Verification enables subset comparison for `fast` (or `-CompareSubset`) and skips latency unless `-Benchmark` is set. `-SkipBuild` reuses existing EXEs; `-CheckClean` requires an empty Git status.
+
+`-Jobs N` accepts 1 through 61 (default 1) and forwards `--jobs N` to non-benchmark
+Stage 1A runs when N is greater than 1. `-Benchmark` requires `-Jobs 1`; conflicting
+options fail before MSBuild. Parallel runs verify semantics and do not establish latency baselines.
+Tooling `python` must be available on PATH for the card-script and `cicd/tests/` gates, with `Pillow`, `tqdm`, `py7zr`, and `sortedcontainers` installed (install with `python -m pip install Pillow tqdm py7zr sortedcontainers`).
+
+Three shortcuts work from Explorer or any working directory, including paths with spaces:
+
+| Shortcut | Verification options |
+| --- | --- |
+| `cicd/verify_fast.bat` | Default full verification with the `fast` suite |
+| `cicd/verify_nobuild.bat` | `-SkipBuild`: reuse app EXEs; isolated xUnit build/tests and all other gates still run |
+| `cicd/verify_all_videos.bat` | `-Suite all -Jobs 4`: one parallel full-corpus run; unreviewed cases remain `OBSERVED` |
+
+Extra PowerShell arguments are forwarded, including `-BaselineReport "path with spaces/report.json"`.
+The wrappers strip `--no-pause`; otherwise they pause at the end unless `CI=1`.
+They return PowerShell's exit code even after a pause. `LUMITRACKER_VERIFY_SCRIPT` can
+override the script path for stub-based wrapper tests; normal use resolves `verify.ps1`
+beside the batch file. Full-corpus runs require the private corpus described below.
 
 Bare-root worktrees share immutable inputs through junctions. Use `cicd/worktree_init.ps1` for initialization, leave `_shared` and other worktrees untouched, and keep per-worktree output under `bin/` or `agent/temp/`. The direct test property redirects all referenced project outputs to `bin/tests/` and disables runtime junctions. Full solution builds also keep test/xUnit binaries out of app output.
 
@@ -159,6 +183,7 @@ Expect the executable under `agent/temp/tools/`. If shell policy prevents activa
 
 | Task | Additional dependencies / verification imports |
 | --- | --- |
+| Full verification (`cicd/verify.ps1`) | `Pillow`, `tqdm`, `py7zr`, `sortedcontainers` (required by `test_card_scripts.py` and `cicd/tests/test_packaging.py`) |
 | Card fetch/update | `tqdm`, `Pillow`; import `tqdm` and `PIL.Image` |
 | Release packaging | `py7zr`, `sortedcontainers`, `tqdm`; full installer creation also needs Inno Setup |
 | Private spreadsheet generation | `pandas`, `xlwings`, an XLSX engine such as `openpyxl`; the fallback repair path needs installed Excel |
@@ -167,6 +192,10 @@ Expect the executable under `agent/temp/tools/`. If shell policy prevents activa
 Run only the relevant install/import pair in the tooling environment:
 
 ```powershell
+# Full verification (card-script + cicd tests)
+python -m pip install Pillow tqdm py7zr sortedcontainers
+python -B -c "import tqdm, py7zr, sortedcontainers; from PIL import Image"
+
 # Card maintenance
 python -m pip install tqdm Pillow
 python -B -c "import tqdm; from PIL import Image"
@@ -268,7 +297,7 @@ The eight-project solution includes non-WPF `LumiTracker.Tests`, the Core founda
 For a Python syntax-only check that does not import application modules or create bytecode, replace the path below with the changed file:
 
 ```powershell
-.\python\python.exe -E -B -c "import ast, pathlib; p = pathlib.Path('src/LumiTracker.Watcher/watcher/frame_manager.py'); ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))"
+.\python\python.exe -E -B -c "import ast, pathlib; p = pathlib.Path('src/LumiTracker.Watcher/watcher/engine/frame_manager.py'); ast.parse(p.read_text(encoding='utf-8-sig'), filename=str(p))"
 ```
 
 The existing image scripts require local captures and `matplotlib`, which is not in runtime `requirements.txt`. Several also use old constructor calls or hardcoded paths; inspect compatibility before using one. Syntax checks alone do not verify recognition accuracy.

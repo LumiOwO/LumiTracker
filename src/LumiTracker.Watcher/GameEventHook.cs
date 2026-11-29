@@ -47,7 +47,7 @@ namespace LumiTracker.Watcher
 
     public delegate void OnGameEventMessageCallback(GameEventMessage message);
 
-    public class GameEventHook : IGameEventSource
+    public class GameEventHook : IGameEventSource, ITrackingIntegritySource
     {
         public event Action<GameEventMessage>? EventReceived;
 

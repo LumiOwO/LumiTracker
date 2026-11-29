@@ -1,6 +1,6 @@
 from ..database import SaveImage
 from ..enums import ERatioType
-from ..frame_manager import FrameManager
+from ..engine.frame_manager import FrameManager
 from ..regions import GetRatioType
 
 import cv2

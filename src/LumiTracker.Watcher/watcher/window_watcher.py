@@ -6,7 +6,7 @@ import time
 import uuid
 
 from .protocol.schema import InitConfig, ProtocolError
-from .protocol.transport import ProtocolWriter
+from .protocol.mailer import ProtocolWriter
 
 
 class WindowWatcher:
@@ -31,9 +31,9 @@ class WindowWatcher:
     def Run(self, params, capture=None, writer=None):
         from .config import LoadConfig, SetLogListener, ResetLogListener
         from .context import RuntimeContext
-        from .frame_manager import FrameManager
+        from .engine.frame_manager import FrameManager
         from .protocol.session import SessionController
-        from .capture.pipeline import CapturePipeline
+        from .main_loop import CapturePipeline
         from .capture.synthetic import SyntheticFrameSource
 
         owns_writer = writer is None

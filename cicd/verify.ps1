@@ -2,6 +2,7 @@ param(
     [string]$BaselineReport,
     [ValidateSet('fast', 'all')][string]$Suite = 'fast',
     [switch]$Benchmark,
+    [ValidateRange(1, 61)][int]$Jobs = 1,
     [ValidateRange(1, 2147483647)][int]$Repeat = 1,
     [switch]$CompareSubset,
     [switch]$SkipBuild,
@@ -10,6 +11,7 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+if ($Benchmark -and $Jobs -gt 1) { throw '-Benchmark requires -Jobs 1 for noise-free latency measurements.' }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 if ($BaselineReport) { $BaselineReport = [IO.Path]::GetFullPath($BaselineReport) }
 
@@ -142,14 +144,16 @@ try {
         }
     }
     $cardScriptTest = Join-Path $repoRoot 'src\LumiTracker.Watcher\watcher\test\test_card_scripts.py'
+    $toolingPython = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $toolingPython) { throw 'Tooling python is required to run card-script and cicd tests.' }
     if (Test-Path -LiteralPath $cardScriptTest) {
-        $toolingPython = Get-Command python -ErrorAction SilentlyContinue
-        if (-not $toolingPython) { throw 'Tooling python is required to run test_card_scripts.py.' }
         Invoke-Checked $toolingPython.Source @('-B', 'src\LumiTracker.Watcher\watcher\test\test_card_scripts.py')
     }
+    Invoke-Checked $toolingPython.Source @('-B', '-m', 'unittest', 'discover', '-s', 'cicd\tests', '-p', 'test_*.py', '-v')
     Invoke-Checked $python @('-E', '-B', $pipeline, 'validate', '--all')
     $arguments = @('-E', '-B', $pipeline, 'run', '--suite', $Suite)
     if ($Benchmark) { $arguments += @('--benchmark', '--repeat', [string]$Repeat) }
+    if ($Jobs -gt 1 -and -not $Benchmark) { $arguments += @('--jobs', [string]$Jobs) }
     Write-Host ('> ' + $python + ' ' + ($arguments -join ' '))
     # Capture UTF-8 stdout cleanly regardless of host Windows console code page.
     $prevOutEncoding = [Console]::OutputEncoding

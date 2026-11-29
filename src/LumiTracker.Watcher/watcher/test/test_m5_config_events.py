@@ -22,9 +22,9 @@ from watcher import config
 from watcher.context import RuntimeContext
 from watcher.enums import EGameEvent, ERegionType
 from watcher.tasks.game_over import EGameResult
-from watcher.frame_manager import FrameManager
+from watcher.engine.frame_manager import FrameManager
 from watcher.protocol.schema import InitConfig, ProtocolError
-from watcher.protocol.transport import ProtocolWriter
+from watcher.protocol.mailer import ProtocolWriter
 from pipeline.test_pipeline import fake_database, workspace
 from test_protocol import RecordingStream, SID
 

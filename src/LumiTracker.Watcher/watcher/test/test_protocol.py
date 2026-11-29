@@ -18,7 +18,9 @@ sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(Path(__file__).resolv
 os.chdir(REPO)
 
 from watcher.protocol.schema import Envelope, InitConfig, ProtocolError, SequenceTracker, MAX_FRAME_BYTES, json_text, parse_json
-from watcher.protocol.transport import BoundedCommandQueue, CommandServer, FramedNdjsonReader, ProtocolWriter
+from watcher.protocol.command_server import BoundedCommandQueue, CommandServer
+from watcher.protocol.framing import FramedNdjsonReader
+from watcher.protocol.mailer import ProtocolWriter
 from watcher.protocol.session import SessionController
 
 VECTORS = json.loads((REPO / "tests/fixtures/protocol_vectors.json").read_text(encoding="utf-8"))

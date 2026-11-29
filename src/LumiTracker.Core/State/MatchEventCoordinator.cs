@@ -14,6 +14,12 @@ namespace LumiTracker.Core.State
         public event Action<GameEventMessage>? EventReceived;
         public event Action<DeckSummary>? DeckMatched;
 
+        public IDisposable ObserveIntegrity(ITrackingIntegritySource source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            return new IntegritySubscription(source, this);
+        }
+
         public void Reset()
         {
             lock (gate)
@@ -75,6 +81,35 @@ namespace LumiTracker.Core.State
         {
             State.Apply(message);
             EventReceived?.Invoke(message);
+        }
+
+        private sealed class IntegritySubscription : IDisposable
+        {
+            private readonly ITrackingIntegritySource source;
+            private readonly MatchEventCoordinator coordinator;
+            private int disposed;
+
+            public IntegritySubscription(ITrackingIntegritySource source, MatchEventCoordinator coordinator)
+            {
+                this.source = source;
+                this.coordinator = coordinator;
+                source.SequenceGapDetected += OnSequenceGap;
+                source.TrackingIncompleteDetected += OnTrackingIncomplete;
+            }
+
+            private void OnSequenceGap(ulong expected, ulong actual) => coordinator.MarkTrackingIncomplete();
+
+            private void OnTrackingIncomplete() => coordinator.MarkTrackingIncomplete();
+
+            public void Dispose()
+            {
+                if (Interlocked.Exchange(ref disposed, 1) != 0)
+                {
+                    return;
+                }
+                source.SequenceGapDetected -= OnSequenceGap;
+                source.TrackingIncompleteDetected -= OnTrackingIncomplete;
+            }
         }
     }
 }

@@ -1,7 +1,6 @@
 using LumiTracker.Config;
 using LumiTracker.Core.Protocol;
 using LumiTracker.Core.State;
-using LumiTracker.Services;
 using LumiTracker.Watcher;
 using Newtonsoft.Json.Linq;
 using System.Diagnostics;
@@ -106,7 +105,7 @@ namespace LumiTracker.Tests
             Assert.Equal(1UL, tracker.ExpectedSeq);
             var watcher = new FaultHook();
             var coordinator = new MatchEventCoordinator(new MatchSessionState([]));
-            var binding = MainMatchService.ObserveTrackingIntegrity(watcher, coordinator);
+            var binding = coordinator.ObserveIntegrity(watcher);
             watcher.Fail();
             Assert.True(coordinator.State.TrackingIncomplete);
             binding.Dispose();
@@ -114,6 +113,36 @@ namespace LumiTracker.Tests
             coordinator.Reset();
             watcher.Fail();
             Assert.False(coordinator.State.TrackingIncomplete);
+        }
+
+        [Fact]
+        public void DisposingOldIntegritySubscriptionTwicePreservesLaterSubscription()
+        {
+            var watcher = new FaultHook();
+            var coordinator = new MatchEventCoordinator(new MatchSessionState([]));
+            using var first = coordinator.ObserveIntegrity(watcher);
+            first.Dispose();
+            using var second = coordinator.ObserveIntegrity(watcher);
+            first.Dispose();
+
+            watcher.Fail();
+            Assert.True(coordinator.State.TrackingIncomplete);
+            coordinator.Reset();
+            watcher.Gap();
+            Assert.True(coordinator.State.TrackingIncomplete);
+
+            second.Dispose();
+            coordinator.Reset();
+            watcher.Fail();
+            watcher.Gap();
+            Assert.False(coordinator.State.TrackingIncomplete);
+        }
+
+        [Fact]
+        public void ObserveIntegrityRejectsNullSource()
+        {
+            var coordinator = new MatchEventCoordinator(new MatchSessionState([]));
+            Assert.Throws<ArgumentNullException>(() => coordinator.ObserveIntegrity(null!));
         }
 
         [Fact]
@@ -180,7 +209,7 @@ namespace LumiTracker.Tests
             frontend.HookTo(watcher);
             var coordinator = new MatchEventCoordinator(new MatchSessionState([]));
             frontend.EventReceived += coordinator.Process;
-            using var binding = MainMatchService.ObserveTrackingIntegrity(frontend, coordinator);
+            using var binding = coordinator.ObserveIntegrity(frontend);
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             watcher.WindowWatcherStart += _ => started.TrySetResult();
             int gaps = 0;
@@ -224,7 +253,7 @@ namespace LumiTracker.Tests
             frontend.HookTo(watcher);
             var coordinator = new MatchEventCoordinator(new MatchSessionState([]));
             frontend.EventReceived += coordinator.Process;
-            using var binding = MainMatchService.ObserveTrackingIntegrity(frontend, coordinator);
+            using var binding = coordinator.ObserveIntegrity(frontend);
             var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             watcher.WindowWatcherStart += _ => started.TrySetResult();
             int gaps = 0;
@@ -309,6 +338,7 @@ namespace LumiTracker.Tests
         private sealed class FaultHook : GameEventHook
         {
             public void Fail() => InvokeTrackingIncomplete();
+            public void Gap() => InvokeSequenceGapDetected(1, 2);
         }
 
         private const string Endpoint = """

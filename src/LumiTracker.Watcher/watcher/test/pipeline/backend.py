@@ -445,7 +445,7 @@ class BackendSession:
         from watcher.config import LoadConfig
         from watcher.context import RuntimeContext
         from watcher.regions import RegionTable
-        from watcher.frame_manager import FrameManager
+        from watcher.engine.frame_manager import FrameManager
         from watcher.states.base import EGameState
         case = plan["case"]
         result = {"id": plan["id"], "kind": case["kind"], "adapter": case["adapter"], "description": case["description"],

@@ -10,7 +10,7 @@ using Newtonsoft.Json.Linq;
 
 namespace LumiTracker.Services
 {
-    public sealed partial class MainMatchService : IDisposable
+    public sealed class MainMatchService : IDisposable
     {
         private readonly GameWatcher watcher;
         private readonly DeckViewModel decks;
@@ -30,7 +30,7 @@ namespace LumiTracker.Services
             Coordinator.EventReceived += OnEvent;
             Coordinator.DeckMatched += OnDeckMatched;
             watcher.EventReceived += Coordinator.Process;
-            trackingSubscription = ObserveTrackingIntegrity(watcher, Coordinator);
+            trackingSubscription = Coordinator.ObserveIntegrity(watcher);
             watcher.WindowWatcherStart += OnWatcherStart;
         }
 

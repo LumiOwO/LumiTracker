@@ -1,6 +1,6 @@
 # Backend optimization roadmap
 
-Status: Stage 1A offline backend test pipeline, curated corpus and offline viewer are implemented, including automated browser checks. Human video ground-truth review, final full-corpus benchmark review and maintainer acceptance remain separate pending gates. Stage 2a is next on frozen recognition logic and has not started.
+Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, and M6 `m6-ergonomics-polish` infrastructure are implemented on frozen recognition logic. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain separate pending gates; M6 host verification and integrator review are still required.
 
 ## Goal
 
@@ -26,7 +26,7 @@ Runtime cost and negative/background cases are acceptance dimensions at every st
 
 - **Stage 1A first:** Eight curated raw recordings and 161 curated images have moved from `temp/` into flat ignored `cards/testcases/media/`, registered by 171 cases in four grouped manifests. Deferring remote URL downloading (`yt-dlp`/`ffmpeg` cache) to optional Stage 1B and removing a throwaway Stage 1 worker-control protocol unlocks Stage 2a and Stage 2 much sooner.
 - **Stage 2a right after Stage 1A (on frozen recognition logic):** Hardening IPC, lifecycle, and C#/OB consumers while recognition behavior is unchanged provides clean parity attribution and yields a single unified control protocol instead of maintaining two separate protocols across Stage 1 and Stage 2a.
-- **Stages 3–5 remain decoupled from optional Stage 2a extensions:** Localization and recognition experiments run through Stage 1A's offline replay pipeline and never wait for optional MCP or `asyncio` work.
+- **Stages 3-5 remain decoupled from optional Stage 2a extensions:** Localization and recognition experiments run through Stage 1A's offline replay pipeline and never wait for optional MCP or `asyncio` work.
 
 ## Scope boundary: release and CI/CD automation
 
@@ -44,7 +44,7 @@ Stage 2a owns production messaging, unified session control (`start/pause/step/r
 
 - This document records direction, stage order, dependencies, and shared constraints; it is not one large implementation change.
 - Each stage uses independently reviewable OpenSpec changes with its own scope, tasks, and acceptance evidence. Split a stage further when its parts can be validated and delivered independently.
-- **Current detail status:** Stage 1A (`backend-test-pipeline`) is implemented and awaits human review/acceptance; Stage 2a (`backend-message-control`) has a detailed OpenSpec draft. Stages 2, 3, 4, and 5 remain directional until the preceding gates produce baseline measurements (and current-version gameplay clips for Stage 4); do not freeze untested algorithms in requirements.
+- **Current detail status:** Stage 1A (`backend-test-pipeline`), M1-M4 (`code-structure-refactor`, implementing Stage 2a transport/decoupling), M5 (`backend-threading-config`), and M6 (`m6-ergonomics-polish`) infrastructure are implemented. The historical `backend-message-control` draft records Stage 2a's original scope. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain pending; implementation does not satisfy those gates. Stages 2, 3, 4, and 5 remain directional until the gates produce baseline measurements (and current-version gameplay clips for Stage 4); do not freeze untested algorithms in requirements.
 - Use proposed capability deltas under each change. Sync them into the main specifications under `agent/openspec/specs/` only after implementation and acceptance.
 - Update this roadmap only at milestone/gate transitions or scope changes, not on routine code commits.
 
@@ -59,7 +59,7 @@ Stage 1A establishes test infrastructure; it does not require the current algori
 
 ## Constraints
 
-- Preserve recognition logic, thresholds, default regions, database contents, event contracts and legacy debugging scripts during Stage 1A. Small inner Python testability seams are allowed: `watcher/clock.py`, `SetLogListener`, `ApplyOverride`/`ResetOverrides`, `FrameManager(db=None)` and guarded database debug output/optional fixtures. These seams also support upcoming Stage 2a messaging tests.
+- Preserve recognition logic, thresholds, default regions, database contents, event contracts and legacy debugging scripts during Stage 1A. Small inner Python testability seams are allowed: `watcher/clock.py`, `SetLogListener`, `ApplyOverride`/`ResetOverrides`, `FrameManager(db=None)` and guarded database debug output/optional fixtures. These seams also support the implemented Stage 2a messaging tests.
 - Track pipeline code, executable contract validation, templates, and examples under `src/LumiTracker.Watcher/watcher/test/` in the LumiTracker repository. Keep real cases/configuration out of that repository. Prefer `cards/testcases/` for private packs: version portable text metadata in the independent `cards` repository, ignore new test media and machine-local overrides via the single root `cards/.gitignore`, and keep generated runs under `agent/temp/`. No fixed case filenames or machine paths in the runner.
 - Keep case management independent from code changes. Adding or removing private cases must not require editing Python.
 - Script all deterministic pipeline rules. Agent judgement is not a runtime dependency or an acceptance oracle.
@@ -69,7 +69,7 @@ Stage 1A establishes test infrastructure; it does not require the current algori
 
 Local exploration demonstrated video-to-Python-event replay without editing production code. Historical VS geometry comes from commit `732d250`; the final corpus uses pre-5.2 geometry for seven recordings and current geometry for `!test3.mp4`. Therefore, layout is fixture metadata, not a global rollback. Repeated replay produced identical event timestamps and state transitions. These findings establish feasibility, not approved event ground truth.
 
-Code audit additionally confirmed production defects relevant to Stage 2 and Stage 2a (including early Round 1 skipping `CardBack` capture in `states/starting_hand.py:31`, `TrackedCards.Add(card_ids)` leaking untracked cards into OB in `DeckWindowViewModel.cs:216`, blocking `MessageBox.Show` on the stderr reader thread in `StartViewModel.cs:317`, `InitialDeck` send-order racing in `GameWatcher.cs` / `DeckWindowViewModel.cs`, and `static readonly` user-data paths in `Configuration.cs`). Existing full recordings are historical 2024 captures containing no Transfiguration cards; collecting 2–3 short current-version clips is a prerequisite before Stage 4 calibration.
+The original audit identified early Round 1 skipping `CardBack` capture in `states/starting_hand.py`, unfiltered tracked cards in OB, blocking dialogs on the stderr reader thread, `InitialDeck` send-order races, and static user-data paths. M1-M4 addressed the C#/OB transport, tracking, and configuration issues; the Python recognition defects remain deferred to Stage 2. Existing full recordings are historical 2024 captures containing no Transfiguration cards; collecting 2-3 short current-version clips is a prerequisite before Stage 4 calibration.
 
 The exploratory scripts and reports under `agent/temp/` are not permanent dependencies of the runner. Stage 1A must remain usable when those files are removed.
 
@@ -96,12 +96,27 @@ latency sparkline, filterable chronological feed, multi-event HUD, C#-aligned 30
 performance dashboard, and offline Review/Export drafting. Media remains local and ignored;
 only clean text manifests are tracked in the private corpus.
 
-## Planned maintenance: database runtime / offline-update decoupling
+## Completed in M2: database runtime / offline-update decoupling
 
-Alongside Stage 2 maintenance, separate read-only runtime `.ann` / `db.json` loading from
-offline database generation. `watcher/database.py` currently mixes both responsibilities,
-including `_UpdateControls`, `_UpdateActionCards` and legacy hardcoded `temp/` debug snippets.
-Move building and diagnostic export into explicit offline tooling and remove hardcoded debug
-paths. Preserve runtime loading APIs, generated data formats and recognition behavior; verify
-loading parity and the card-update workflow independently. Stage 1A only guards optional
-debug output/fixtures: this architectural separation is planned, not already implemented.
+M2 separated read-only `.ann` / `db.json` loading into `watcher/db/runtime.py` and offline
+generation/export into `agent/scripts/build_database.py`. `watcher/database.py` remains the
+documented `python -m watcher.database` CLI shim. Runtime loading APIs, generated data formats,
+and recognition behavior are preserved; database-builder tests cover the isolated offline path.
+
+## Deferred Future Engineering Tracks
+
+1. **Stage 1A Test-Case Cleanup & Idle-Host Latency Baseline:** Prune redundant full recordings
+   in private `cards/testcases/` in favor of short targeted clips, keeping 1-2 representative
+   full matches. Review video ground truth and rerun `--benchmark --repeat 3` on a clean,
+   idle-CPU host before accepting the latency baseline.
+2. **Wire Protocol v2 Schema Refinements:** Emit `LogFps` as a numeric float, give `event_type`
+   a dedicated typed schema, retire `PythonBackend`'s legacy `{"level","data"}` compatibility
+   wrapper, and expose `dropped_frames` telemetry. The current v1 wire contract stays frozen.
+3. **Backend Stage 2 (CV Accuracy & Speed):** Fix WeMeet `OnResize`'s missing `ratio_type`,
+   `CardBack` skipping in `StartingHand`, the `OpCharacters` completion-order drop, sticky
+   `is_strict`, and `CardFlow` weak votes. Evaluate coarse multi-slot extraction parallelism
+   only if benchmarks justify it.
+4. **Future Native C# Backend (`CSharpBackend : IRecognitionBackend`):** Explore WinRT WGC,
+   `BitBlt`, `OpenCvSharp4`, and exact 100-bit SIMD/`BitOperations.PopCount` Hamming search over
+   the roughly 1,000-entry catalog. Retire Annoy and the roughly 87 MB `Package-Python` runtime
+   only after 171-case Stage 1A parity verification.

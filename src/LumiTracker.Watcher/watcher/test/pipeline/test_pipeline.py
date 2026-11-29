@@ -25,7 +25,7 @@ from watcher.database import Database
 from watcher.enums import EActionCard, ECharacterCard, ECtrlType, ERatioType, ERegionType
 from watcher.feature import ActionCardHandler, CharacterCardHandler, CropBox, CardHandler, ImageHash
 from watcher.feature import ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit
-from watcher.frame_manager import FrameManager
+from watcher.engine.frame_manager import FrameManager
 
 
 @contextlib.contextmanager
@@ -255,7 +255,7 @@ class PipelineTests(unittest.TestCase):
             managers.append(manager)
             return manager
         with patch.object(session, "GetDatabase", return_value=(db, (db.data, {}, EActionCard.NumSharables.value))), \
-                patch("watcher.frame_manager.FrameManager", side_effect=create_manager):
+                patch("watcher.engine.frame_manager.FrameManager", side_effect=create_manager):
             results, geometry = [], []
             for profile in profiles + profiles[::-1]:
                 with patch.object(cv2, "VideoCapture", side_effect=lambda _: FakeCapture(count=2)):

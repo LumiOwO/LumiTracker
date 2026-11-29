@@ -1,0 +1,1642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>LumiTracker Architecture, Data Flow &amp; Thread Model (M1-M6)</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #131a26;
+    --panel-2: #192233;
+    --border: #26334a;
+    --text: #e6edf7;
+    --muted: #8fa3bf;
+    --cyan: #38bdf8;
+    --blue: #60a5fa;
+    --purple: #a78bfa;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --rose: #fb7185;
+    --orange: #fb923c;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    min-height: 100vh;
+  }
+  header {
+    background: linear-gradient(135deg, #101726 0%, #172036 60%, #1d1838 100%);
+    border-bottom: 1px solid var(--border);
+    padding: 18px 28px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .brand h1 {
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    background: linear-gradient(90deg, var(--cyan), var(--purple));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .brand p { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .tab-btn {
+    background: var(--panel);
+    color: var(--muted);
+    border: 1px solid var(--border);
+    padding: 8px 14px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.18s ease;
+  }
+  .tab-btn:hover { color: var(--text); border-color: var(--cyan); }
+  .tab-btn.active {
+    background: rgba(56, 189, 248, 0.14);
+    color: var(--cyan);
+    border-color: var(--cyan);
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25);
+  }
+  main { padding: 22px 28px 40px; max-width: 1520px; margin: 0 auto; }
+  .view { display: none; animation: fadeIn 0.2s ease; }
+  .view.active { display: block; }
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+
+  .toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 14px;
+  }
+  .toolbar-label { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.6px; margin-right: 4px; }
+  .sim-btn {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    padding: 6px 11px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .sim-btn:hover { border-color: var(--blue); }
+  .sim-btn.active { background: rgba(96, 165, 250, 0.2); border-color: var(--blue); color: #bfdbfe; }
+
+  .flow-layout {
+    display: grid;
+    grid-template-columns: 1fr 340px;
+    gap: 16px;
+    align-items: start;
+  }
+  @media (max-width: 1180px) { .flow-layout { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .card h2 { font-size: 15px; font-weight: 700; margin-bottom: 10px; color: var(--text); display: flex; align-items: center; gap: 8px; }
+  .card h3 { font-size: 13px; font-weight: 700; margin: 12px 0 6px; color: var(--cyan); }
+  .badge {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 999px;
+    letter-spacing: 0.2px;
+  }
+  .b-cyan { background: rgba(56,189,248,0.16); color: var(--cyan); }
+  .b-purple { background: rgba(167,139,250,0.16); color: var(--purple); }
+  .b-green { background: rgba(52,211,153,0.16); color: var(--green); }
+  .b-amber { background: rgba(251,191,36,0.16); color: var(--amber); }
+  .b-rose { background: rgba(251,113,133,0.16); color: var(--rose); }
+
+  .svg-wrap { overflow-x: auto; }
+  svg.arch { width: 100%; min-width: 920px; height: auto; display: block; }
+  .node { cursor: pointer; transition: opacity 0.2s, filter 0.2s; }
+  .node rect { transition: stroke-width 0.18s, filter 0.18s; }
+  .node:hover rect { filter: brightness(1.18); stroke-width: 2.4; }
+  .node.dim { opacity: 0.25; }
+  .node.highlight rect { stroke-width: 2.8; filter: drop-shadow(0 0 8px rgba(56,189,248,0.55)); }
+  .edge { transition: opacity 0.2s, stroke-width 0.2s; fill: none; }
+  .edge.dim { opacity: 0.15; }
+  .edge.active {
+    stroke-width: 2.8;
+    stroke-dasharray: 8 5;
+    animation: flowDash 1.1s linear infinite;
+  }
+  @keyframes flowDash { to { stroke-dashoffset: -26; } }
+
+  .inspector-box { position: sticky; top: 16px; }
+  .scenario-banner {
+    background: rgba(56,189,248,0.08);
+    border: 1px solid rgba(56,189,248,0.28);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12.5px;
+    margin-bottom: 12px;
+  }
+  .scenario-banner strong { color: var(--cyan); display: block; margin-bottom: 4px; }
+  .detail-kv { font-size: 12.5px; color: var(--muted); margin-bottom: 8px; }
+  .detail-kv code {
+    color: #dbeafe;
+    background: #0d1420;
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-family: Consolas, "Cascadia Code", monospace;
+    font-size: 11.5px;
+  }
+  .detail-list { padding-left: 16px; font-size: 12.5px; color: #cbd5e1; }
+  .detail-list li { margin-bottom: 5px; }
+
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  @media (max-width: 980px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+  .table-scroll, .swim-scroll { overflow-x: auto; max-width: 100%; }
+  .table-scroll table { min-width: 680px; }
+  @media (max-width: 720px) {
+    .swimlane-row { grid-template-columns: 1fr; gap: 6px; }
+    .swim-bar-track { min-width: 560px; }
+  }
+  th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel-2); color: var(--cyan); font-weight: 700; }
+  td code { background: #0d1420; padding: 1px 5px; border-radius: 4px; color: #e2e8f0; font-family: Consolas, monospace; font-size: 11.5px; }
+
+  .pill-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .pill {
+    font-family: Consolas, monospace;
+    font-size: 11.5px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: #0e1624;
+    border: 1px solid var(--border);
+    color: #dbeafe;
+  }
+  .pill.const { border-color: rgba(251,191,36,0.5); color: #fde68a; background: rgba(251,191,36,0.08); }
+  .pill.py { border-color: rgba(167,139,250,0.5); color: #ddd6fe; background: rgba(167,139,250,0.08); }
+  .pill.off { border-color: rgba(251,113,133,0.5); color: #fecdd3; background: rgba(251,113,133,0.08); }
+  .pill.shared { border-color: rgba(52,211,153,0.6); color: #a7f3d0; background: rgba(52,211,153,0.12); }
+
+  .layer-stack { display: flex; flex-direction: column; gap: 10px; }
+  .layer {
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--cyan);
+    border-radius: 8px;
+    padding: 11px 14px;
+    background: var(--panel-2);
+  }
+  .layer.l4 { border-left-color: var(--rose); }
+  .layer.l3 { border-left-color: var(--amber); }
+  .layer.l2 { border-left-color: var(--purple); }
+  .layer.l1 { border-left-color: var(--cyan); }
+  .layer.l0 { border-left-color: var(--green); }
+  .layer-title { font-size: 13px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
+  .layer-files { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .fchip {
+    font-family: Consolas, monospace;
+    font-size: 11.5px;
+    padding: 3px 7px;
+    border-radius: 5px;
+    background: #0c121e;
+    border: 1px solid #293852;
+    color: #cbd5e1;
+  }
+  .fchip.new { border-color: rgba(52,211,153,0.55); color: #6ee7b7; }
+  .fchip.shim { border-color: rgba(251,113,133,0.45); color: #fda4af; border-style: dashed; }
+  .fchip.note { border-color: rgba(251,191,36,0.55); color: #fde68a; }
+
+  .swimlane-row {
+    display: grid;
+    grid-template-columns: 200px 1fr;
+    gap: 10px;
+    align-items: center;
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(38,51,74,0.6);
+  }
+  .swim-label { font-size: 12px; font-weight: 700; }
+  .swim-label span { display: block; font-weight: 400; font-size: 11px; color: var(--muted); }
+  .swim-bar-track {
+    position: relative;
+    height: 30px;
+    background: #0c121d;
+    border: 1px solid #1f2b40;
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .seg {
+    position: absolute;
+    top: 4px;
+    bottom: 4px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 700;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    white-space: nowrap;
+    overflow: hidden;
+    padding: 0 6px;
+  }
+  .seg-native { background: rgba(52,211,153,0.28); border: 1px solid var(--green); color: #a7f3d0; }
+  .seg-py { background: rgba(167,139,250,0.3); border: 1px solid var(--purple); color: #ede9fe; }
+  .seg-io { background: rgba(56,189,248,0.25); border: 1px solid var(--cyan); color: #e0f2fe; }
+  .seg-sleep { background: rgba(148,163,184,0.14); border: 1px dashed #475569; color: #94a3b8; }
+  .seg-cs { background: rgba(251,191,36,0.24); border: 1px solid var(--amber); color: #fef3c7; }
+  .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin: 10px 0 6px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+
+  .pr-stack { display: flex; flex-direction: column-reverse; gap: 10px; }
+  .pr-node {
+    display: grid;
+    grid-template-columns: 230px 1fr 160px;
+    gap: 14px;
+    align-items: center;
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px 16px;
+  }
+  .pr-node.m5 { border-color: var(--cyan); background: rgba(56,189,248,0.08); }
+  .pr-node.base { opacity: 0.8; border-style: dashed; }
+
+  .detail-kv code, .pr-node code { overflow-wrap: anywhere; }
+  .card, .logic-layout > div { min-width: 0; }
+  .fchip, .config-chain code { max-width: 100%; overflow-wrap: anywhere; }
+  .layer-title { flex-wrap: wrap; gap: 6px; }
+  .logic-layout { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 16px; align-items: start; }
+  .logic-panel[hidden] { display: none; }
+  .logic-choice, .subsystem { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 12px; cursor: pointer; }
+  .logic-choice.active, .subsystem.active { border-color: var(--cyan); color: var(--cyan); }
+  .logic-node { cursor: pointer; }
+  .logic-node rect { stroke-width: 1.5; transition: filter .18s; }
+  .logic-node:hover rect, .logic-node.selected rect { stroke-width: 2.8; filter: brightness(1.3); }
+  .logic-node.dim { opacity: .3; }
+  .logic-edge { fill: none; stroke: var(--blue); stroke-width: 1.8; opacity: .42; }
+  .logic-edge.active { opacity: 1; stroke: var(--cyan); stroke-width: 2.8; }
+  .logic-edge.dim { opacity: .1; }
+  .logic-edge.extra { stroke-dasharray: 5 5; }
+  .logic-svg { width: 100%; min-width: 800px; display: block; }
+  .node:focus, .logic-node:focus { outline: none; }
+  .node:focus rect, .logic-node:focus rect { stroke: var(--text); stroke-width: 3; }
+  .config-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 10px; }
+  .config-chain code { background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px; padding: 9px; font-size: 12px; }
+  .pr-node.m6 { border-color: var(--cyan); background: rgba(56,189,248,.08); }
+  @media (max-width: 1180px) { .logic-layout { grid-template-columns: 1fr; } }
+  @media (max-width: 780px) { header { padding: 16px; } main { padding: 16px; } .pr-node { grid-template-columns: 1fr; } .swimlane-row { grid-template-columns: 150px 1fr; } }
+  @media (prefers-reduced-motion: reduce) { *, .edge.active { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>LumiTracker Architecture &amp; Runtime Dataflow Map</h1>
+    <p>Interactive Engineering Visualization &bull; Python Backend (4 Subsystems) + IPC v1 + Main WPF + OB Observer</p>
+  </div>
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="flow">1. End-to-End Runtime Data Flow</button>
+    <button class="tab-btn" data-tab="logic">2. Static Logic &amp; Module Architecture</button>
+    <button class="tab-btn" data-tab="threads">3. Thread Model &amp; GIL Swimlanes</button>
+    <button class="tab-btn" data-tab="config">4. 3-Spot Configuration &amp; tracked_cards</button>
+    <button class="tab-btn" data-tab="folders">5. Flat Bottom-Up Backend Structure</button>
+    <button class="tab-btn" data-tab="stack">6. M1-M6 Evolution Stack</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ===================== TAB 1: END-TO-END DATA FLOW ===================== -->
+  <section id="tab-flow" class="view active">
+    <div class="toolbar">
+      <span class="toolbar-label">Simulate Scenario:</span>
+      <button class="sim-btn active" data-sim="all">All Paths</button>
+      <button class="sim-btn" data-sim="normal">Normal 60 FPS -> 50 FPS Cap</button>
+      <button class="sim-btn" data-sim="fps24">24 FPS WGC (True Video FPS)</button>
+      <button class="sim-btn" data-sim="pause">Pause &amp; Live Step</button>
+      <button class="sim-btn" data-sim="backpressure">Stderr Burst (Lane 2 DropOldest)</button>
+      <button class="sim-btn" data-sim="fatal">Stop / Fatal Error -> TrackingIncomplete</button>
+      <button class="sim-btn" data-sim="ob">Card Event -> Main UI -> OB</button>
+    </div>
+
+    <div class="flow-layout">
+      <div class="card svg-wrap">
+        <h2>3-Process Runtime Architecture <span class="badge b-cyan">Click any block to inspect</span></h2>
+        <svg class="arch" viewBox="0 0 1120 760" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="#38bdf8"/>
+            </marker>
+            <marker id="arr-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="#a78bfa"/>
+            </marker>
+            <marker id="arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="#34d399"/>
+            </marker>
+            <marker id="arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="#fbbf24"/>
+            </marker>
+            <marker id="arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M0,1 L9,5 L0,9 z" fill="#fb7185"/>
+            </marker>
+          </defs>
+
+          <!-- Process 1 Container: Python Backend -->
+          <rect x="14" y="14" width="1092" height="288" rx="14" fill="#101827" stroke="#2c3e5e" stroke-width="1.5"/>
+          <text x="30" y="38" fill="#38bdf8" font-size="13" font-weight="700">PROCESS 1: PYTHON BACKEND (python.exe -E -B -m watcher.window_watcher init-&lt;sid&gt;.json) &mdash; 4 Subsystems / 5 Python Execution Threads</text>
+
+          <!-- Process 2 Container: Main WPF App -->
+          <rect x="14" y="346" width="1092" height="244" rx="14" fill="#111927" stroke="#364a3e" stroke-width="1.5"/>
+          <text x="30" y="370" fill="#34d399" font-size="13" font-weight="700">PROCESS 2: MAIN WPF APP (LumiTrackerApp.exe &mdash; .NET 8 ThreadPool + WPF UI Dispatcher)</text>
+
+          <!-- Process 3 Container: OB Observer App -->
+          <rect x="14" y="628" width="1092" height="118" rx="14" fill="#161426" stroke="#4c3a6e" stroke-width="1.5"/>
+          <text x="30" y="652" fill="#a78bfa" font-size="13" font-weight="700">PROCESS 3: OBSERVER APP (LumiTrackerOB.exe &mdash; Optional Tournament / OBS Overlay)</text>
+
+          <!-- IPC Boundary Labels -->
+          <text x="275" y="328" fill="#38bdf8" font-size="11.5" font-weight="700">Channel A: stderr (64 KiB Framed NDJSON, contiguous seq=1..N)</text>
+          <text x="745" y="328" fill="#fbbf24" font-size="11.5" font-weight="700">Channel B: 127.0.0.1 TCP Commands (pause/step/status/stop)</text>
+          <text x="415" y="613" fill="#a78bfa" font-size="11.5" font-weight="700">Channel C: TCP (36-byte GUID + 1-byte ack + NDJSON GameEventMessage)</text>
+
+          <!-- EDGES -->
+          <path id="e-win-cap" class="edge" d="M 118 112 L 154 112" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-cyan)"/>
+          <path id="e-cap-mb" class="edge" d="M 326 112 L 360 112" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-cyan)"/>
+          <path id="e-mb-main" class="edge" d="M 520 112 L 554 112" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr-cyan)"/>
+          <path id="e-main-ctx" class="edge" d="M 664 166 L 664 196" stroke="#a78bfa" stroke-width="2" marker-end="url(#arr-purple)"/>
+          <path id="e-ctx-mailer" class="edge" d="M 554 240 L 420 240" stroke="#a78bfa" stroke-width="2" marker-end="url(#arr-purple)"/>
+          <path id="e-ctrl-sess" class="edge" d="M 852 112 L 774 112" stroke="#fbbf24" stroke-width="2" marker-end="url(#arr-amber)"/>
+          <path id="e-ctrl-mailer" class="edge" d="M 960 176 L 960 282 L 420 282 L 420 264" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+
+          <!-- Channel A: Mailer -> PythonBackend -->
+          <path id="e-ch-a" class="edge" d="M 270 284 L 270 390" stroke="#38bdf8" stroke-width="2.4" marker-end="url(#arr-cyan)"/>
+          <!-- Channel B: PythonBackend -> Control -->
+          <path id="e-ch-b" class="edge" d="M 960 390 L 960 178" stroke="#fbbf24" stroke-width="2.2" marker-end="url(#arr-amber)"/>
+
+          <!-- Main App internal edges -->
+          <path id="e-pb-disp" class="edge" d="M 380 442 L 422 442" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)"/>
+          <path id="e-disp-match" class="edge" d="M 608 442 L 650 442" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)"/>
+          <path id="e-match-ui" class="edge" d="M 848 424 L 892 424" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)"/>
+          <path id="e-match-obc" class="edge" d="M 748 492 L 748 518" stroke="#a78bfa" stroke-width="2" marker-end="url(#arr-purple)"/>
+          <path id="e-pw-pb" class="edge" d="M 148 442 L 182 442" stroke="#fbbf24" stroke-width="2" marker-end="url(#arr-amber)"/>
+          <path id="e-disp-pw" class="edge" d="M 515 492 L 515 544 L 86 544 L 86 492" stroke="#38bdf8" stroke-width="1.8" marker-end="url(#arr-cyan)"/>
+
+          <!-- Channel C: OBClient -> OBServer -->
+          <path id="e-ch-c" class="edge" d="M 748 576 L 748 666" stroke="#a78bfa" stroke-width="2.4" marker-end="url(#arr-purple)"/>
+          <path id="e-obs-proxy" class="edge" d="M 622 700 L 552 700" stroke="#a78bfa" stroke-width="2" marker-end="url(#arr-purple)"/>
+          <path id="e-proxy-obui" class="edge" d="M 358 700 L 298 700" stroke="#a78bfa" stroke-width="2" marker-end="url(#arr-purple)"/>
+
+          <!-- NODES: PYTHON -->
+          <g class="node" id="n-game" data-id="game">
+            <rect x="28" y="72" width="90" height="80" rx="9" fill="#182235" stroke="#475569" stroke-width="1.5"/>
+            <text x="73" y="102" text-anchor="middle" fill="#e2e8f0" font-size="12" font-weight="700">Game</text>
+            <text x="73" y="119" text-anchor="middle" fill="#94a3b8" font-size="10.5">HWND</text>
+            <text x="73" y="135" text-anchor="middle" fill="#64748b" font-size="10">24-144 FPS</text>
+          </g>
+
+          <g class="node" id="n-capture" data-id="capture">
+            <rect x="156" y="56" width="170" height="112" rx="10" fill="#152438" stroke="#38bdf8" stroke-width="1.6"/>
+            <text x="241" y="77" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700">(1) Capture Thread</text>
+            <text x="241" y="94" text-anchor="middle" fill="#cbd5e1" font-size="10.5">backend-capture + WGC</text>
+            <text x="241" y="112" text-anchor="middle" fill="#94a3b8" font-size="10">BitBlt: GDI poll @ limit</text>
+            <text x="241" y="128" text-anchor="middle" fill="#94a3b8" font-size="10">WGC: 1.2.0 dedupe + copy</text>
+            <text x="241" y="144" text-anchor="middle" fill="#6ee7b7" font-size="10">No CV / No sleep in WGC</text>
+          </g>
+
+          <g class="node" id="n-mailbox" data-id="mailbox">
+            <rect x="362" y="64" width="158" height="96" rx="10" fill="#1c2138" stroke="#60a5fa" stroke-width="1.6"/>
+            <text x="441" y="86" text-anchor="middle" fill="#93c5fd" font-size="12" font-weight="700">FrameMailbox</text>
+            <text x="441" y="103" text-anchor="middle" fill="#cbd5e1" font-size="10.5">1-Slot Latest-Wins</text>
+            <text x="441" y="120" text-anchor="middle" fill="#94a3b8" font-size="10">Atomic FramePacket</text>
+            <text x="441" y="136" text-anchor="middle" fill="#94a3b8" font-size="10">(frame, w, h, gen)</text>
+            <text x="441" y="151" text-anchor="middle" fill="#fbbf24" font-size="10">dropped_frames counter</text>
+          </g>
+
+          <g class="node" id="n-main" data-id="main">
+            <rect x="556" y="56" width="218" height="110" rx="10" fill="#172434" stroke="#34d399" stroke-width="1.6"/>
+            <text x="665" y="77" text-anchor="middle" fill="#34d399" font-size="12" font-weight="700">(2) MainLoop &amp; Engine</text>
+            <text x="665" y="94" text-anchor="middle" fill="#cbd5e1" font-size="10.5">FramePacer @ frame_limit</text>
+            <text x="665" y="111" text-anchor="middle" fill="#94a3b8" font-size="10">WaitConsumePermit (0% paused)</text>
+            <text x="665" y="127" text-anchor="middle" fill="#94a3b8" font-size="10">OnPacketArrived (atomic gen+size)</text>
+            <text x="665" y="143" text-anchor="middle" fill="#6ee7b7" font-size="10">FrameManager -> Tasks (OpenCV/Annoy)</text>
+          </g>
+
+          <g class="node" id="n-ctx" data-id="ctx">
+            <rect x="556" y="198" width="218" height="86" rx="10" fill="#1e1b36" stroke="#a78bfa" stroke-width="1.6"/>
+            <text x="665" y="218" text-anchor="middle" fill="#c4b5fd" font-size="12" font-weight="700">RuntimeContext Typed API</text>
+            <text x="665" y="236" text-anchor="middle" fill="#6ee7b7" font-size="10.5">EmitEvent(EGameEvent, **kw) -> L1</text>
+            <text x="665" y="252" text-anchor="middle" fill="#38bdf8" font-size="10.5">EmitTelemetry(LogFps, fps) -> L2</text>
+            <text x="665" y="268" text-anchor="middle" fill="#94a3b8" font-size="10.5">LogDebug/Info/Warning/Error -> L2</text>
+          </g>
+
+          <g class="node" id="n-mailer" data-id="mailer">
+            <rect x="130" y="196" width="290" height="88" rx="10" fill="#1a1d35" stroke="#a78bfa" stroke-width="1.6"/>
+            <text x="275" y="216" text-anchor="middle" fill="#c4b5fd" font-size="12" font-weight="700">(3) Mailer: ProtocolWriter</text>
+            <text x="275" y="233" text-anchor="middle" fill="#cbd5e1" font-size="10.5">Thread: backend-event-writer (daemon)</text>
+            <text x="275" y="249" text-anchor="middle" fill="#6ee7b7" font-size="10">Lane 1 (Reliable 512+16): event/ack/lifecycle</text>
+            <text x="275" y="264" text-anchor="middle" fill="#fbbf24" font-size="10">Lane 2 (DropOldest 256): telemetry/diag</text>
+            <text x="275" y="278" text-anchor="middle" fill="#38bdf8" font-size="10">Assigns contiguous seq=1..N at write time</text>
+          </g>
+
+          <g class="node" id="n-control" data-id="control">
+            <rect x="854" y="56" width="232" height="120" rx="10" fill="#261f16" stroke="#fbbf24" stroke-width="1.6"/>
+            <text x="970" y="77" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="700">(4) Control &amp; Session</text>
+            <text x="970" y="94" text-anchor="middle" fill="#cbd5e1" font-size="10.5">backend-command-reader + commands</text>
+            <text x="970" y="111" text-anchor="middle" fill="#94a3b8" font-size="10">BoundedCommandQueue (256 / 1 MiB)</text>
+            <text x="970" y="127" text-anchor="middle" fill="#94a3b8" font-size="10">SessionController (terminal owner)</text>
+            <text x="970" y="143" text-anchor="middle" fill="#fde68a" font-size="10">Flush(0.1s) on status; control headroom</text>
+            <text x="970" y="159" text-anchor="middle" fill="#fb7185" font-size="10">Shared 1.2s shutdown deadline</text>
+          </g>
+
+          <!-- NODES: MAIN WPF -->
+          <g class="node" id="n-pw" data-id="pw">
+            <rect x="28" y="392" width="120" height="100" rx="10" fill="#221e16" stroke="#fbbf24" stroke-width="1.5"/>
+            <text x="88" y="415" text-anchor="middle" fill="#fde68a" font-size="12" font-weight="700">ProcessWatcher</text>
+            <text x="88" y="433" text-anchor="middle" fill="#94a3b8" font-size="10">HWND poll loop</text>
+            <text x="88" y="449" text-anchor="middle" fill="#94a3b8" font-size="10">LOG_INTERVAL snap</text>
+            <text x="88" y="465" text-anchor="middle" fill="#6ee7b7" font-size="10">OnLogFPS / count</text>
+            <text x="88" y="481" text-anchor="middle" fill="#94a3b8" font-size="10">init-&lt;sid&gt;.json</text>
+          </g>
+
+          <g class="node" id="n-pb" data-id="pb">
+            <rect x="184" y="392" width="196" height="100" rx="10" fill="#142430" stroke="#38bdf8" stroke-width="1.6"/>
+            <text x="282" y="414" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700">PythonBackend</text>
+            <text x="282" y="431" text-anchor="middle" fill="#cbd5e1" font-size="10">ReadStderrAsync (64 KiB)</text>
+            <text x="282" y="447" text-anchor="middle" fill="#94a3b8" font-size="10">SessionProtocolTracker</text>
+            <text x="282" y="463" text-anchor="middle" fill="#fb7185" font-size="10">Fatal error -> Incomplete</text>
+            <text x="282" y="479" text-anchor="middle" fill="#6ee7b7" font-size="10">StopAsync(2s) drains first</text>
+          </g>
+
+          <g class="node" id="n-disp" data-id="disp">
+            <rect x="424" y="392" width="184" height="100" rx="10" fill="#152624" stroke="#34d399" stroke-width="1.6"/>
+            <text x="516" y="414" text-anchor="middle" fill="#34d399" font-size="12" font-weight="700">BoundedEventDispatcher</text>
+            <text x="516" y="432" text-anchor="middle" fill="#cbd5e1" font-size="10">2 .NET Channels:</text>
+            <text x="516" y="448" text-anchor="middle" fill="#6ee7b7" font-size="10">Gameplay (ordered reliable)</text>
+            <text x="516" y="464" text-anchor="middle" fill="#38bdf8" font-size="10">Telemetry (DropOldest)</text>
+            <text x="516" y="480" text-anchor="middle" fill="#94a3b8" font-size="10">2 ConsumeAsync workers</text>
+          </g>
+
+          <g class="node" id="n-match" data-id="match">
+            <rect x="652" y="392" width="196" height="100" rx="10" fill="#152824" stroke="#34d399" stroke-width="1.6"/>
+            <text x="750" y="414" text-anchor="middle" fill="#34d399" font-size="12" font-weight="700">MainMatchService</text>
+            <text x="750" y="432" text-anchor="middle" fill="#cbd5e1" font-size="10">MatchEventCoordinator</text>
+            <text x="750" y="448" text-anchor="middle" fill="#fde68a" font-size="10">Single InitialDeck producer</text>
+            <text x="750" y="464" text-anchor="middle" fill="#94a3b8" font-size="10">MatchSessionState + Tracked</text>
+            <text x="750" y="480" text-anchor="middle" fill="#6ee7b7" font-size="10">Off-UI SaveAfterAsync I/O</text>
+          </g>
+
+          <g class="node" id="n-ui" data-id="ui">
+            <rect x="894" y="392" width="192" height="184" rx="10" fill="#1b2236" stroke="#60a5fa" stroke-width="1.6"/>
+            <text x="990" y="416" text-anchor="middle" fill="#93c5fd" font-size="12" font-weight="700">WPF UI Dispatcher</text>
+            <text x="990" y="434" text-anchor="middle" fill="#cbd5e1" font-size="10">Single STA UI Thread</text>
+            <text x="990" y="456" text-anchor="middle" fill="#94a3b8" font-size="10">DeckWindowViewModel</text>
+            <text x="990" y="474" text-anchor="middle" fill="#94a3b8" font-size="10">DeckViewModel / History</text>
+            <text x="990" y="492" text-anchor="middle" fill="#94a3b8" font-size="10">StartViewModel / Settings</text>
+            <text x="990" y="510" text-anchor="middle" fill="#94a3b8" font-size="10">WindowSnapper Overlay</text>
+            <text x="990" y="534" text-anchor="middle" fill="#fde68a" font-size="10">SendCommandAsync -> Ch B</text>
+            <text x="990" y="556" text-anchor="middle" fill="#6ee7b7" font-size="10">State updates on UI Dispatcher</text>
+          </g>
+
+          <g class="node" id="n-obc" data-id="obc">
+            <rect x="652" y="520" width="196" height="56" rx="9" fill="#201a36" stroke="#a78bfa" stroke-width="1.5"/>
+            <text x="750" y="543" text-anchor="middle" fill="#c4b5fd" font-size="12" font-weight="700">OBClientService</text>
+            <text x="750" y="561" text-anchor="middle" fill="#94a3b8" font-size="10">Bounded Channel -> TCP Ch C</text>
+          </g>
+
+          <!-- NODES: OB APP -->
+          <g class="node" id="n-obs" data-id="obs">
+            <rect x="624" y="668" width="248" height="64" rx="9" fill="#211938" stroke="#a78bfa" stroke-width="1.6"/>
+            <text x="748" y="692" text-anchor="middle" fill="#c4b5fd" font-size="12" font-weight="700">OBServerService</text>
+            <text x="748" y="711" text-anchor="middle" fill="#94a3b8" font-size="10">GUID handshake + FramedNdjsonReader</text>
+          </g>
+
+          <g class="node" id="n-proxy" data-id="proxy">
+            <rect x="360" y="668" width="190" height="64" rx="9" fill="#211938" stroke="#a78bfa" stroke-width="1.5"/>
+            <text x="455" y="692" text-anchor="middle" fill="#c4b5fd" font-size="12" font-weight="700">OBGameWatcherProxy</text>
+            <text x="455" y="711" text-anchor="middle" fill="#94a3b8" font-size="10">Decoupled (no Watcher ref)</text>
+          </g>
+
+          <g class="node" id="n-obui" data-id="obui">
+            <rect x="36" y="668" width="260" height="64" rx="9" fill="#1c2236" stroke="#60a5fa" stroke-width="1.5"/>
+            <text x="166" y="692" text-anchor="middle" fill="#93c5fd" font-size="12" font-weight="700">OB UI + Async OBS File Writer</text>
+            <text x="166" y="711" text-anchor="middle" fill="#94a3b8" font-size="10">LumiTracker.UI DeckWindow + off-UI disk write</text>
+          </g>
+        </svg>
+      </div>
+
+      <aside class="card inspector-box">
+        <h2>Component Inspector</h2>
+        <div id="scenario-box" class="scenario-banner">
+          <strong>All Paths Overview</strong>
+          Click a scenario button above to trace active paths, or click any box in the diagram to inspect its exact files, threads, queues, and preserved M5 invariants and M6 module ownership.
+        </div>
+        <div id="inspector-content">
+          <h3>Quick Highlights</h3>
+          <ul class="detail-list">
+            <li><strong>Zero shared CV/UI coupling:</strong> Python backend never touches WPF; OB never references <code>LumiTracker.Watcher</code>.</li>
+            <li><strong>Bounded queues everywhere:</strong> 1-slot <code>FrameMailbox</code>, 2-lane Python mailer, 256-item command queue, C# 2-channel dispatcher, OB client channel.</li>
+            <li><strong>Contiguous sequence safety:</strong> <code>seq</code> is assigned only at wire write time inside <code>backend-event-writer</code> after Lane 2 drops.</li>
+            <li><strong>Deterministic replay preserved:</strong> <code>SyntheticFrameSource</code> and Stage 1A bypass live mailbox drops for deterministic corpus replay (human ground-truth acceptance remains pending).</li>
+          </ul>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+
+  <!-- Static dependencies and recognition logic are independent of live scheduling. -->
+  <section id="tab-logic" class="view">
+    <div class="toolbar" aria-label="Static architecture view">
+      <span class="toolbar-label">Explore:</span>
+      <button class="logic-choice active" data-logic="projects">C# 8-Project Dependencies</button>
+      <button class="logic-choice" data-logic="recognition">Python Recognition &amp; FSM</button>
+    </div>
+    <div class="logic-layout">
+      <div>
+        <div class="card logic-panel" id="logic-projects">
+          <h2>C# Dependency DAG <span class="badge b-green">Core references Config only</span></h2>
+          <p class="detail-kv">Arrows point from dependency to consumer. Dashed edges show additional direct references. Select a project to highlight all its direct relationships.</p>
+          <div class="svg-wrap"><svg id="project-graph" class="logic-svg" viewBox="0 0 1020 560" role="img" aria-label="Eight project dependency graph"></svg></div>
+          <h3>Inside LumiTracker.Core</h3>
+          <p class="detail-kv">Pure domain and protocol code; no WPF or Watcher dependency. Select a subsystem for its contracts and responsibilities.</p>
+          <div class="pill-grid" id="core-subsystems"></div>
+        </div>
+        <div class="card logic-panel" id="logic-recognition" hidden>
+          <h2>Python Recognition Pipeline &amp; Match FSM <span class="badge b-amber">Conceptual view</span></h2>
+          <p class="detail-kv">Per frame, <code>FrameManager</code> ticks the detectors collected by the active match state, evaluates <code>state.Next()</code>, and updates <code>MatchState</code>. Detectors are grouped by role so this view stays stable as individual CV tasks evolve.</p>
+          <div class="svg-wrap"><svg id="recognition-graph" class="logic-svg" viewBox="0 0 1080 620" role="img" aria-label="Recognition engine, match lifecycle FSM, detector roles and CV primitives"></svg></div>
+        </div>
+      </div>
+      <aside class="card inspector-box">
+        <h2>Module Inspector</h2>
+        <div id="logic-inspector" aria-live="polite"></div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===================== TAB 3: THREAD MODEL & GIL ===================== -->
+  <section id="tab-threads" class="view">
+    <div class="card" style="margin-bottom: 16px;">
+      <h2>Thread Model &amp; GIL Swimlanes (Illustrative Scheduling at a 50 FPS Cap)</h2>
+      <p style="font-size:13px; color:var(--muted);">
+        Native capture, OpenCV/Annoy computation, and blocking I/O/waits can run while the GIL is released; Python state and queue operations acquire it. Lanes illustrate possible overlap, not measured durations or fixed CPU affinity. Five Python execution threads comprise the calling MainLoop and four named workers; WGC also owns native callback threads.
+      </p>
+      <div class="legend">
+        <span><i style="background:rgba(52,211,153,0.4);border:1px solid var(--green)"></i>Native C/C++/Rust / OS (GIL Released!)</span>
+        <span><i style="background:rgba(167,139,250,0.4);border:1px solid var(--purple)"></i>Python Glue (Holds GIL briefly)</span>
+        <span><i style="background:rgba(56,189,248,0.35);border:1px solid var(--cyan)"></i>Socket / Pipe I/O (GIL Released!)</span>
+        <span><i style="background:rgba(148,163,184,0.2);border:1px dashed #64748b"></i>Condition Wait / Pacer Sleep (0% CPU)</span>
+        <span><i style="background:rgba(251,191,36,0.35);border:1px solid var(--amber)"></i>.NET 8 ThreadPool / UI Dispatcher</span>
+      </div>
+
+      <div class="swim-scroll">
+      <div class="swimlane-row">
+        <div class="swim-label" style="color:var(--cyan)">1. backend-capture / WGC<span>Producer / native callback (core illustrative)</span></div>
+        <div class="swim-bar-track">
+          <div class="seg seg-native" style="left:1%;width:18%">WGC / BitBlt (No GIL)</div>
+          <div class="seg seg-py" style="left:19.5%;width:5%">Copy+Put</div>
+          <div class="seg seg-sleep" style="left:25%;width:24%">Wait next OS frame / poll</div>
+          <div class="seg seg-native" style="left:50%;width:18%">WGC / BitBlt (No GIL)</div>
+          <div class="seg seg-py" style="left:68.5%;width:5%">Put</div>
+          <div class="seg seg-sleep" style="left:74%;width:25%">Wait next OS frame</div>
+        </div>
+      </div>
+
+      <div class="swimlane-row">
+        <div class="swim-label" style="color:var(--green)">2. MainLoop (Engine)<span>Main calling thread (core illustrative)</span></div>
+        <div class="swim-bar-track">
+          <div class="seg seg-sleep" style="left:1%;width:23%">Pop() wait</div>
+          <div class="seg seg-py" style="left:24.5%;width:4%">Admit</div>
+          <div class="seg seg-native" style="left:29%;width:24%">OpenCV + Annoy C++ (No GIL)</div>
+          <div class="seg seg-py" style="left:53.5%;width:4%">Emit</div>
+          <div class="seg seg-sleep" style="left:58%;width:15%">FramePacer sleep</div>
+          <div class="seg seg-py" style="left:73.5%;width:4%">Admit</div>
+          <div class="seg seg-native" style="left:78%;width:21%">OpenCV + Annoy (No GIL)</div>
+        </div>
+      </div>
+
+      <div class="swimlane-row">
+        <div class="swim-label" style="color:var(--purple)">3. backend-event-writer<span>Named writer thread (core illustrative)</span></div>
+        <div class="swim-bar-track">
+          <div class="seg seg-sleep" style="left:1%;width:56%">Wait Lane 1 / Lane 2</div>
+          <div class="seg seg-py" style="left:57.5%;width:5%">seq+JSON</div>
+          <div class="seg seg-io" style="left:63%;width:12%">stderr write+flush</div>
+          <div class="seg seg-sleep" style="left:75.5%;width:23.5%">Wait next message</div>
+        </div>
+      </div>
+
+      <div class="swimlane-row">
+        <div class="swim-label" style="color:var(--amber)">4. backend-command-reader<span>&amp; backend-commands</span></div>
+        <div class="swim-bar-track">
+          <div class="seg seg-io" style="left:1%;width:40%">TCP recv() blocked (No GIL)</div>
+          <div class="seg seg-py" style="left:41.5%;width:7%">Handle</div>
+          <div class="seg seg-io" style="left:49%;width:50%">TCP recv() blocked (responsive @ 0 FPS)</div>
+        </div>
+      </div>
+
+      <div class="swimlane-row" style="border-bottom:none;">
+        <div class="swim-label" style="color:var(--amber)">5. C# Main &amp; OB (.NET 8)<span>ThreadPool + STA UI</span></div>
+        <div class="swim-bar-track">
+          <div class="seg seg-sleep" style="left:1%;width:68%">ReadStderrAsync awaiting BaseStream</div>
+          <div class="seg seg-cs" style="left:69.5%;width:11%">Track+Dispatch</div>
+          <div class="seg seg-cs" style="left:81%;width:9%">Coordinator</div>
+          <div class="seg seg-cs" style="left:90.5%;width:8.5%">UI + OB</div>
+        </div>
+      </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Thread Inventory, Locks, Queues &amp; Shutdown Ownership</h2>
+      <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>Process / Thread</th>
+            <th>Primary File(s)</th>
+            <th>Queue / Sync Primitive</th>
+            <th>Key M5 Safety Invariant</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>backend-capture</code> (+ WGC Rust)</td>
+            <td><code>main_loop.py</code>, <code>bit_blt.py</code>, <code>windows_capture.py</code></td>
+            <td><code>FrameMailbox</code> (1-slot <code>Condition</code>), <code>stop_event</code></td>
+            <td>WGC copies cropped buffer &amp; dedupes 1.2.0 double callback; GDI handles freed only on owning thread or confirmed join.</td>
+          </tr>
+          <tr>
+            <td><code>MainLoop</code> (Coordinator thread)</td>
+            <td><code>main_loop.py</code>, <code>protocol/session.py</code>, <code>engine/frame_manager.py</code></td>
+            <td><code>SessionController.lock</code>, <code>frame_lock</code>, <code>_permit_cond</code>, <code>FramePacer</code></td>
+            <td>Atomic <code>OnPacketArrived(packet)</code> checks state, <code>packet.generation &gt; step_min_generation</code>, and size under lock; ~0% CPU when paused.</td>
+          </tr>
+          <tr>
+            <td><code>backend-event-writer</code> (daemon)</td>
+            <td><code>protocol/mailer.py</code></td>
+            <td>Lane 1 (512 + 16 control headroom) + Lane 2 (256 <code>DropOldest</code>)</td>
+            <td>Sole <code>seq</code> assigner at write time; pre-validates Lane 1; never holds queue lock across I/O; drains within <code>1.2s</code> shared deadline.</td>
+          </tr>
+          <tr>
+            <td><code>backend-command-reader</code> &amp; <code>backend-commands</code></td>
+            <td><code>protocol/framing.py</code>, <code>protocol/command_server.py</code>, <code>protocol/session.py</code></td>
+            <td><code>BoundedCommandQueue</code> (256 items / 1 MiB)</td>
+            <td>64 KiB pre-accumulation framing; <code>status</code> runs non-locked <code>Flush(0.1s)</code> before caching counters; rejects mutating commands during <code>_stopping</code>.</td>
+          </tr>
+          <tr>
+            <td>C# <code>PythonBackend</code> workers (3 Tasks)</td>
+            <td><code>LumiTracker.Watcher/PythonBackend.cs</code></td>
+            <td><code>BoundedEventDispatcher</code> (2 <code>Channel&lt;ProtocolEnvelope&gt;</code>)</td>
+            <td><code>StopAsync(2s)</code> drains buffered stderr/channels before <code>Kill()</code>; post-ready fatal <code>lifecycle:error</code> sets <code>TrackingIncomplete</code>.</td>
+          </tr>
+          <tr>
+            <td>C# WPF UI Dispatcher (Main &amp; OB)</td>
+            <td><code>MainMatchService.cs</code>, <code>DeckWindowViewModel.cs</code></td>
+            <td><code>Dispatcher.InvokeAsync</code> + off-UI serialized disk tasks</td>
+            <td>Duel records and OBS assets use serialized background writes; shutdown flushes pending writes; <code>MatchEventCoordinator</code> guarantees <code>InitialDeck</code> causal ordering.</td>
+          </tr>
+        </tbody>
+      </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== TAB 4: 3-SPOT CONFIG & TRACKED_CARDS ===================== -->
+  <section id="tab-config" class="view">
+    <div class="card" style="margin-bottom:16px;">
+      <h2>3-Spot Configuration Ownership (32 Original Keys -> Clean Zero-Leak Separation)</h2>
+      <p style="font-size:13px; color:var(--muted);">
+        Runtime Python <strong>never reads <code>assets/config.json</code></strong>. The single shared runtime value (<code>LOG_INTERVAL</code>) is resolved once per session in C# <code>ProcessWatcher</code> and forwarded through <code>init-&lt;session_id&gt;.json</code>.
+      </p>
+      <div class="grid-3" style="margin-top:14px;">
+        <div class="card" style="background:var(--panel-2);">
+          <h2>1. Frontend / App Defaults <span class="badge b-green">19 keys</span></h2>
+          <p class="detail-kv">File: <code>assets/config.json</code> (shipped in <code>Package-Patch</code>)</p>
+          <h3>User Preference Defaults (15)</h3>
+          <div class="pill-grid">
+            <span class="pill">proc_watch_interval</span><span class="pill">lang</span><span class="pill">closing_behavior</span>
+            <span class="pill">theme</span><span class="pill">client_type</span><span class="pill">capture_type</span>
+            <span class="pill">show_ui_outside</span><span class="pill">show_closing_dialog</span>
+            <span class="pill">check_updates_on_startup</span><span class="pill">subscribe_to_beta_updates</span>
+            <span class="pill">update_retries</span><span class="pill">deck_window_width_ratio</span>
+            <span class="pill">deck_window_height_ratio</span><span class="pill">ob_host</span><span class="pill">ob_port</span>
+          </div>
+          <h3>Shared with Python via init.json (1)</h3>
+          <div class="pill-grid">
+            <span class="pill shared">LOG_INTERVAL (0.1..3600, default 10)</span>
+          </div>
+          <h3>App Constants via AppConstants.cs (3)</h3>
+          <div class="pill-grid">
+            <span class="pill const">update_feeds</span><span class="pill const">notices_url</span><span class="pill const">tracked_cards</span>
+          </div>
+        </div>
+
+        <div class="card" style="background:var(--panel-2);">
+          <h2>2. Python Runtime Internal <span class="badge b-purple">11 original keys</span></h2>
+          <p class="detail-kv">File: <code>watcher/config.py</code> (<code>INTERNAL_DEFAULTS</code>)</p>
+          <h3>CV, Pacing &amp; Database Constants (11)</h3>
+          <div class="pill-grid">
+            <span class="pill py">frame_limit (50)</span>
+            <span class="pill py">feature_crop_box0</span><span class="pill py">feature_crop_box1</span><span class="pill py">feature_crop_box2</span>
+            <span class="pill py">feature_image_size</span>
+            <span class="pill py">database_dir</span><span class="pill py">db_filename</span>
+            <span class="pill py">hash_size (10)</span><span class="pill py">threshold (26)</span>
+            <span class="pill py">strict_threshold (19)</span><span class="pill py">ann_metric ("hamming")</span>
+          </div>
+          <h3>Dev Defaults + Fallback (5)</h3>
+          <div class="pill-grid">
+            <span class="pill">DEBUG=False</span><span class="pill">DEBUG_SAVE=False</span>
+            <span class="pill">debug_dir="temp"</span><span class="pill">cards_dir="cards"</span>
+            <span class="pill shared">LOG_INTERVAL=10</span>
+          </div>
+          <p class="detail-kv" style="margin-top:10px;">
+            Precedence: <code>INTERNAL_DEFAULTS</code> &rarr; <code>base_config_path</code> (tests) &rarr; <code>user_config_path</code> (local dev override) &rarr; <code>overrides</code> (C# <code>log_interval</code>). Stage 1A passes <code>user_config_path=None</code>.
+          </p>
+        </div>
+
+        <div class="card" style="background:var(--panel-2);">
+          <h2>3. Offline Build Only <span class="badge b-rose">2 keys</span></h2>
+          <p class="detail-kv">File: <code>agent/scripts/build_database.py</code> (never shipped)</p>
+          <h3>Offline Index Build Defaults (2)</h3>
+          <div class="pill-grid">
+            <span class="pill off">ann_n_trees: DEFAULT_ANN_N_TREES = 20</span>
+            <span class="pill off">assets_dir: --assets-dir ("./assets")</span>
+          </div>
+          <h3>What is <code>tracked_cards</code>?</h3>
+          <p class="detail-kv" style="color:#cbd5e1;">
+            The 6 special "created-in-deck" token cards displayed in the separate <strong>Tracked Cards</strong> panel (Main + OB):
+          </p>
+          <ul class="detail-list">
+            <li><code>CalledInForCleanup</code> (清理工作)</li>
+            <li><code>UnderseaTreasure</code> (海底宝藏)</li>
+            <li><code>AwakenMyKindred</code> (唤醒眷属)</li>
+            <li><code>ForbiddenKnowledge</code> (禁忌知识)</li>
+            <li><code>BonecrunchersEnergyBlock</code> (噬骸能量块)</li>
+            <li><code>TaroumarusSavings</code> (太郎丸的存款)</li>
+          </ul>
+          <p class="detail-kv" style="margin-top:8px;">
+            <strong>User-configurable?</strong> No &mdash; game-rule constant read by <code>AppConstants.cs</code> (with compiled fallback), never saved into user's <code>user config/config.json</code>.
+          </p>
+        </div>
+      </div>
+    </div>
+    <div class="card">
+      <h2>tracked_cards: Published Rule Constant to Main &amp; OB</h2>
+      <div class="config-chain">
+        <code>assets/config.json: tracked_cards</code><span>&rarr;</span>
+        <code>LumiTracker.Config/AppConstants.cs</code><span>&rarr;</span>
+        <code>LumiTracker.Core/State/MatchSessionState.cs</code><span>&rarr;</span>
+        <code>LumiTracker.UI/ViewModels/Windows/DeckWindowViewModel.cs</code>
+      </div>
+      <p class="detail-kv" style="margin-top:12px">MyCreateDeck and MyDrawn update the filtered TrackedCards collection. Main and OB share the presentation state behavior. The whitelist is a game rule, not a user preference. The 32 original keys count each ownership location once; developer defaults and LOG_INTERVAL's Python fallback are additional support values.</p>
+    </div>
+  </section>
+
+  <!-- ===================== TAB 5: FLAT BOTTOM-UP BACKEND STRUCTURE ===================== -->
+  <section id="tab-folders" class="view">
+    <div class="card">
+      <h2>Flat Bottom-Up Backend Structure <span class="badge b-green">Final M6</span></h2>
+      <p class="detail-kv">All paths below are relative to <code>src/LumiTracker.Watcher/watcher/</code>. Runtime packages remain one level deep. Layers describe responsibilities; injected collaborators cross layers without relocating recognition primitives.</p>
+      <div class="layer-stack"><div class="layer l4"><div class="layer-title"><span>Layer 4: Game-Engine Entrypoint</span><span class="badge b-cyan">Composition</span></div><div class="layer-files"><span class="fchip">main_loop.py (CapturePipeline.MainLoop + backend-capture)</span><span class="fchip">window_watcher.py (CLI composition root)</span></div></div><div class="layer l3"><div class="layer-title"><span>Layer 3: Pure Recognition Logic</span><span class="badge b-cyan">Domain</span></div><div class="layer-files"><span class="fchip">engine/{frame_manager,match_state,task_registry}.py</span><span class="fchip">states/{base,game_not_started,starting_hand,action_phase,nature_and_wisdom}.py</span><span class="fchip">tasks/{base,card_back,card_flow,card_played,card_select,characters,game_over,game_phase,game_start,round}.py</span><span class="fchip">feature.py</span><span class="fchip">stream_filter.py</span><span class="fchip">regions.py</span></div></div><div class="layer l2"><div class="layer-title"><span>Layer 2: OS Drivers & Read-Only DB</span><span class="badge b-cyan">Platform</span></div><div class="layer-files"><span class="fchip">capture/{base,bit_blt,windows_capture,synthetic,preprocess}.py</span><span class="fchip">db/runtime.py (CardDatabase)</span></div></div><div class="layer l1"><div class="layer-title"><span>Layer 1: Messaging & IPC Transport</span><span class="badge b-cyan">Bounded delivery</span></div><div class="layer-files"><span class="fchip">mailbox.py (FramePacket / FrameMailbox)</span><span class="fchip">protocol/schema.py (Envelope / InitConfig / SequenceTracker)</span><span class="fchip">protocol/framing.py (FramedNdjsonReader)</span><span class="fchip">protocol/mailer.py (ProtocolWriter)</span><span class="fchip">protocol/command_server.py (BoundedCommandQueue / CommandServer)</span><span class="fchip">protocol/session.py (SessionController)</span></div></div><div class="layer l0"><div class="layer-title"><span>Layer 0: Base Primitives & Config</span><span class="badge b-cyan">Foundation</span></div><div class="layer-files"><span class="fchip">config.py</span><span class="fchip">context.py</span><span class="fchip">clock.py</span><span class="fchip">enums.py</span><span class="fchip">_enums_gen.py</span><span class="fchip">image_io.py</span><span class="fchip">pacer.py (FramePacer / kernel32 / winmm)</span><span class="fchip">database.py (preserved CLI shim)</span></div></div></div>
+      <div class="scenario-banner" style="margin-top:14px;margin-bottom:0">
+        <strong>Ownership boundaries</strong>
+        <code>capture/</code> contains drivers and preprocessing; <code>main_loop.py</code> owns live scheduling.
+        The shared timer DLL objects live in <code>pacer.py</code>. Offline builds delegate through
+        <code>python -m watcher.database</code> to <code>agent/scripts/build_database.py</code>.
+        Recognition thresholds, generated IDs, regions, v1 payloads, and runtime package layout remain unchanged.
+      </div>
+    </div>
+  </section>
+
+
+  <!-- ===================== TAB 6: M1-M6 EVOLUTION STACK ===================== -->
+  <section id="tab-stack" class="view">
+    <div class="card">
+      <p class="detail-kv">M6 follows M5 on the same worktree branch. Infrastructure completion is separate from human ground-truth review, idle-host benchmark review, and maintainer acceptance. See <a href="openspec/backend-optimization-roadmap.md" style="color:var(--cyan)">the roadmap</a>.</p>
+      <h2>M1-M6 Evolution Stack (<code>develop @ cbffdf8</code> Untouched)</h2>
+      <div class="pr-stack" style="margin-top:12px;">
+        <div class="pr-node base">
+          <div><code>develop</code> <span class="badge b-amber">cbffdf8</span></div>
+          <div>Untouched production baseline &bull; Step 0 171-case Stage 1A benchmark recorded (138.63s total video)</div>
+          <div><span class="badge b-green">Frozen Base</span></div>
+        </div>
+        <div class="pr-node">
+          <div><code>refactor/m1-foundation</code> <span class="badge b-cyan">197053b</span></div>
+          <div><code>LumiTracker.Core</code> / <code>LumiTracker.UI</code> / <code>LumiTracker.Tests</code> (<code>UseWPF=false</code>), <code>AppEnvironment</code>/<code>IAppPaths</code>, published-defaults config, <code>cicd/verify.ps1</code>, <code>--smoke-resources</code></div>
+          <div><span class="badge b-green">Historical milestone</span></div>
+        </div>
+        <div class="pr-node">
+          <div><code>refactor/m2-backend-ipc</code> <span class="badge b-cyan">86040da</span></div>
+          <div>Frozen v1 NDJSON protocol + golden byte vectors, Python <code>RuntimeContext</code>/<code>TaskRegistry</code>/read-only DB, C# 64 KiB reader, <code>MatchEventCoordinator</code> (single <code>InitialDeck</code>), OB protocol decoupling</div>
+          <div><span class="badge b-green">Historical milestone</span></div>
+        </div>
+        <div class="pr-node">
+          <div><code>refactor/m3-wpf-ob</code> <span class="badge b-cyan">a0fcff7</span></div>
+          <div>Shared WPF controls/themes in <code>LumiTracker.UI</code>, decoupled <code>LumiTracker.OB</code> (zero <code>Watcher</code>/<code>LumiTracker</code> refs), off-UI serialized duel-record persistence &amp; shutdown flush</div>
+          <div><span class="badge b-green">Historical milestone</span></div>
+        </div>
+        <div class="pr-node">
+          <div><code>refactor/m4-features-tools</code> <span class="badge b-cyan">e92f07d</span></div>
+          <div>Phase 2A-lite transactional updater (<code>.update.lock</code>, atomic INI swap, rollback), transactional card scripts (<code>--dry-run</code>), <code>v1.3.14</code> Upgrade Artifact &amp; Extract Gate (10.86 MB Patch-only)</div>
+          <div><span class="badge b-green">Historical milestone</span></div>
+        </div>
+        <div class="pr-node">
+          <div><code>refactor/m5-backend-threading-config</code> <span class="badge b-purple">6d96358</span></div>
+          <div>3-spot config separation (19 frontend / 11 Python internal / 2 offline), unified <code>Capture</code> &rarr; <code>FrameMailbox</code> &rarr; <code>MainLoop</code>, WGC 1.2.0 dedupe, async 2-lane <code>ProtocolWriter</code> mailer, typed <code>EmitEvent</code>/<code>EmitTelemetry</code>, C# graceful drain &amp; fatal <code>TrackingIncomplete</code></div>
+          <div><span class="badge b-cyan">M5 Implemented</span></div>
+        </div>
+        <div class="pr-node m6">
+          <div><code>m6-ergonomics-polish</code> <span class="badge b-cyan">M6</span></div>
+          <div>Core-owned <code>ITrackingIntegritySource</code> + <code>MatchEventCoordinator.ObserveIntegrity</code>, normal non-WPF test references, flat Python runtime modules, split framing/mailer/command server, this architecture map, and human verification shortcuts.</div>
+          <div><span class="badge b-cyan">M6 Implemented</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const NODES = {
+  game: {
+    title: "Target Game Window (HWND)",
+    files: "External OS Window (YuanShen / GenshinImpact / Cloud / WeMeet)",
+    thread: "Game Process",
+    bullets: [
+      "Renders anywhere from 0 FPS (minimized/static) to 24-144 FPS.",
+      "Discovered by C# ProcessWatcher via EnumWindows + largest client rect."
+    ]
+  },
+  capture: {
+    title: "(1) Capture Subsystem",
+    files: "watcher/main_loop.py, watcher/pacer.py, watcher/capture/{bit_blt,windows_capture,base}.py",
+    thread: "backend-capture (+ Rust WGC callback thread)",
+    bullets: [
+      "BitBlt: polls Win32 GDI at frame_limit with balanced FramePacer; skips minimized windows; frees GDI handles only on owning thread or confirmed join.",
+      "WindowsCapture: dedupes pinned 1.2.0 wheel's padded-row double callback (frame is self._last_wgc_frame), copies cropped frame to owned memory, captures callback exceptions, never sleeps or runs CV in callback."
+    ]
+  },
+  mailbox: {
+    title: "1-Slot FrameMailbox",
+    files: "watcher/mailbox.py",
+    thread: "Lock + Condition shared between Capture & MainLoop",
+    bullets: [
+      "Stores immutable FramePacket(frame, width, height, generation) so pixels and geometry are atomically bound.",
+      "Non-blocking O(1) overwrite increments dropped_frames when capture outruns MainLoop.",
+      "Pop(min_generation, stop_event) clears slot atomically and wakes immediately on stop."
+    ]
+  },
+  main: {
+    title: "(2) MainLoop & Recognition Engine",
+    files: "watcher/main_loop.py, watcher/pacer.py, watcher/engine/frame_manager.py, watcher/states/*, watcher/tasks/*",
+    thread: "Coordinator / MainLoop thread (FramePacer @ frame_limit)",
+    bullets: [
+      "Calls SessionController.WaitConsumePermit(stop_event) -> sleeps at ~0% CPU while paused.",
+      "Calls atomic SessionController.OnPacketArrived(packet): re-checks state, step generation, and geometry under lock before claiming frame.",
+      "Runs OpenCV C++ & Annoy C++ (both release Python GIL) and emits typed events."
+    ]
+  },
+  ctx: {
+    title: "RuntimeContext Typed Event API",
+    files: "watcher/context.py, watcher/regions.py, watcher/tasks/*.py",
+    thread: "Called on MainLoop thread (instance-scoped per engine)",
+    bullets: [
+      "EmitEvent(EGameEvent.X, **payload) validates enum & rejects caller-supplied 'type' -> Lane 1 reliable.",
+      "EmitTelemetry(EGameEvent.LogFps, fps=...) -> Lane 2 disposable.",
+      "LogDebug/Info/Warning/Error -> Lane 2 diagnostic (never sniffs payload['type']).",
+      "Preserves full JSON-object equivalence (including info/name/names) and Stage 1A callable sink compatibility."
+    ]
+  },
+  mailer: {
+    title: "(3) Mailer: Async ProtocolWriter",
+    files: "watcher/protocol/mailer.py",
+    thread: "backend-event-writer (daemon=True)",
+    bullets: [
+      "Lane 1 (Reliable, FIFO, priority): 512 items + 16 non-blocking control headroom slots for ack/lifecycle. Pre-validated before enqueue; non-open reliable writes raise ProtocolError.",
+      "Lane 2 (Disposable, DropOldest): 256 items for telemetry/diagnostic with drop counters.",
+      "Sole assigner of contiguous seq=1,2,3... right before writing to stderr (zero false SEQ_GAP on drops).",
+      "Never holds queue locks across stream I/O; failed pipe sets FAILED & wakes all waiters."
+    ]
+  },
+  control: {
+    title: "(4) Control & SessionController",
+    files: "watcher/protocol/{framing,command_server,session,schema}.py",
+    thread: "backend-command-reader + backend-commands",
+    bullets: [
+      "Bounded 64 KiB FramedNdjsonReader over loopback TCP (Channel B) -> BoundedCommandQueue (256 / 1 MiB).",
+      "Single terminal-state owner (_stopping vs stopped, queued concurrent stop requests, stop-reason precedence, exactly-once fatal lifecycle:error).",
+      "Handle('status') runs brief non-locked Flush(0.1s) before snapshotting/caching counters.",
+      "Shared 1.2s absolute shutdown deadline fits inside C# StopAsync(2s)."
+    ]
+  },
+  pw: {
+    title: "ProcessWatcher (C# Host Supervisor)",
+    files: "src/LumiTracker.Watcher/ProcessWatcher.cs",
+    thread: ".NET 8 ThreadPool async loop",
+    bullets: [
+      "Resolves one validated LOG_INTERVAL (0.1..3600, default 10) per session and forwards it to Python via init-<sid>.json.",
+      "Resets _last_fps_time / _fps_sum / _fps_count per session.",
+      "Averages host FPS by sample count (_fps_sum / _fps_count) so non-default intervals & dropped telemetry never bias FPS."
+    ]
+  },
+  pb: {
+    title: "PythonBackend (C# IPC Client)",
+    files: "src/LumiTracker.Watcher/PythonBackend.cs, src/LumiTracker.Core/Protocol/SessionProtocolTracker.cs",
+    thread: ".NET 8 ThreadPool (ReadStderrAsync + 2 ConsumeAsync)",
+    bullets: [
+      "Bounded 64 KiB streaming reader over StandardError.BaseStream (never BeginErrorReadLine).",
+      "SessionProtocolTracker checks protocol_version, session_id (STALE_SESSION), and contiguous seq (SEQ_GAP).",
+      "StopAsync(2s) awaits stderr/channel worker drain BEFORE Kill() on graceful exit.",
+      "Post-ready fatal lifecycle:error calls tracker.MarkIncomplete() and propagates FatalErrorDetected."
+    ]
+  },
+  disp: {
+    title: "BoundedEventDispatcher",
+    files: "src/LumiTracker.Core/Protocol/BoundedEventDispatcher.cs",
+    thread: "2 bounded System.Threading.Channels",
+    bullets: [
+      "Gameplay channel: ordered reliable delivery for events, acks, and lifecycle messages.",
+      "Telemetry channel: DropOldest so LogFps bursts never delay card play or InitialDeck updates."
+    ]
+  },
+  match: {
+    title: "MainMatchService & MatchEventCoordinator",
+    files: "src/LumiTracker/Services/MainMatchService.cs, src/LumiTracker.Core/State/MatchEventCoordinator.cs",
+    thread: "Ordered gameplay consumer + off-UI serialized disk task",
+    bullets: [
+      "Single ordered InitialDeck producer (eliminates OB/UI race when MyCharacters matches a saved deck).",
+      "Applies events to MatchSessionState (including tracked_cards whitelist filter).",
+      "Marks Coordinator.State.TrackingIncomplete through MatchEventCoordinator.ObserveIntegrity(ITrackingIntegritySource); GameEventHook only produces signals.",
+      "Serializes duel record JSON writes off the UI thread with synchronous shutdown flush."
+    ]
+  },
+  ui: {
+    title: "WPF UI Dispatcher (Main App)",
+    files: "src/LumiTracker/ViewModels/*, src/LumiTracker.UI/*",
+    thread: "Single WPF STA UI Thread",
+    bullets: [
+      "Receives marshaled state updates via Dispatcher.InvokeAsync.",
+      "No blocking I/O or modal dialogs on background reader threads.",
+      "Sends control commands (e.g., CaptureTest) over Channel B via SendCommandAsync."
+    ]
+  },
+  obc: {
+    title: "OBClientService",
+    files: "src/LumiTracker.Core/Protocol/OBClientService.cs",
+    thread: ".NET 8 ThreadPool async channel loop",
+    bullets: [
+      "Forwards ordered gameplay + InitialDeck events over TCP Channel C (36-byte GUID + 1-byte ack + NDJSON)."
+    ]
+  },
+  obs: {
+    title: "OBServerService",
+    files: "src/LumiTracker.OB/Services/OBServerService.cs",
+    thread: ".NET 8 ThreadPool TCP reader tasks",
+    bullets: [
+      "Uses shared 64 KiB FramedNdjsonReader; malformed lines never wipe trailing buffered frames in the same chunk."
+    ]
+  },
+  proxy: {
+    title: "OBGameWatcherProxy",
+    files: "src/LumiTracker.OB/Models/OBGameWatcherProxy.cs",
+    thread: "Event relay",
+    bullets: [
+      "LumiTracker.OB depends only on LumiTracker.Core, LumiTracker.UI, and LumiTracker.Config (zero Watcher reference)."
+    ]
+  },
+  obui: {
+    title: "OB Overlay UI & Async OBS Output",
+    files: "src/LumiTracker.UI/ViewModels/Windows/DeckWindowViewModel.cs, src/LumiTracker.OB/*",
+    thread: "OB WPF STA UI Thread + serialized background file writer",
+    bullets: [
+      "Renders shared LumiTracker.UI deck panels and writes OBS assets asynchronously off the UI thread."
+    ]
+  }
+};
+
+const SCENARIOS = {
+  all: {
+    title: "All Paths Overview",
+    desc: "Full 3-process architecture across Python backend (4 subsystems / MainLoop + 4 named workers), Main WPF app, and OB Observer. Click any node to inspect details.",
+    nodes: Object.keys(NODES),
+    edges: []
+  },
+  normal: {
+    title: "Normal Gameplay (60 FPS -> 50 FPS Cap)",
+    desc: "Capture pushes 60 FPS into 1-slot FrameMailbox (overwriting ~10 excess frames/sec into dropped_frames). MainLoop pops fresh packets every 20 ms, runs OpenCV/Annoy off-GIL, emits events via Lane 1 and LogFps (~50) via Lane 2.",
+    nodes: ["game", "capture", "mailbox", "main", "ctx", "mailer", "pb", "disp", "pw"],
+    edges: ["e-win-cap", "e-cap-mb", "e-mb-main", "e-main-ctx", "e-ctx-mailer", "e-ch-a", "e-pb-disp", "e-disp-pw"]
+  },
+  fps24: {
+    title: "24 FPS Game under WGC (True Video FPS)",
+    desc: "WGC pushes 24 unique presentation frames/sec (1.2.0 padded-row duplicate filtered out). MainLoop finishes each frame in ~3 ms, finishes its 20 ms pacer budget, then sleeps in Mailbox.Pop() for the remaining 21.7 ms -> LogFps reports true ~24 FPS (not fake 50 FPS).",
+    nodes: ["game", "capture", "mailbox", "main", "ctx", "mailer", "pb", "disp", "pw"],
+    edges: ["e-win-cap", "e-cap-mb", "e-mb-main", "e-main-ctx", "e-ctx-mailer", "e-ch-a", "e-pb-disp", "e-disp-pw"]
+  },
+  pause: {
+    title: "Pause & Live Step (0% CPU MainLoop + Generation Linearization)",
+    desc: "Channel B delivers pause -> WaitConsumePermit() puts MainLoop to sleep at ~0% CPU (zero LogFps emitted). When step(1) arrives, SessionController snapshots mailbox.generation; OnPacketArrived() rejects any pre-command packet under session.lock so only a post-step frame satisfies the step.",
+    nodes: ["ui", "pb", "control", "mailbox", "main", "mailer"],
+    edges: ["e-ch-b", "e-ctrl-sess", "e-ctrl-mailer", "e-mb-main", "e-ch-a"]
+  },
+  backpressure: {
+    title: "Stderr Burst (Lane 2 DropOldest -> Zero SEQ_GAP)",
+    desc: "Diagnostic/LogFps bursts fill Lane 2 (256 cap). Oldest disposable records are evicted BEFORE seq assignment; Lane 1 reliable events drain with priority. backend-event-writer assigns contiguous seq=1,2,3... at write time -> C# SessionProtocolTracker sees ZERO SEQ_GAP faults.",
+    nodes: ["main", "ctx", "mailer", "pb", "disp", "match"],
+    edges: ["e-main-ctx", "e-ctx-mailer", "e-ch-a", "e-pb-disp", "e-disp-match"]
+  },
+  fatal: {
+    title: "Graceful Stop & Post-Ready Fatal Error -> TrackingIncomplete",
+    desc: "On stop, Python runs one shared 1.2s deadline (stop_event -> MainLoop -> bounded capture join -> Lane 1 drain); C# StopAsync(2s) awaits stderr/channel worker drain BEFORE Kill(). On post-ready fatal lifecycle:error, PythonBackend sets tracker.MarkIncomplete(); GameEventHook emits ITrackingIntegritySource signals and MatchEventCoordinator.ObserveIntegrity marks the match incomplete.",
+    nodes: ["pw", "pb", "control", "main", "mailer", "disp", "match"],
+    edges: ["e-pw-pb", "e-ch-b", "e-ctrl-sess", "e-ctrl-mailer", "e-ch-a", "e-pb-disp", "e-disp-match"]
+  },
+  ob: {
+    title: "Card Event -> Main UI -> OB Overlay",
+    desc: "FrameManager emits MyCharacters / MyPlayed via EmitEvent() -> Lane 1 -> PythonBackend -> MainMatchService (generates ordered InitialDeck synchronously before subsequent events) -> updates Main WPF UI and forwards over TCP Channel C to OBServerService -> OB Overlay + async OBS file writer.",
+    nodes: ["main", "ctx", "mailer", "pb", "disp", "match", "ui", "obc", "obs", "proxy", "obui"],
+    edges: ["e-main-ctx", "e-ctx-mailer", "e-ch-a", "e-pb-disp", "e-disp-match", "e-match-ui", "e-match-obc", "e-ch-c", "e-obs-proxy", "e-proxy-obui"]
+  }
+};
+
+// Tab switching
+document.querySelectorAll(".tab-btn").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
+    document.querySelectorAll(".view").forEach(v => v.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+  });
+});
+
+// Scenario simulator
+function applyScenario(key) {
+  const s = SCENARIOS[key];
+  document.querySelectorAll(".sim-btn").forEach(b => b.classList.toggle("active", b.dataset.sim === key));
+  document.getElementById("scenario-box").innerHTML = `<strong>${s.title}</strong>${s.desc}`;
+  const activeNodes = new Set(s.nodes);
+  const activeEdges = new Set(s.edges);
+  document.querySelectorAll("#tab-flow .node").forEach(n => {
+    const id = n.dataset.id;
+    n.classList.toggle("dim", key !== "all" && !activeNodes.has(id));
+    n.classList.toggle("highlight", key !== "all" && activeNodes.has(id));
+  });
+  document.querySelectorAll("#tab-flow .edge").forEach(e => {
+    e.classList.toggle("dim", key !== "all" && !activeEdges.has(e.id));
+    e.classList.toggle("active", key !== "all" && activeEdges.has(e.id));
+  });
+}
+document.querySelectorAll(".sim-btn").forEach(btn => {
+  btn.addEventListener("click", () => applyScenario(btn.dataset.sim));
+});
+
+// Node inspector
+document.querySelectorAll("#tab-flow .node").forEach(n => {
+  n.addEventListener("click", () => {
+    const info = NODES[n.dataset.id];
+    if (!info) return;
+    document.querySelectorAll("#tab-flow .node").forEach(x => x.classList.remove("highlight"));
+    n.classList.add("highlight");
+    document.getElementById("inspector-content").innerHTML = `
+      <h3>${escapeHtml(info.title)}</h3>
+      <div class="detail-kv"><strong>Files:</strong> <code>${escapeHtml(info.files)}</code></div>
+      <div class="detail-kv"><strong>Execution:</strong> <code>${escapeHtml(info.thread)}</code></div>
+      <ul class="detail-list">${info.bullets.map(b => `<li>${escapeHtml(b)}</li>`).join("")}</ul>
+    `;
+  });
+});
+
+const PROJECTS = {
+  "config": {
+    "label": "LumiTracker.Config",
+    "sub": "Paths, config, logging, localization",
+    "x": 40,
+    "y": 70,
+    "color": "green",
+    "refs": [],
+    "files": "src/LumiTracker.Config/",
+    "bullets": [
+      "IAppPaths and disposable AppEnvironment isolate user data and configuration lifetime.",
+      "AppConstants owns update feeds, notices, and tracked_cards; Configuration retains its compatibility facade."
+    ]
+  },
+  "core": {
+    "label": "LumiTracker.Core",
+    "sub": "Pure domain + protocol; no WPF",
+    "x": 40,
+    "y": 265,
+    "color": "cyan",
+    "refs": [
+      "config"
+    ],
+    "files": "src/LumiTracker.Core/",
+    "bullets": [
+      "Depends only on Config; domain logic does not reference Main, UI, or Watcher.",
+      "Decks, State, Protocol, Updating, and Abstractions are independently testable."
+    ]
+  },
+  "ui": {
+    "label": "LumiTracker.UI",
+    "sub": "Shared WPF presentation",
+    "x": 385,
+    "y": 60,
+    "color": "purple",
+    "refs": [
+      "config",
+      "core"
+    ],
+    "files": "src/LumiTracker.UI/",
+    "bullets": [
+      "Shared controls, themes, card presentation, and WPF service adapters.",
+      "Uses Core state in both Main and OB; domain decisions stay outside WPF."
+    ]
+  },
+  "watcher": {
+    "label": "LumiTracker.Watcher",
+    "sub": "Host supervision + event bridge",
+    "x": 385,
+    "y": 260,
+    "color": "amber",
+    "refs": [
+      "config",
+      "core"
+    ],
+    "files": "src/LumiTracker.Watcher/",
+    "bullets": [
+      "PythonBackend implements IRecognitionBackend; ProcessWatcher supervises capture sessions.",
+      "GameEventHook implements IGameEventSource and ITrackingIntegritySource, with no MatchEventCoordinator reference."
+    ]
+  },
+  "launcher": {
+    "label": "LumiTracker.Launcher",
+    "sub": "Native C++; unchanged",
+    "x": 385,
+    "y": 460,
+    "color": "rose",
+    "refs": [],
+    "files": "src/LumiTracker.Launcher/",
+    "bullets": [
+      "Preserves INI version selection and launcher behavior.",
+      "Main references the native project for the existing build and packaging pipeline."
+    ]
+  },
+  "main": {
+    "label": "LumiTracker (Main)",
+    "sub": "WPF app composition + user flows",
+    "x": 740,
+    "y": 60,
+    "color": "green",
+    "refs": [
+      "config",
+      "core",
+      "ui",
+      "watcher",
+      "launcher"
+    ],
+    "files": "src/LumiTracker/",
+    "bullets": [
+      "App wires services, decks, views, capture lifecycle, and observer forwarding.",
+      "MainMatchService binds Coordinator.ObserveIntegrity(watcher) and serializes duel persistence."
+    ]
+  },
+  "ob": {
+    "label": "LumiTracker.OB",
+    "sub": "WPF observer + OBS output",
+    "x": 740,
+    "y": 260,
+    "color": "purple",
+    "refs": [
+      "config",
+      "core",
+      "ui"
+    ],
+    "files": "src/LumiTracker.OB/",
+    "bullets": [
+      "Receives shared protocol messages through OBServerService and OBGameWatcherProxy.",
+      "References only Config, Core, and UI; no Main or Watcher project reference."
+    ]
+  },
+  "tests": {
+    "label": "LumiTracker.Tests",
+    "sub": "UseWPF=false; zero linked source",
+    "x": 740,
+    "y": 460,
+    "color": "cyan",
+    "refs": [
+      "config",
+      "core",
+      "watcher"
+    ],
+    "files": "tests/LumiTracker.Tests/LumiTracker.Tests.csproj",
+    "bullets": [
+      "UseWPF=false; zero <Compile Include> links. Normal ProjectReference entries target Config, Core, and Watcher.",
+      "-p:LumiTestBuild=true isolates the entire dependency graph under bin/tests/ and disables runtime junction hooks."
+    ]
+  }
+};
+const SUBSYSTEMS = {
+  "Decks": {
+    "files": "src/LumiTracker.Core/Decks/{DeckCoreUtils,DeckData,DeckRepository}.cs",
+    "bullets": [
+      "Share-code/domain operations and deck records, independent of WPF presentation.",
+      "Repository storage uses injected application paths."
+    ]
+  },
+  "State": {
+    "files": "src/LumiTracker.Core/State/{MatchEventCoordinator,MatchSessionState,CardCollection}.cs",
+    "bullets": [
+      "MatchEventCoordinator serializes events and is the single ordered InitialDeck producer.",
+      "ObserveIntegrity(ITrackingIntegritySource) attaches per-subscription delegates; an Interlocked.Exchange disposal guard protects later subscriptions.",
+      "MatchSessionState applies card counts and tracked_cards filtering."
+    ]
+  },
+  "Protocol": {
+    "files": "src/LumiTracker.Core/Protocol/{ProtocolModels,EnvelopeCodec,FramedNdjsonReader,SessionProtocolTracker,BoundedEventDispatcher,OBClientService,OBTransportCodec}.cs",
+    "bullets": [
+      "Frozen v1 schemas, byte framing, sequence validation, and bounded dispatch.",
+      "OB transport and client are shared domain infrastructure with no Main dependency."
+    ]
+  },
+  "Updating": {
+    "files": "src/LumiTracker.Core/Updating/",
+    "bullets": [
+      "Feed resolution, mirror selection, download, and transactional installation.",
+      "UpdateInstallLock and ReleaseInstaller preserve lock, INI swap, and rollback boundaries; UI adapts progress and prompts."
+    ]
+  },
+  "Abstractions": {
+    "files": "src/LumiTracker.Core/Abstractions/Contracts.cs",
+    "bullets": [
+      "IGameEventSource supplies events; ITrackingIntegritySource supplies sequence-gap and incomplete signals.",
+      "IRecognitionBackend / IBackendTransport abstract backend lifecycle and commands.",
+      "IDeckSummaryProvider, IInitialDeckSender, and IDuelRecordSink decouple state, transport, and persistence."
+    ]
+  }
+};
+const RECOGNITION = {
+  "frame": {
+    "label": "FrameManager",
+    "sub": "Tick active tasks -> Next() -> transition",
+    "x": 390,
+    "y": 22,
+    "w": 300,
+    "color": "cyan",
+    "files": "watcher/engine/frame_manager.py",
+    "bullets": [
+      "Owns one RuntimeContext, MatchState, and TaskRegistry per engine instance.",
+      "Each frame: runs the detectors selected by active_state.CollectTasks(), checks state.Next(), and runs OnExit/OnEnter on state change.",
+      "GameStart takes priority from any state; GameOver returns to GameNotStarted."
+    ]
+  },
+  "matchstate": {
+    "label": "MatchState",
+    "sub": "Per-match mutable state",
+    "x": 50,
+    "y": 22,
+    "w": 260,
+    "color": "cyan",
+    "files": "watcher/engine/match_state.py",
+    "bullets": [
+      "Tracks game_started, round, turn, character rosters, starting hand, and card backs.",
+      "Reset cleanly on every new match; isolated per engine instance for deterministic replay."
+    ]
+  },
+  "registry": {
+    "label": "TaskRegistry",
+    "sub": "Instance-owned detector pool",
+    "x": 770,
+    "y": 22,
+    "w": 260,
+    "color": "cyan",
+    "files": "watcher/engine/task_registry.py",
+    "bullets": [
+      "Instantiates, resets, and resizes all stateful detector objects per FrameManager.",
+      "Reuses card-selection and card-flow detector classes across normal play and special-card stages."
+    ]
+  },
+  "notstarted": {
+    "label": "1. GameNotStarted",
+    "sub": "Wait for match start",
+    "x": 55,
+    "y": 172,
+    "w": 215,
+    "color": "amber",
+    "files": "watcher/states/game_not_started.py",
+    "bullets": [
+      "Idle state between matches: runs only the start detector to keep idle CV cost minimal.",
+      "Transitions to StartingHand as soon as a new match begins."
+    ]
+  },
+  "starting": {
+    "label": "2. StartingHand",
+    "sub": "Mulligan & card backs",
+    "x": 305,
+    "y": 172,
+    "w": 215,
+    "color": "amber",
+    "files": "watcher/states/starting_hand.py",
+    "bullets": [
+      "Captures opening hand selection, initial character rosters, and both players' card backs.",
+      "Flushes opening hand and enters ActionPhase once round 1 starts or card backs are locked."
+    ]
+  },
+  "action": {
+    "label": "3. ActionPhase",
+    "sub": "Main turn gameplay",
+    "x": 555,
+    "y": 172,
+    "w": 215,
+    "color": "amber",
+    "files": "watcher/states/action_phase.py",
+    "bullets": [
+      "Core gameplay loop: tracks played cards, draw/create/discard flow, rounds, and active characters.",
+      "Branches temporarily into NatureAndWisdom when that special card is played."
+    ]
+  },
+  "nature": {
+    "label": "4. NatureAndWisdom",
+    "sub": "Special 3-stage card",
+    "x": 805,
+    "y": 172,
+    "w": 220,
+    "color": "amber",
+    "files": "watcher/states/nature_and_wisdom.py",
+    "bullets": [
+      "Dedicated sub-state for the multi-step Draw -> Count -> Select card interaction.",
+      "Flushes selected cards and returns to ActionPhase once normal action resumes."
+    ]
+  },
+  "det_lifecycle": {
+    "label": "Lifecycle & Turn Detectors",
+    "sub": "Start, End, Round, GamePhase",
+    "x": 55,
+    "y": 348,
+    "w": 295,
+    "color": "purple",
+    "files": "watcher/tasks/{game_start,game_over,round,game_phase}.py",
+    "bullets": [
+      "Detects match boundaries (GameStart, GameOver), round progression (Round), and turn/phase transitions (GamePhase).",
+      "Drives high-level FSM transitions and match reset triggers."
+    ]
+  },
+  "det_cards": {
+    "label": "Card & Hand Detectors",
+    "sub": "Select, Played, Flow, CardBack",
+    "x": 392,
+    "y": 348,
+    "w": 295,
+    "color": "purple",
+    "files": "watcher/tasks/{card_select,card_played,card_flow,card_back}.py",
+    "bullets": [
+      "Recognizes opening/selected cards, own & opponent played cards, draw/create/discard flow, and card backs.",
+      "Emits gameplay card events consumed by MainMatchService and OB."
+    ]
+  },
+  "det_chars": {
+    "label": "Character Detectors",
+    "sub": "AllCharacters + 6 character slots",
+    "x": 730,
+    "y": 348,
+    "w": 295,
+    "color": "purple",
+    "files": "watcher/tasks/characters.py",
+    "bullets": [
+      "Tracks both players' 3-character lineups across VS screen (CharVS) and in-game board (CharInGame) layouts.",
+      "Triggers automatic saved-deck matching and InitialDeck emission in C#."
+    ]
+  },
+  "handler": {
+    "label": "CardHandler",
+    "sub": "Crop / hash / ANN match",
+    "x": 55,
+    "y": 496,
+    "w": 220,
+    "color": "green",
+    "files": "watcher/feature.py",
+    "bullets": [
+      "Extracts perceptual image hashes for action and character crops and queries the ANN index.",
+      "Shared across all card and character detectors."
+    ]
+  },
+  "filter": {
+    "label": "StreamFilter",
+    "sub": "Temporal smoothing",
+    "x": 305,
+    "y": 496,
+    "w": 220,
+    "color": "green",
+    "files": "watcher/stream_filter.py",
+    "bullets": [
+      "Debounces noisy frame-by-frame votes over time before emitting stable card or phase signals.",
+      "Key focus area for future Stage 2-5 recognition tuning."
+    ]
+  },
+  "regions": {
+    "label": "RegionTable",
+    "sub": "Aspect-ratio geometry",
+    "x": 555,
+    "y": 496,
+    "w": 220,
+    "color": "green",
+    "files": "watcher/regions.py",
+    "bullets": [
+      "Maps window aspect ratio and ERegionType to normalized crop rectangles.",
+      "Supports per-context overrides for historical Stage 1A fixture replay."
+    ]
+  },
+  "database": {
+    "label": "CardDatabase",
+    "sub": "Read-only db.json / .ann",
+    "x": 805,
+    "y": 496,
+    "w": 220,
+    "color": "green",
+    "files": "watcher/db/runtime.py",
+    "bullets": [
+      "Loads read-only card metadata and Annoy indexes; closed deterministically by RuntimeContext.",
+      "Offline index rebuilding lives separately in agent/scripts/build_database.py (via python -m watcher.database)."
+    ]
+  }
+};
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/g, ch => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"}[ch]));
+}
+const COLORS = {green:"#34d399", cyan:"#38bdf8", purple:"#a78bfa", amber:"#fbbf24", rose:"#fb7185"};
+function logicNode(id, info, graph) {
+  const width = info.w || 240, color = COLORS[info.color || "cyan"];
+  return `<g class="logic-node" data-key="${id}" data-graph="${graph}" tabindex="0" role="button" aria-label="${escapeHtml(info.label)}">
+    <rect x="${info.x}" y="${info.y}" width="${width}" height="64" rx="10" fill="#152438" stroke="${color}"/>
+    <text x="${info.x + width/2}" y="${info.y+25}" text-anchor="middle" fill="${color}" font-size="14" font-weight="700">${escapeHtml(info.label)}</text>
+    <text x="${info.x + width/2}" y="${info.y+45}" text-anchor="middle" fill="#94a3b8" font-size="10">${escapeHtml(info.sub)}</text>
+  </g>`;
+}
+function logicEdge(from, to, path, extra = false, marker = "logic-arrow") {
+  return `<path class="logic-edge${extra ? " extra" : ""}" data-from="${from}" data-to="${to}" d="${path}" marker-end="url(#${marker})"/>`;
+}
+function marker(id) {
+  return `<defs><marker id="${id}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#60a5fa"/></marker></defs>`;
+}
+const PRIMARY = new Set(["config-core", "core-ui", "core-watcher", "ui-main", "ui-ob", "watcher-main", "watcher-tests", "launcher-main"]);
+let projectEdges = "";
+Object.entries(PROJECTS).forEach(([target, info]) => info.refs.forEach((source, index) => {
+  const a = PROJECTS[source], b = info;
+  let path;
+  if (a.x === b.x) {
+    path = `M${a.x+120},${a.y+64} L${b.x+120},${b.y}`;
+  } else if (a.x === 40 && b.x === 740) {
+    const lane = source === "config" ? 175 : (target === "main" ? 200 : 380);
+    const sx = a.x+240, sy = a.y+32, ty = b.y+16+index*8;
+    const left = 300+index*8, right = 690+index*8;
+    path = `M${sx},${sy} L${left},${sy} L${left},${lane} L${right},${lane} L${right},${ty} L${b.x},${ty}`;
+  } else if (source === "launcher") {
+    path = `M625,492 L658,492 L658,${b.y+48} L${b.x},${b.y+48}`;
+  } else {
+    const sx=a.x+240, sy=a.y+32, tx=b.x, ty=b.y+16+index*8;
+    const bend=(sx+tx)/2;
+    path=`M${sx},${sy} C${bend},${sy} ${bend},${ty} ${tx},${ty}`;
+  }
+  projectEdges += logicEdge(source, target, path, !PRIMARY.has(source+"-"+target));
+}));
+document.getElementById("project-graph").innerHTML = marker("logic-arrow") + projectEdges + Object.entries(PROJECTS).map(([id, info]) => logicNode(id, info, "projects")).join("");
+document.getElementById("core-subsystems").innerHTML = Object.keys(SUBSYSTEMS).map(key => `<button class="subsystem" data-subsystem="${key}">${key}</button>`).join("");
+
+let recognitionEdges = "";
+function recEdge(from, to, path, extra=false) { recognitionEdges += logicEdge(from, to, path, extra, "rec-arrow"); }
+// Layer 1: FrameManager -> MatchState & TaskRegistry & FSM
+recEdge("frame", "matchstate", "M390,54 L310,54");
+recEdge("frame", "registry", "M690,54 L770,54");
+recEdge("frame", "fsm-band", "M540,86 L540,140");
+// Layer 2: Match Lifecycle FSM transitions
+recEdge("notstarted", "starting", "M270,204 L305,204");
+recEdge("starting", "action", "M520,204 L555,204");
+recEdge("action", "nature", "M770,194 L805,194");
+recEdge("nature", "action", "M805,216 L770,216");
+recEdge("nature", "notstarted", "M915,236 L915,256 L162,256 L162,236", true);
+recEdge("action", "notstarted", "M662,236 L662,256 L162,256 L162,236", true);
+recEdge("starting", "notstarted", "M412,236 L412,256 L162,256 L162,236", true);
+// Layer 2 -> Layer 3: FSM selects active detector roles; TaskRegistry owns pool
+recEdge("fsm-band", "detector-band", "M540,278 L540,318");
+recEdge("registry", "detector-band", "M1030,54 L1064,54 L1064,380 L1050,380", true);
+// Layer 3 -> Layer 4: Detector roles use shared CV & data primitives
+recEdge("detector-band", "handler", "M165,434 L165,496");
+recEdge("detector-band", "filter", "M415,434 L415,496");
+recEdge("detector-band", "regions", "M665,434 L665,496");
+recEdge("detector-band", "database", "M915,434 L915,496");
+document.getElementById("recognition-graph").innerHTML = marker("rec-arrow") + recognitionEdges +
+  '<rect x="30" y="140" width="1020" height="138" rx="12" fill="rgba(251,191,36,0.03)" stroke="#334155"/>' +
+  '<text x="48" y="160" fill="#fbbf24" font-size="11" font-weight="700">MATCH LIFECYCLE FSM (watcher/states/) &mdash; active state drives which detector roles run</text>' +
+  '<text x="480" y="270" fill="#64748b" font-size="10">GameOver / Match Reset</text>' +
+  '<text x="550" y="303" fill="#94a3b8" font-size="10.5">state.CollectTasks()</text>' +
+  '<rect x="30" y="318" width="1020" height="116" rx="12" fill="rgba(167,139,250,0.03)" stroke="#334155"/>' +
+  '<text x="48" y="337" fill="#a78bfa" font-size="11" font-weight="700">DETECTOR ROLES (watcher/tasks/) &mdash; grouped by role to stay stable across Stage 2-5 CV updates</text>' +
+  '<text x="55" y="596" fill="#8fa3bf" font-size="12">Pure recognition layer: MainLoop pacing and live capture sit outside this diagram; Stage 1A offline replay drives the exact same FrameManager.</text>' +
+  Object.entries(RECOGNITION).map(([id, info]) => logicNode(id, info, "recognition")).join("");
+
+const REC_STATES = ["notstarted", "starting", "action", "nature"];
+const REC_ROLES = ["det_lifecycle", "det_cards", "det_chars"];
+const REC_SUPPORT = ["handler", "filter", "regions", "database"];
+const REC_STATE_ROLES = {
+  notstarted: ["det_lifecycle"],
+  starting: ["det_lifecycle", "det_cards", "det_chars"],
+  action: ["det_lifecycle", "det_cards", "det_chars"],
+  nature: ["det_lifecycle", "det_cards"]
+};
+
+function inspectLogic(info, references) {
+  document.getElementById("logic-inspector").innerHTML = `<h3>${escapeHtml(info.label)}</h3>
+    <div class="detail-kv"><strong>Files:</strong> <code>${escapeHtml(info.files)}</code></div>
+    ${references ? `<div class="detail-kv"><strong>Direct project references:</strong> ${escapeHtml(references)}</div>` : ""}
+    <ul class="detail-list">${info.bullets.map(b => `<li>${escapeHtml(b)}</li>`).join("")}</ul>`;
+}
+function selectLogic(node) {
+  const graph = node.closest("svg"), key = node.dataset.key;
+  const isRecognition = node.dataset.graph === "recognition";
+  const data = isRecognition ? RECOGNITION : PROJECTS;
+  const connected = new Set([key]);
+  const isState = isRecognition && REC_STATES.includes(key);
+  const isRole = isRecognition && REC_ROLES.includes(key);
+  const isSupport = isRecognition && REC_SUPPORT.includes(key);
+  const roleStates = isRole
+    ? REC_STATES.filter(state => REC_STATE_ROLES[state].includes(key))
+    : [];
+  if (isRecognition && key === "frame") {
+    REC_STATES.forEach(s => connected.add(s));
+  }
+  if (isRecognition && key === "registry") {
+    REC_ROLES.forEach(r => connected.add(r));
+  }
+  if (isState) {
+    connected.add("frame");
+    REC_STATE_ROLES[key].forEach(r => connected.add(r));
+  }
+  if (isRole) {
+    connected.add("registry");
+    roleStates.forEach(s => connected.add(s));
+    REC_SUPPORT.forEach(sup => connected.add(sup));
+  }
+  if (isSupport) {
+    REC_ROLES.forEach(r => connected.add(r));
+  }
+  graph.querySelectorAll(".logic-edge").forEach(edge => {
+    const from = edge.dataset.from, to = edge.dataset.to;
+    let active = from === key || to === key;
+    if (isState) {
+      active = active || (from === "frame" && to === "fsm-band") || (from === "fsm-band" && to === "detector-band");
+    } else if (isRole) {
+      active = (from === "fsm-band" && to === "detector-band") || (from === "registry" && to === "detector-band") || (from === "detector-band" && REC_SUPPORT.includes(to));
+    }
+    edge.classList.toggle("active", active);
+    edge.classList.toggle("dim", !active);
+    if (active) {
+      if (from !== "fsm-band" && from !== "detector-band") connected.add(from);
+      if (to !== "fsm-band" && to !== "detector-band") connected.add(to);
+    }
+  });
+  graph.querySelectorAll(".logic-node").forEach(item => {
+    item.classList.toggle("selected", item === node);
+    item.classList.toggle("dim", !connected.has(item.dataset.key));
+  });
+  const info = data[key];
+  inspectLogic(info, info.refs ? info.refs.map(ref => PROJECTS[ref].label).join(", ") || "None" : null);
+}
+document.querySelectorAll(".logic-node").forEach(node => node.addEventListener("click", () => selectLogic(node)));
+document.querySelectorAll(".subsystem").forEach(button => button.addEventListener("click", () => {
+  document.querySelectorAll(".subsystem").forEach(item => item.classList.toggle("active", item === button));
+  inspectLogic({label:"Core / " + button.dataset.subsystem, ...SUBSYSTEMS[button.dataset.subsystem]});
+}));
+document.querySelectorAll(".logic-choice").forEach(button => button.addEventListener("click", () => {
+  document.querySelectorAll(".logic-choice").forEach(item => item.classList.toggle("active", item === button));
+  document.querySelectorAll(".logic-panel").forEach(panel => panel.hidden = panel.id !== "logic-" + button.dataset.logic);
+  selectLogic(document.querySelector(button.dataset.logic === "projects" ? '#project-graph [data-key="core"]' : '#recognition-graph [data-key="frame"]'));
+}));
+document.querySelectorAll("#tab-flow .node, .logic-node").forEach(node => {
+  node.setAttribute("tabindex", "0");
+  node.setAttribute("role", "button");
+  if (node.dataset.id) node.setAttribute("aria-label", NODES[node.dataset.id].title);
+  node.addEventListener("keydown", event => {
+    if (event.key === "Enter" || event.key === " ") { event.preventDefault(); node.dispatchEvent(new MouseEvent("click", {bubbles:true})); }
+  });
+});
+inspectLogic(PROJECTS.core, "LumiTracker.Config");
+
+</script>
+</body>
+</html>

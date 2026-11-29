@@ -21,6 +21,12 @@ namespace LumiTracker.Core.Abstractions
         event Action<GameEventMessage>? EventReceived;
     }
 
+    public interface ITrackingIntegritySource
+    {
+        event Action<ulong, ulong>? SequenceGapDetected;
+        event Action? TrackingIncompleteDetected;
+    }
+
     public interface IInitialDeckSender
     {
         void SendInitialDeck(GameEventMessage message);

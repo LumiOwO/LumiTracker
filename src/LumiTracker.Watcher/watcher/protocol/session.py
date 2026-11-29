@@ -6,7 +6,7 @@ import time
 from collections import OrderedDict
 
 from .schema import COMMANDS, Envelope, ProtocolError
-from .transport import CommandServer
+from .command_server import CommandServer
 
 
 class SessionController:

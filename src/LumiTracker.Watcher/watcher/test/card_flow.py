@@ -2,7 +2,7 @@ from ..config import cfg
 cfg.DEBUG = True
 
 from ..regions import GetRatioType
-from ..frame_manager import FrameManager
+from ..engine.frame_manager import FrameManager
 from ..feature import CardName
 from ..enums import EClientType
 

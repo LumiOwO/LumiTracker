@@ -9,7 +9,8 @@ import win32con
 import numpy as np
 
 from ..config import cfg, override, LogWarning
-from .base import CaptureBase, FramePacer
+from .base import CaptureBase
+from ..pacer import FramePacer
 
 
 class BitBlt(CaptureBase):
