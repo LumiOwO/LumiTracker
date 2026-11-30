@@ -1,6 +1,6 @@
 # Backend optimization roadmap
 
-Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, and M6 `m6-ergonomics-polish` infrastructure are implemented on frozen recognition logic. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain separate pending gates; M6 host verification and integrator review are still required.
+Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, M6 `m6-ergonomics-polish`, Milestone A `backend-triple-buffer` (`d34c283`), and Milestone B `backend-message-streamline` infrastructure are implemented on frozen recognition logic. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain separate pending gates; M6 host verification and integrator review are still required.
 
 ## Goal
 
@@ -44,7 +44,7 @@ Stage 2a owns production messaging, unified session control (`start/pause/step/r
 
 - This document records direction, stage order, dependencies, and shared constraints; it is not one large implementation change.
 - Each stage uses independently reviewable OpenSpec changes with its own scope, tasks, and acceptance evidence. Split a stage further when its parts can be validated and delivered independently.
-- **Current detail status:** Stage 1A (`backend-test-pipeline`), M1-M4 (`code-structure-refactor`, implementing Stage 2a transport/decoupling), M5 (`backend-threading-config`), and M6 (`m6-ergonomics-polish`) infrastructure are implemented. The historical `backend-message-control` draft records Stage 2a's original scope. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain pending; implementation does not satisfy those gates. Stages 2, 3, 4, and 5 remain directional until the gates produce baseline measurements (and current-version gameplay clips for Stage 4); do not freeze untested algorithms in requirements.
+- **Current detail status:** Stage 1A (`backend-test-pipeline`), M1-M4 (`code-structure-refactor`, implementing Stage 2a transport/decoupling), M5 (`backend-threading-config`), M6 (`m6-ergonomics-polish`), Milestone A (`backend-triple-buffer`, `d34c283`), and Milestone B (`backend-message-streamline`) infrastructure are implemented. The historical `backend-message-control` draft records Stage 2a's original scope. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain pending; implementation does not satisfy those gates. Stages 2, 3, 4, and 5 remain directional until the gates produce baseline measurements (and current-version gameplay clips for Stage 4); do not freeze untested algorithms in requirements.
 - Use proposed capability deltas under each change. Sync them into the main specifications under `agent/openspec/specs/` only after implementation and acceptance.
 - Update this roadmap only at milestone/gate transitions or scope changes, not on routine code commits.
 
@@ -103,6 +103,22 @@ generation/export into `agent/scripts/build_database.py`. `watcher/database.py` 
 documented `python -m watcher.database` CLI shim. Runtime loading APIs, generated data formats,
 and recognition behavior are preserved; database-builder tests cover the isolated offline path.
 
+## Completed in Milestones A & B: capture and messaging
+
+Milestone A (`backend-triple-buffer`, commit `d34c283`) introduced the `FrameMailbox`
+3-slot SwapChain: BitBlt `CreateDIBSection` zero-copy slots, WGC hot-slot `np.copyto`,
+producer pacing, and event-driven logic with configurable `fps_interval` idle
+`LogFps("0.0")`. Milestone B (`backend-message-streamline`) completes the four Python
+threads (`capture`, `logic`, `message-in`, `message-out`) with matching Windows
+`SetThreadDescription` names, plus WGC's native Rust callback thread.
+
+Form I keeps stderr NDJSON outbound and inline loopback TCP commands inbound.
+Strict UUID validation and first-accept listener closure protect the active session;
+unexpected disconnect requests cooperative stop, while zero-client Headless use
+remains supported. The v1 status field `command_queue_depth` remains zero. Recognition,
+Stage 1A replay, C# transport, and the external-termination escape for hung recognition
+remain unchanged. Human review and maintainer acceptance remain separate gates.
+
 ## Deferred Future Engineering Tracks
 
 1. **Stage 1A Test-Case Cleanup & Idle-Host Latency Baseline:** Prune redundant full recordings
@@ -116,7 +132,9 @@ and recognition behavior are preserved; database-builder tests cover the isolate
    `CardBack` skipping in `StartingHand`, the `OpCharacters` completion-order drop, sticky
    `is_strict`, and `CardFlow` weak votes. Evaluate coarse multi-slot extraction parallelism
    only if benchmarks justify it.
-4. **Future Native C# Backend (`CSharpBackend : IRecognitionBackend`):** Explore WinRT WGC,
+4. **Future Native C# Hosting (`CSharpEmbedded` / `CSharpDetached`):** The enum now reserves
+   in-process and detached hosting; both still select `PythonBackend` until implemented.
+   Detached hosting will reuse Form I stderr/loopback TCP v1 transport. Explore WinRT WGC,
    `BitBlt`, `OpenCvSharp4`, and exact 100-bit SIMD/`BitOperations.PopCount` Hamming search over
    the roughly 1,000-entry catalog. Retire Annoy and the roughly 87 MB `Package-Python` runtime
    only after 171-case Stage 1A parity verification.

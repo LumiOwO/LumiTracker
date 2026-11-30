@@ -22,7 +22,8 @@ namespace LumiTracker.Watcher
     public enum EBackend : int
     {
         Python,
-        CSharp, // TODO: public class CoreSystem
+        CSharpEmbedded,
+        CSharpDetached,
     }
 
     public class BackendFactory
@@ -32,7 +33,8 @@ namespace LumiTracker.Watcher
             return type switch
             {
                 EBackend.Python => new PythonBackend(),
-                EBackend.CSharp => new PythonBackend(),
+                EBackend.CSharpEmbedded => new PythonBackend(),
+                EBackend.CSharpDetached => new PythonBackend(),
                 _ => new PythonBackend(),
             };
         }

@@ -76,7 +76,7 @@ class SessionController:
             if self.server is not None:
                 return self.server.port
             self.server = CommandServer(self.writer.session_id, self.writer, self._Dispatch,
-                                        port=port, reject=self.Reject)
+                                        port=port, reject=self.Reject, on_disconnect=self._OnClientDisconnected)
             self.server.Start()
             if not self._EmitControl("lifecycle", {"event": "ready", "port": self.server.port,
                                                    "mode": self.mode, "capabilities": list(COMMANDS)}):
@@ -87,6 +87,9 @@ class SessionController:
                 raise failure if isinstance(failure, ProtocolError) else ProtocolError("INTERNAL_ERROR", str(failure))
             self.ready.set()
             return self.server.port
+
+    def _OnClientDisconnected(self):
+        self.Stop("closed")
 
     def _Dispatch(self, envelope):
         if self.ready.wait(timeout=2.0):
@@ -166,7 +169,7 @@ class SessionController:
             if name == "status":
                 with self.writer.lock:
                     status = {**self._Status(), "last_event_seq": self.writer.last_event_seq,
-                              "command_queue_depth": self.server.queue.Depth() if self.server is not None else 0,
+                              "command_queue_depth": 0,
                               "dropped_telemetry": self.writer.dropped_telemetry,
                               "dropped_diagnostics": self.writer.dropped_diagnostics}
                 self._Ack(envelope, "completed", status=status)

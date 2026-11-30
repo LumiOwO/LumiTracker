@@ -18,18 +18,37 @@ Game window -> Python capture -> FrameManager -> states/tasks -> JSON events
                                                            -> OB client/server
 ```
 
-Live capture uses `capture -> FrameMailbox -> CapturePipeline.MainLoop -> SessionController
--> FrameManager`. The mailbox transfers a borrowed frame reference and geometry, not a
-full-frame copy. Capture waits for `Complete()` before returning to native WGC or
-acquiring another BitBlt frame. MainLoop alone paces packet admission at `frame_limit`,
-including skipped/paused deliveries, and blocks cleanly in `Pop()` when idle (no polling
-or synthetic `LogFps`). Only fresh frames run recognition. Capture retains backoff only for
-minimized BitBlt and rejected WGC crops. After `Complete()`, capture may publish one early
-frame that waits for the next admission; this preserves ownership without extra pixel
-copies. Stop cancels pending deliveries but cannot release a buffer while recognition reads
-it. The C# subprocess timeout remains the escape for hung native capture or recognition.
-Termination without a completed stop acknowledgement marks tracking incomplete; an
-acknowledged stop followed by idle native teardown does not create a false fatal.
+Live capture uses exactly four Python execution threads: `capture`, `logic`,
+`message-in`, and `message-out`, with matching Windows `SetThreadDescription` names.
+WGC additionally owns a native Rust callback thread. The `FrameMailbox` 3-slot
+SwapChain exchanges producer, pending, and consumer slots under a short mutex;
+new frames replace pending frames without overwriting the slot being recognized.
+BitBlt writes directly into reusable `CreateDIBSection` slots (zero-copy), while WGC
+uses `np.copyto` into the hot producer slot before its callback returns. Stable
+geometry needs no steady-state allocation of full-frame pixel buffers or
+`FrameMailbox` slot wrappers. This excludes upstream callback wrappers created
+inside the third-party `windows-capture` library.
+
+The capture producer paces `frame_limit`. Event-driven `logic` runs
+`CapturePipeline.MainLoop -> SessionController -> FrameManager`, using
+`Pop(timeout=fps_interval)` (bounded by the next FPS window) and idle
+`LogFps("0.0")` while running. `fps_interval` is configurable via `LOG_INTERVAL / 10`;
+only fresh frames run recognition. Stop closes mailbox admission, and owned slots
+are released only after the active reader completes. The C# subprocess timeout
+remains the escape for hung native capture or recognition. Termination without a
+completed stop acknowledgement marks tracking incomplete; an acknowledged stop
+followed by idle native teardown does not create a false fatal.
+
+Form I messaging uses `message-out` for two-lane stderr NDJSON and one daemon
+`message-in` for strict UUID-validated loopback TCP commands dispatched inline.
+The listener closes immediately after the first accept; `status` preserves
+`command_queue_depth: 0`. The brief ready-to-first-accept window remains a loopback
+first-arrival limitation. Unexpected EOF/reset initiates `Stop("closed")` outside
+the socket lock; cooperative live capture teardown then promotes the terminal
+reason to `source_closed`. Disconnect after stop preserves `command`. Headless
+execution needs no TCP client and emits events/logs directly to stderr until its
+source closes. `CSharpEmbedded` and `CSharpDetached` reserve future hosting modes;
+all backend factory variants currently select Python.
 
 Set `DEBUG` in the user config to log `LiveCaptureStart` (reporting the effective capture
 adapter; Video mode defaults to WGC) and detailed backend diagnostics.

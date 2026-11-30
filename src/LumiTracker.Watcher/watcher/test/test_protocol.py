@@ -1,5 +1,6 @@
 """Frozen shared wire vectors and synthetic session/transport integration."""
 
+import ctypes
 import io
 import json
 import os
@@ -12,13 +13,15 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(Path(__file__).resolve().parent)]
 os.chdir(REPO)
 
 from watcher.protocol.schema import Envelope, InitConfig, ProtocolError, SequenceTracker, MAX_FRAME_BYTES, json_text, parse_json
-from watcher.protocol.command_server import BoundedCommandQueue, CommandServer
+from watcher import threading_utils
+from watcher.protocol.command_server import CommandServer
 from watcher.protocol.framing import FramedNdjsonReader
 from watcher.protocol.mailer import ProtocolWriter
 from watcher.protocol.session import SessionController
@@ -208,21 +211,6 @@ class ProtocolTests(unittest.TestCase):
             writer.Write("diagnostic", {"info": "x" * MAX_FRAME_BYTES})
         self.assertEqual(writer.seq, 200)
 
-    def TestQueueItemAndByteBounds(self):
-        queue = BoundedCommandQueue()
-        for index in range(256):
-            self.assertTrue(queue.Put(command("status", str(index)), 1))
-        self.assertFalse(queue.Put(command("status"), 1))
-        self.assertEqual(queue.Depth(), 256)
-        self.assertIsNotNone(queue.Get())
-        self.assertTrue(queue.Put(command("status"), 1))
-        queue.Close()
-        self.assertIsNone(queue.Get())
-        queue = BoundedCommandQueue()
-        self.assertTrue(queue.Put(command("status"), 1024 * 1024))
-        self.assertFalse(queue.Put(command("pause"), 1))
-        queue.Close()
-
     def TestSessionIdempotencyLruAndStepModes(self):
         for mode in ("live", "replay"):
             stream, manager = RecordingStream(), FakeManager()
@@ -283,9 +271,11 @@ class ProtocolTests(unittest.TestCase):
                 acks = [m for m in messages if m.get("request_id") == name]
                 self.assertEqual(acks[0]["payload"]["stage"], "accepted")
                 self.assertEqual(acks[-1]["payload"]["last_frame"], 0)
+                if name == "status":
+                    self.assertEqual(acks[-1]["payload"]["status"]["command_queue_depth"], 0)
         session.Close()
-        self.assertFalse(session.server.reader_thread.is_alive())
-        self.assertFalse(session.server.dispatch_thread.is_alive())
+        self.assertFalse(session.server.thread.is_alive())
+        self.assertIsNone(session.server.conn)
 
     def TestStopWaitsForInflightFrameWithoutBlockingStatus(self):
         entered, release = threading.Event(), threading.Event()
@@ -382,27 +372,222 @@ class ProtocolTests(unittest.TestCase):
                     InitConfig.Load(init)
                 self.assertEqual(error.exception.code, code)
 
-    def TestOverflowAckAndMalformedSocketRecovery(self):
+    def TestMalformedSocketRecovery(self):
         stream = RecordingStream()
-        session = SessionController(FakeManager(), ProtocolWriter(SID, stream))
-        server = CommandServer(SID, session.writer, session.Handle, reject=session.Reject,
-                               command_queue=BoundedCommandQueue(max_items=1))
+        session = SessionController(FakeManager(), self.SessionWriter(stream))
+        session.Start()
+        self.addCleanup(session.Close)
+        with socket.create_connection(("127.0.0.1", session.server.port), timeout=1) as conn:
+            conn.sendall(b"{bad\n\xff\n" + b"x" * (MAX_FRAME_BYTES + 1) + b"\n" +
+                         (command("status", "good").Encode() + "\n").encode())
+            messages = stream.Wait(lambda items: any(m.get("request_id") == "good" and
+                                   m["payload"]["stage"] == "completed" for m in items))
+            codes = [m["error"]["code"] for m in messages if "error" in m]
+            self.assertCountEqual(codes, ["INVALID_FRAME", "INVALID_UTF8", "FRAME_TOO_LARGE"])
+        session.Close()
+        self.assertFalse(session.server.thread.is_alive())
+        self.assertIsNone(session.server.conn)
+
+
+class CommandServerTests(unittest.TestCase):
+    def Server(self, dispatch, **kwargs):
+        stream = RecordingStream()
+        writer = ProtocolWriter(SID, stream)
+        self.addCleanup(writer.Close)
+        server = CommandServer(SID, writer, dispatch, **kwargs)
         self.addCleanup(server.Close)
-        server.Enqueue(command("status", "one"), 100)
-        self.assertFalse(server.Enqueue(command("pause", "overflow"), 100))
-        self.assertEqual(stream.messages[-1]["error"]["code"], "QUEUE_OVERFLOW")
-        self.assertEqual(stream.messages[-1]["payload"]["stage"], "rejected")
+        return server, stream
+
+    def TestSingleNativeNamedThreadAndListenerRefusal(self):
+        observed = []
+        received = threading.Event()
+        def dispatch(envelope):
+            api = threading_utils._kernel32
+            value = ctypes.c_wchar_p()
+            self.assertGreaterEqual(api.GetThreadDescription(api.GetCurrentThread(), ctypes.byref(value)), 0)
+            try:
+                observed.append((threading.current_thread(), value.value))
+            finally:
+                api.LocalFree(value)
+            received.set()
+        server, stream = self.Server(dispatch)
+        self.assertEqual(server.socket.getsockname()[0], "127.0.0.1")
         server.Start()
-        stream.Wait(lambda items: any(m.get("request_id") == "one" and m["payload"]["stage"] == "completed" for m in items))
+        server.Start()
+        self.assertFalse(hasattr(server, "dispatch_thread"))
+        self.assertFalse(hasattr(server, "reader_thread"))
+        self.assertFalse(hasattr(server, "queue"))
+        self.assertTrue(server.thread.daemon)
         with socket.create_connection(("127.0.0.1", server.port), timeout=1) as conn:
-            conn.sendall(b"{bad\n\xff\n" + (command("status", "good").Encode() + "\n").encode())
-            stream.Wait(lambda items: any(m.get("request_id") == "good" and m["payload"]["stage"] == "completed" for m in items))
-        codes = [m["error"]["code"] for m in stream.messages if "error" in m]
-        self.assertIn("INVALID_FRAME", codes)
-        self.assertIn("INVALID_UTF8", codes)
+            self.assertTrue(server.listener_closed.wait(1))
+            with self.assertRaises(OSError):
+                with socket.create_connection(("127.0.0.1", server.port), timeout=1):
+                    self.fail("A second client connected after listener closure")
+            conn.sendall((command("status").Encode() + "\n").encode())
+            self.assertTrue(received.wait(1))
+            self.assertEqual(observed, [(server.thread, "message-in")])
+            self.assertEqual(server.thread.name, "message-in")
         server.Close()
-        self.assertFalse(server.reader_thread.is_alive())
-        self.assertFalse(server.dispatch_thread.is_alive())
+        self.assertFalse(server.thread.is_alive())
+        self.assertIsNone(server.conn)
+        self.assertEqual(stream.messages, [])
+
+    def TestStrictTcpSessionValidationAndRecovery(self):
+        stream = RecordingStream()
+        writer = ProtocolWriter(SID, stream)
+        self.addCleanup(writer.Close)
+        session = SessionController(FakeManager(), writer)
+        self.addCleanup(session.Close)
+        session.Start()
+        dispatched = []
+        def dispatch(envelope):
+            dispatched.append((envelope.kind, envelope.request_id))
+            session._Dispatch(envelope)
+        session.server.dispatch = dispatch
+        missing = command("CaptureTest", "missing").ToDict()
+        del missing["session_id"]
+        wrong = {**command("CaptureTest", "wrong").ToDict(),
+                 "session_id": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"}
+        invalid = {**command("CaptureTest", "invalid").ToDict(), "session_id": "not-a-uuid"}
+        with socket.create_connection(("127.0.0.1", session.server.port), timeout=1) as conn:
+            for value in ({"input_type": "CaptureTest"}, missing, wrong, invalid,
+                          Envelope(SID, "diagnostic", 1, {"info": "not a command"}, seq=1).ToDict()):
+                conn.sendall((json_text(value) + "\n").encode())
+            conn.sendall((command("status", "valid").Encode() + "\n").encode())
+            messages = stream.Wait(lambda items: any(m.get("request_id") == "valid" and
+                                   m["payload"]["stage"] == "completed" for m in items))
+            self.assertCountEqual([m["error"]["code"] for m in messages if "error" in m],
+                                  ["INVALID_FRAME"] * 4 + ["STALE_SESSION"])
+            self.assertEqual(dispatched, [("command", "valid")])
+            self.assertFalse(session.capture_requested)
+            self.assertFalse(any(m.get("request_id") in {"missing", "wrong", "invalid"} for m in messages))
+            self.assertEqual(messages[-1]["payload"]["status"]["command_queue_depth"], 0)
+
+    def TestSequentialClientsRequireExplicitOptIn(self):
+        received = threading.Event()
+        server, _ = self.Server(lambda envelope: received.set(), single_client=False)
+        server.Start()
+        for _ in range(2):
+            received.clear()
+            with socket.create_connection(("127.0.0.1", server.port), timeout=1) as conn:
+                conn.sendall((command("status").Encode() + "\n").encode())
+                self.assertTrue(received.wait(1))
+                self.assertFalse(server.listener_closed.is_set())
+        server.Close()
+        self.assertTrue(server.listener_closed.is_set())
+        self.assertFalse(server.thread.is_alive())
+        self.assertIsNone(server.conn)
+
+    def TestBareSessionDisconnectAndPostStopReason(self):
+        for stop_first in (False, True):
+            with self.subTest(stop_first=stop_first):
+                stream = RecordingStream()
+                writer = ProtocolWriter(SID, stream)
+                session = SessionController(FakeManager(), writer)
+                try:
+                    session.Start()
+                    with socket.create_connection(("127.0.0.1", session.server.port), timeout=1) as conn:
+                        self.assertTrue(session.server.listener_closed.wait(1))
+                        if stop_first:
+                            conn.sendall((command("stop").Encode() + "\n").encode())
+                            self.assertTrue(session.stopped.wait(1))
+                    self.assertTrue(session.stopped.wait(1))
+                    session.server.thread.join(1)
+                    self.assertFalse(session.server.thread.is_alive())
+                    self.assertIsNone(session.server.conn)
+                    expected = "command" if stop_first else "closed"
+                    self.assertEqual(session.stop_reason, expected)
+                    lifecycle = [m["payload"] for m in stream.messages
+                                 if m["payload"].get("event") in {"stopping", "stopped"}]
+                    self.assertEqual([(m["event"], m["reason"]) for m in lifecycle],
+                                     [("stopping", expected), ("stopped", expected)])
+                finally:
+                    session.Close()
+                    writer.Close()
+
+    def TestDispatchErrorsRecoverOnSameSocket(self):
+        def dispatch(envelope):
+            if envelope.request_id == "protocol":
+                raise ProtocolError("INVALID_STATE", "Rejected by handler")
+            if envelope.request_id == "internal":
+                raise ValueError("Handler failed")
+            server.writer.Write("diagnostic", {"info": "recovered"})
+        server, stream = self.Server(dispatch)
+        server.Start()
+        with socket.create_connection(("127.0.0.1", server.port), timeout=1) as conn:
+            conn.sendall("".join(command("status", key).Encode() + "\n"
+                                 for key in ("protocol", "internal", "good")).encode())
+            messages = stream.Wait(lambda items: any(m["payload"].get("info") == "recovered" for m in items))
+            self.assertEqual([m["error"]["code"] for m in messages if "error" in m],
+                             ["INVALID_STATE", "INTERNAL_ERROR"])
+            self.assertEqual(messages[1]["request_id"], "internal")
+            self.assertEqual(messages[1]["payload"]["stage"], "rejected")
+
+    def TestCloseDuringSocketSetupAndRecv(self):
+        for phase in ("setup", "recv"):
+            with self.subTest(phase=phase):
+                entered, released, closed = threading.Event(), threading.Event(), threading.Event()
+                dispatched, disconnected, failures = [], [], []
+                def blocked():
+                    entered.set()
+                    if not released.wait(2):
+                        raise AssertionError("Socket fixture release timeout")
+                    if closed.is_set():
+                        raise OSError("Socket closed during " + phase)
+                    raise AssertionError("Close did not close the accepted socket")
+                conn = SimpleNamespace(settimeout=lambda timeout: blocked() if phase == "setup" else None,
+                                       recv=lambda size: blocked(), shutdown=lambda how: None, close=closed.set)
+                server, _ = self.Server(dispatched.append, on_disconnect=lambda: disconnected.append(True))
+                with patch.object(socket.socket, "accept", return_value=(conn, ("127.0.0.1", 1))), \
+                        patch.object(threading, "excepthook", side_effect=failures.append):
+                    try:
+                        server.Start()
+                        self.assertTrue(entered.wait(1))
+                        self.assertTrue(server.listener_closed.is_set())
+                        self.assertIs(server.conn, conn)
+                        server.Close(timeout=0)
+                        self.assertTrue(closed.is_set())
+                    finally:
+                        released.set()
+                        server.Close(timeout=1)
+                    self.assertFalse(server.thread.is_alive())
+                    self.assertIsNone(server.conn)
+                self.assertEqual((dispatched, disconnected, failures), ([], [], []))
+
+    def TestCloseMidChunkStopsBufferedCommands(self):
+        for external in (False, True):
+            with self.subTest(external=external):
+                entered, released, closed = threading.Event(), threading.Event(), threading.Event()
+                dispatched, failures = [], []
+                chunk = "".join(command("status", str(index)).Encode() + "\n" for index in range(3)).encode()
+                def dispatch(envelope):
+                    dispatched.append(envelope.request_id)
+                    if external:
+                        entered.set()
+                        if not released.wait(2):
+                            raise AssertionError("Dispatch fixture release timeout")
+                    else:
+                        server.Close()
+                conn = SimpleNamespace(settimeout=lambda timeout: None, recv=lambda size: chunk,
+                                       shutdown=lambda how: None, close=closed.set)
+                server, _ = self.Server(dispatch)
+                with patch.object(socket.socket, "accept", return_value=(conn, ("127.0.0.1", 1))), \
+                        patch.object(threading, "excepthook", side_effect=failures.append):
+                    try:
+                        server.Start()
+                        if external:
+                            self.assertTrue(entered.wait(1))
+                            server.Close(timeout=0)
+                            released.set()
+                        server.thread.join(1)
+                    finally:
+                        released.set()
+                        server.Close(timeout=1)
+                    self.assertFalse(server.thread.is_alive())
+                    self.assertIsNone(server.conn)
+                    self.assertTrue(closed.is_set())
+                self.assertEqual(dispatched, ["0"])
+                self.assertEqual(failures, [])
 
 
 class AsyncSessionTests(unittest.TestCase):

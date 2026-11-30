@@ -4,6 +4,7 @@ import io
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -590,6 +591,80 @@ class AsyncWriterTests(unittest.TestCase):
 
 
 class CaptureTests(unittest.TestCase):
+    def TestLivePipelineDisconnectMatrix(self):
+        for reset in (False, True):
+            for stop_first in (False, True):
+                for in_flight in (False, True):
+                    with self.subTest(reset=reset, stop_first=stop_first, in_flight=in_flight):
+                        source, stream, manager = ControlledSource(), RecordingStream(), FakeManager()
+                        writer = ProtocolWriter(SID, stream, async_writer=True)
+                        session = SessionController(manager, writer, source=source)
+                        pipeline = CapturePipeline(source, session)
+                        entered, released, disconnected = threading.Event(), threading.Event(), threading.Event()
+                        errors = []
+                        def recognize(frame):
+                            entered.set()
+                            if not released.wait(2):
+                                raise AssertionError("Recognition fixture release timeout")
+                        manager.OnFrameArrived = recognize
+                        original_disconnect = session._OnClientDisconnected
+                        def disconnect():
+                            unlocked = session.server.lock.acquire(blocking=False)
+                            if not unlocked:
+                                errors.append("Disconnect callback held server.lock")
+                                return
+                            session.server.lock.release()
+                            original_disconnect()
+                            disconnected.set()
+                        session._OnClientDisconnected = disconnect
+                        def run():
+                            try:
+                                pipeline.Run()
+                            except Exception as exc:
+                                errors.append(exc)
+                        session.Start()
+                        worker = threading.Thread(target=run)
+                        worker.start()
+                        try:
+                            self.assertTrue(source.started.wait(1))
+                            if in_flight:
+                                source.on_frame(np.zeros((2, 3, 4), np.uint8))
+                                self.assertTrue(entered.wait(1))
+                            with socket.create_connection(("127.0.0.1", session.server.port), timeout=1) as conn:
+                                self.assertTrue(session.server.listener_closed.wait(1))
+                                if stop_first:
+                                    conn.sendall((command("stop").Encode() + "\n").encode())
+                                    stream.Wait(lambda items: any(m["payload"].get("event") == "stopping"
+                                                                 for m in items))
+                                if reset:
+                                    conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("HH", 1, 0))
+                            self.assertTrue(disconnected.wait(1))
+                            self.assertTrue(session.stop_event.is_set())
+                            self.assertTrue(pipeline.mailbox.closed)
+                            if in_flight:
+                                self.assertFalse(session.stopped.is_set())
+                            released.set()
+                            worker.join(1.5)
+                            self.assertFalse(worker.is_alive())
+                            self.assertFalse(pipeline.thread.is_alive())
+                            self.assertTrue(session.stopped.is_set())
+                            self.assertTrue(writer.Flush())
+                            lifecycle = [m["payload"] for m in stream.messages
+                                         if m["payload"].get("event") in {"stopping", "stopped"}]
+                            self.assertEqual([(m["event"], m["reason"]) for m in lifecycle],
+                                             [("stopping", "command" if stop_first else "closed"),
+                                              ("stopped", "command" if stop_first else "source_closed")])
+                            self.assertEqual(session.last_frame, int(in_flight))
+                            self.assertEqual(source.closed_thread, "capture")
+                            self.assertEqual(errors, [])
+                        finally:
+                            released.set()
+                            session.Close()
+                            worker.join(2)
+                            self.assertTrue(writer.Close())
+                        self.assertFalse(session.server.thread.is_alive())
+                        self.assertIsNone(session.server.conn)
+
     def TestMailboxTransfersRecognitionAndPreservesPauseStepGeometry(self):
         source = ControlledSource()
         writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
@@ -1074,6 +1149,29 @@ class CaptureTests(unittest.TestCase):
 
 
 class EntrypointTests(unittest.TestCase):
+    def TestHeadlessStandaloneZeroClients(self):
+        with workspace() as root:
+            script = root / "headless.py"
+            script.write_text(LIVE_SCRIPT, encoding="utf-8")
+            child = subprocess.Popen([sys.executable, "-E", "-B", str(script), str(REPO), "headless"],
+                                     cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            try:
+                stdout, stderr = child.communicate(timeout=5)
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.communicate(timeout=2)
+            self.assertEqual(child.returncode, 0, stderr.decode("utf-8", errors="replace"))
+            self.assertEqual(stdout, b"")
+            messages = [json.loads(line) for line in stderr.splitlines()]
+            self.assertEqual([m["seq"] for m in messages], list(range(1, len(messages) + 1)))
+            self.assertEqual(messages[0]["payload"]["event"], "ready")
+            self.assertFalse(any(m["kind"] == "ack" or "error" in m for m in messages))
+            self.assertEqual(len([m for m in messages if m["kind"] == "event"]), 3)
+            self.assertTrue(any(m["payload"].get("info") == "Headless source started" for m in messages))
+            self.assertEqual(messages[-1]["payload"],
+                             {"event": "stopped", "reason": "source_closed", "last_frame": 3})
+
     def TestRecoverableDpiAndConfigWarningsFollowReady(self):
         from watcher.protocol.schema import InitConfig
         with workspace() as root:
@@ -1231,11 +1329,21 @@ from watcher.main_loop import CapturePipeline
 from watcher.mailbox import FrameMailbox
 from watcher.protocol.session import SessionController
 from watcher.protocol.mailer import ProtocolWriter
+headless = len(sys.argv) > 2 and sys.argv[2] == 'headless'
+consumed = threading.Event()
 class Source:
     def __init__(self):
         self.stop = threading.Event()
     def Start(self, hwnd=0, on_frame=None, on_resize=None):
         frame = np.zeros((2, 3, 4), np.uint8)
+        if headless:
+            writer.Write('diagnostic', {'info':'Headless source started'})
+            for _ in range(3):
+                consumed.clear()
+                on_frame(frame)
+                if not consumed.wait(2):
+                    raise TimeoutError('Headless recognition timeout')
+            return
         while not self.stop.wait(.002):
             on_frame(frame)
     def RequestStop(self):
@@ -1256,17 +1364,26 @@ class Manager:
         pass
     def OnFrameArrived(self, frame):
         writer.Write('event', {'type':'Round', 'round':1})
+        consumed.set()
 writer = ProtocolWriter('11111111-2222-4333-8444-555555555555', async_writer=True)
 ctx = RuntimeContext(cfg=LoadConfig())
 source = Source()
 session = SessionController(Manager(), writer, source=source)
-session.state = 'paused'
+session.state = 'running' if headless else 'paused'
 pipeline = CapturePipeline(source, session)
 session.Start()
+if headless:
+    def unexpected_disconnect():
+        raise AssertionError('Headless session received a disconnect callback')
+    session.server.on_disconnect = unexpected_disconnect
 try:
     pipeline.Run()
 finally:
     session.Close()
+    if headless:
+        assert not session.server.thread.is_alive()
+        assert session.server.conn is None
+        assert not pipeline.thread.is_alive()
     sys.exit(0 if writer.Close(max(0, session.shutdown_deadline - time.monotonic())) else 1)
 """
 
