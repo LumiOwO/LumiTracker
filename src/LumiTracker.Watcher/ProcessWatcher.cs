@@ -209,13 +209,13 @@ namespace LumiTracker.Watcher
             }
         }
 
-        public void Start(CaptureInfo info, bool findWindow = true)
+        public void Start(CaptureInfo info)
         {
             // Lifecycle continuations must remain runnable while App.OnExit waits on the UI thread.
-            _processWatcherTask = Task.Run(() => findWindow
-                ? StartProcessWatcher(info)
-                : RunBackend(info, 10));
+            _processWatcherTask = Task.Run(() => RunWatcherAsync(info));
         }
+
+        protected virtual Task RunWatcherAsync(CaptureInfo info) => StartProcessWatcher(info);
 
         public void ForceStop()
         {

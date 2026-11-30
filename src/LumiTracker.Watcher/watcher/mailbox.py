@@ -1,7 +1,6 @@
 """Single-frame rendezvous; the producer retains ownership until completion."""
 
 import threading
-import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,7 +11,6 @@ class FramePacket:
     width: int
     height: int
     generation: int
-    published_at: float
 
 
 class FrameMailbox:
@@ -37,7 +35,7 @@ class FrameMailbox:
             if self._packet is not None:
                 raise RuntimeError("Only one capture callback may publish at a time")
             self._generation += 1
-            packet = FramePacket(frame, width, height, self._generation, time.perf_counter())
+            packet = FramePacket(frame, width, height, self._generation)
             self._packet = packet
             self._taken = False
             self._condition.notify_all()
@@ -46,14 +44,11 @@ class FrameMailbox:
             return not self._closed
 
     def Pop(self, timeout=None):
-        """Return None only on close; an expired wait raises TimeoutError."""
         with self._condition:
             ready = self._condition.wait_for(
                 lambda: self._closed or (self._packet is not None and not self._taken), timeout)
-            if self._closed:
+            if self._closed or not ready:
                 return None
-            if not ready:
-                raise TimeoutError("No frame arrived before the mailbox deadline")
             self._taken = True
             return self._packet
 

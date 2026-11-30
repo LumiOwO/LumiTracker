@@ -10,7 +10,6 @@ import numpy as np
 
 from ..config import cfg, override, LogWarning
 from .base import CaptureBase
-from ..clock import FrameTimings
 
 
 class BitBlt(CaptureBase):
@@ -27,7 +26,6 @@ class BitBlt(CaptureBase):
         self.width   = 0
         self.height  = 0
         self._owner = None
-        self.timings = FrameTimings(ctx, "BitBlt")
 
     def Close(self):
         if self._owner is not None and self._owner is not threading.current_thread() and self._owner.is_alive():
@@ -68,23 +66,16 @@ class BitBlt(CaptureBase):
             start_time = time.perf_counter()
             self.BeforeFrameArrived()
             frame_buffer, status = self.CaptureWindow()
-            captured = time.perf_counter()
-            self.timings.Add("capture", captured - start_time)
             if status == BitBlt.SUCCESS:
                 self.OnFrameArrived(frame_buffer)
-                self.timings.Add("handoff", time.perf_counter() - captured)
             elif status == BitBlt.FAILED:
                 break
             elif status == BitBlt.MINIMIZED:
                 # No packet reaches MainLoop while minimized, so back off here.
-                before_wait = time.perf_counter()
-                remaining = max(0, self.frame_interval - (before_wait - start_time))
-                self.timings.Add("backoff_requested", remaining)
+                remaining = max(0, self.frame_interval - (time.perf_counter() - start_time))
                 self._stop.wait(remaining)
-                self.timings.Add("backoff_actual", time.perf_counter() - before_wait)
             else:
                 raise NotImplementedError()
-            self.timings.Report(size=[self.width, self.height])
     
     @override
     def OnResize(self, width, height):

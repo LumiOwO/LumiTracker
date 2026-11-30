@@ -30,18 +30,16 @@ namespace LumiTracker.Models
         private readonly List<(ProcessWatcher Watcher, Task Disposal)> stoppingWatchers = [];
         private readonly CancellationTokenSource lifetime = new();
         private readonly Func<ProcessWatcher> watcherFactory;
-        private readonly bool findWindow;
         private Task? closeTask;
         private bool connectingToServer;
 
-        public GameWatcher() : this(() => new ProcessWatcher(), true)
+        public GameWatcher() : this(() => new ProcessWatcher())
         {
         }
 
-        internal GameWatcher(Func<ProcessWatcher> watcherFactory, bool findWindow)
+        internal GameWatcher(Func<ProcessWatcher> watcherFactory)
         {
             this.watcherFactory = watcherFactory;
-            this.findWindow = findWindow;
         }
 
         public void EnqueueServerEvent(GameEventMessage message)
@@ -225,7 +223,7 @@ namespace LumiTracker.Models
                         if (_closed) return null;
                         Debug.Assert(info != null);
                         processWatcher = watcher;
-                        watcher.Start(info, findWindow);
+                        watcher.Start(info);
                         return info;
                     });
                     if (curInfo == null)

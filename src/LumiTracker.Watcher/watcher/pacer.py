@@ -22,14 +22,8 @@ class FramePacer:
         self._active = False
         self._active = winmm.timeBeginPeriod(1) == 0
 
-    def WaitRemaining(self, elapsed_time, stop_event=None):
-        self._Wait(self.frame_interval - elapsed_time, stop_event)
-
-    def WaitUntil(self, deadline, stop_event):
-        self._Wait(deadline - time.perf_counter(), stop_event)
-
-    @staticmethod
-    def _Wait(remaining, stop_event):
+    def WaitUntil(self, deadline, stop_event=None):
+        remaining = deadline - time.perf_counter()
         if remaining > 0:
             if stop_event is None:
                 kernel32.Sleep(int(remaining * 1000))

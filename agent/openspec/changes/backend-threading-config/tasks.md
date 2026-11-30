@@ -76,7 +76,7 @@ Operating Roles: `Gemini 4 Neon xHigh` (Lead Architect / Integrator / Final Gate
 ## MainLoop scheduling follow-up (2026-11-30)
 
 - [x] Move normal-frame pacing and its timer lease into MainLoop; retain adapter no-frame backoff.
-- [x] Service maintenance on timed waits without stale-frame recognition or synthetic FPS ticks.
+- [x] Block cleanly in `FrameMailbox.Pop()` when idle (no 100 ms polling, stale-frame recognition, or synthetic FPS ticks).
 - [x] Preserve one borrowed frame, cancellation and independent command/message workers.
 - [x] Run focused Python threading and protocol checks; review the full unstaged source diff.
 - [ ] Maintainer: verify live frame age, useful FPS, pause/step/stop and resize/minimize behavior after rebuilding.

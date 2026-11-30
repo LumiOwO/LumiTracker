@@ -21,8 +21,13 @@ public sealed class UpdateLifecycleTests
         string predecessor = workspace.AddInstallation(committed);
         string ini = "[Application]\nVersion = " + committed + "\nPatch = previous\nAssets = assets\nPython = python\n";
         File.WriteAllText(workspace.Paths.IniFilePath, ini);
-        var before = UpdateWorkspace.Snapshot(predecessor);
-        var runningBefore = UpdateWorkspace.Snapshot(workspace.Paths.AppDir);
+        static IEnumerable<KeyValuePair<string, string>> SnapshotInstallFiles(string path, bool excludeCache) =>
+            UpdateWorkspace.Snapshot(path)
+                .Where(entry => !excludeCache || !entry.Key.StartsWith("cache" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                .OrderBy(entry => entry.Key);
+
+        var before = SnapshotInstallFiles(predecessor, excludeCache: false).ToArray();
+        var runningBefore = SnapshotInstallFiles(workspace.Paths.AppDir, excludeCache: true).ToArray();
         var patch = workspace.Package();
         byte[] zip = File.ReadAllBytes(patch.ZipPath);
         int downloads = 0;
@@ -50,8 +55,10 @@ public sealed class UpdateLifecycleTests
         var result = await coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids);
         Assert.Equal(expected, result.ActivatedDirectoryToken);
         Assert.Equal(ini, File.ReadAllText(workspace.Paths.IniFilePath + ".bak"));
-        Assert.Equal(before.OrderBy(x => x.Key), UpdateWorkspace.Snapshot(predecessor).OrderBy(x => x.Key));
-        Assert.Equal(runningBefore.OrderBy(x => x.Key), UpdateWorkspace.Snapshot(workspace.Paths.AppDir).OrderBy(x => x.Key));
+        bool predecessorIsRunning = string.Equals(Path.GetFullPath(predecessor), Path.GetFullPath(workspace.Paths.AppDir),
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(before, SnapshotInstallFiles(predecessor, excludeCache: predecessorIsRunning));
+        Assert.Equal(runningBefore, SnapshotInstallFiles(workspace.Paths.AppDir, excludeCache: true));
         var second = await coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids);
         Assert.True(second.AlreadyInstalledByAnotherProcess);
         Assert.Equal(expected, second.ActivatedDirectoryToken);

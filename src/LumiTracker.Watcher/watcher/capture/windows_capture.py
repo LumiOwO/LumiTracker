@@ -4,7 +4,6 @@ from windows_capture import Frame, InternalCaptureControl
 import time
 from ..config import override, LogDebug
 from .base import CaptureBase
-from ..clock import FrameTimings
 
 class WindowsCapture(CaptureBase):
     # windows-capture 1.2.0 only binds hwnd in start(), not start_free_threaded().
@@ -22,8 +21,6 @@ class WindowsCapture(CaptureBase):
 
         self._last_wgc_frame = None
         self._callback_error = None
-        self._prev_frame_time = time.perf_counter()
-        self.timings = FrameTimings(ctx, "WindowsCapture")
 
     @override
     def OnStart(self, hwnd):
@@ -43,7 +40,6 @@ class WindowsCapture(CaptureBase):
     @override
     def MainLoop(self):
         try:
-            self._prev_frame_time = time.perf_counter()
             self.capture.start()
             if self._callback_error is not None:
                 raise self._callback_error
@@ -70,18 +66,14 @@ class WindowsCapture(CaptureBase):
 
     # Called Every Time A New Frame Is Available
     def on_frame_arrived(self, frame: Frame, capture_control: InternalCaptureControl):
-        unique_frame = False
         rejected_crop = False
         started = time.perf_counter()
         try:
             if self._stop.is_set():
                 return
             if frame is self._last_wgc_frame:
-                self.timings.Count("duplicate_callbacks")
                 return
             self._last_wgc_frame = frame
-            unique_frame = True
-            self.timings.Add("between_callbacks", started - self._prev_frame_time)
             if (frame.width, frame.height) != self.window_size:
                 self.OnResize(frame.width, frame.height)
             left, top = self.border_size
@@ -90,30 +82,19 @@ class WindowsCapture(CaptureBase):
             if left < 0 or top < 0 or right > frame.width or bottom > frame.height or right <= left or bottom <= top:
                 # Reset cached size so the next frame refreshes GetClientRect() after transient resize/restore.
                 self.window_size = (0, 0)
-                self.timings.Count("rejected_crops")
                 rejected_crop = True
                 return
             cropped = frame.crop(left, top, right, bottom)
-            prepared = time.perf_counter()
-            self.timings.Add("prepare", prepared - started)
             # The native buffer is borrowed until this callback returns.
             self.OnFrameArrived(cropped.frame_buffer)
-            self.timings.Add("handoff", time.perf_counter() - prepared)
         except Exception as exc:
             if self._callback_error is None:
                 self._callback_error = exc
             self.RequestStop()
         finally:
             if rejected_crop:
-                before_wait = time.perf_counter()
-                remaining = max(0, self.frame_interval - (before_wait - started))
-                self.timings.Add("backoff_requested", remaining)
+                remaining = max(0, self.frame_interval - (time.perf_counter() - started))
                 self._stop.wait(remaining)
-                self.timings.Add("backoff_actual", time.perf_counter() - before_wait)
-            if unique_frame:
-                self._prev_frame_time = time.perf_counter()
-                self.timings.Count("unique_callbacks")
-                self.timings.Report(size=list(self.client_size))
             if self._stop.is_set():
                 try:
                     capture_control.stop()

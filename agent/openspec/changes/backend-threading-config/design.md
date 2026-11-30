@@ -3,7 +3,7 @@
 Current implementation note (2026-11-30): the live-capture and MainLoop scheduling
 follow-ups in [the spec](specs/backend-threading-config/spec.md) supersede the original
 owned-copy/overwrite and pacing details below. MainLoop owns normal-frame pacing and
-100 ms maintenance deadlines; capture publishes a borrowed reference and waits for
+blocks cleanly in `Pop()` when idle; capture publishes a borrowed reference and waits for
 completion. Nonblocking native-buffer publication is not provided by this ownership model.
 
 ## 1. Config Separation (3-Spot Ownership Model)

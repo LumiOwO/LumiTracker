@@ -1,7 +1,6 @@
 ﻿using System.Windows.Documents;
 using System.Text.RegularExpressions;
 using System.Windows.Media;
-using Swordfish.NET.Collections.Auxiliary;
 using LumiTracker.Config;
 using Wpf.Ui.Controls;
 
@@ -71,7 +70,7 @@ public class MarkdownParser
                 });
 
                 // Add some space before header if not at the beginning of the document
-                double top = document.Blocks.IsEmpty() ? 0 : 15;
+                double top = document.Blocks.Count == 0 ? 0 : 15;
                 paragraph.Margin = new Thickness(0, top, 0, 5);
                 document.Blocks.Add(paragraph);
                 continue;

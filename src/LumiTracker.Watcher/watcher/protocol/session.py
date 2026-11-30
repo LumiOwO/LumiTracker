@@ -204,10 +204,6 @@ class SessionController:
     def OnFrameArrived(self, frame):
         return self._ProcessFrame(frame)
 
-    def OnLiveFrameArrived(self, frame):
-        height, width = frame.shape[:2]
-        return self._ProcessFrame(frame, size=(width, height))
-
     def OnPacketArrived(self, packet):
         return self._ProcessFrame(packet.frame, size=(packet.width, packet.height),
                                   generation=packet.generation)

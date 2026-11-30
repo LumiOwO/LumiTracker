@@ -22,49 +22,28 @@ Live capture uses `capture -> FrameMailbox -> CapturePipeline.MainLoop -> Sessio
 -> FrameManager`. The mailbox transfers a borrowed frame reference and geometry, not a
 full-frame copy. Capture waits for `Complete()` before returning to native WGC or
 acquiring another BitBlt frame. MainLoop alone paces packet admission at `frame_limit`,
-including skipped/paused deliveries. Between admissions it services maintenance every
-100 ms; timed mailbox waits distinguish capture silence from closure. Only fresh frames
-run recognition. Capture retains backoff for minimized BitBlt and rejected WGC crops.
-After Complete(), capture may publish one early frame that waits for the next admission;
-this preserves ownership but can increase frame age, which requires live verification.
-Stop cancels pending deliveries but cannot release a buffer while recognition reads it.
-The C# subprocess timeout remains the escape for hung native capture or recognition.
-Termination without a completed stop acknowledgement marks tracking incomplete;
-an acknowledged stop followed by idle native teardown does not create a false fatal.
+including skipped/paused deliveries, and blocks cleanly in `Pop()` when idle (no polling
+or synthetic `LogFps`). Only fresh frames run recognition. Capture retains backoff only for
+minimized BitBlt and rejected WGC crops. After `Complete()`, capture may publish one early
+frame that waits for the next admission; this preserves ownership without extra pixel
+copies. Stop cancels pending deliveries but cannot release a buffer while recognition reads
+it. The C# subprocess timeout remains the escape for hung native capture or recognition.
+Termination without a completed stop acknowledgement marks tracking incomplete; an
+acknowledged stop followed by idle native teardown does not create a false fatal.
 
-For live performance diagnosis, set `DEBUG` in the user config. `LiveCaptureStart` logs
-the effective capture adapter (Video mode defaults to WGC). `LiveCaptureTiming` summaries
-arrive approximately every `LOG_INTERVAL` seconds without saving images:
-
-- WGC `between_callbacks` includes native capture and scheduling outside the callback;
-  it is not a direct GPU readback measurement. `prepare` covers geometry and cropping.
-- `handoff` includes delivery, recognition and producer wakeup; compare it with the
-  recognition component's `delivery_wait` and `recognition` timings. These overlap and
-  must not be added together as independent stages.
-- MainLoop `pacing_requested` and `pacing_actual` distinguish intended throttling from
-  oversleep; capture reports `backoff_requested` / `backoff_actual` only for no-frame
-  recovery paths. `since_last_admission_ms` diagnoses gaps between MainLoop admissions,
-  including paused packets; it is not a native frame timestamp or a hang verdict.
-  BitBlt additionally reports its `capture` duration. Values are mean/max milliseconds
-  and sample counts; counters include rejected crops, duplicate callbacks and skipped
-  recognition deliveries. Each component reports on its own interval, which may span
-  a resize; the size shown is the most recent delivery.
-
-The maintainer accepted real 2K Genshin capture and the reported UI binding-error
-scenarios. Remaining lifecycle checks include close at match end, final OB delivery,
-pause/step/resume, static zero-FPS stop, resize/minimize/restore and client switching.
-PotPlayer/WGC 2K slowdown remains unresolved; offline replay comparisons do not
-establish live WGC performance.
+Set `DEBUG` in the user config to log `LiveCaptureStart` (reporting the effective capture
+adapter; Video mode defaults to WGC) and detailed backend diagnostics.
 
 On application exit, GameWatcher prevents new sessions, retains event/integrity
 forwarding through backend drain, then detaches and drains OB within the same
 bounded watcher shutdown budget. App takes persistence flush snapshots afterward,
 before disposing services and logging. Client switching detaches the retired
 session immediately. OB drain confirms transport writes, not remote processing.
-Main's existing resource smoke now includes the real watcher-to-record-sink path;
-the non-WPF tests include loopback OB receipt and updater hotfix regression cases.
-The production Python writer defers bounded startup diagnostics until ready is
-serialized; initialization failures can still emit fatal output without ready.
+Main's resource smoke runner (`Services/ResourceSmokeRunner.cs`) includes the real
+watcher-to-record-sink path; the non-WPF tests include loopback OB receipt and updater
+hotfix regression cases. The production Python writer defers bounded startup diagnostics
+until ready is serialized; initialization failures can still emit fatal output without
+ready.
 
 Final-review fixes require a fresh maintainer build and verification. Run the
 comprehensive gate with `-Suite all -Benchmark -Repeat 3 -Jobs 1 -BaselineReport`

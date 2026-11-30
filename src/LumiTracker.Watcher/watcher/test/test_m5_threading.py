@@ -75,12 +75,12 @@ class ControlledSource(IFrameSource):
 
 
 class MailboxSessionTests(unittest.TestCase):
-    def TestTimeoutIsDistinctFromClosedMailbox(self):
+    def TestPopTimeoutLeavesMailboxOpenUntilClosed(self):
         mailbox = FrameMailbox()
-        with self.assertRaises(TimeoutError):
-            mailbox.Pop(timeout=0)
+        self.assertIsNone(mailbox.Pop(timeout=0))
         self.assertFalse(mailbox.closed)
         mailbox.Close()
+        self.assertTrue(mailbox.closed)
         self.assertIsNone(mailbox.Pop(timeout=0))
 
     def TestCaptureRequestDuringFrameIsAppliedToNextAdmittedFrame(self):
@@ -662,7 +662,7 @@ class CaptureTests(unittest.TestCase):
         manager = FakeManager()
         session = SessionController(manager, writer)
         session.Handle(command("pause"))
-        source.on_frame = session.OnLiveFrameArrived
+        source.on_frame = lambda frame: session.OnPacketArrived(FramePacket(frame, frame.shape[1], frame.shape[0], 1))
         rects = iter([((0, 0, 0, 0), (0, 0)), ((0, 0, 4, 3), (0, 0))])
         source.GetClientRect = lambda: next(rects)
         pixels = np.ones((3, 4, 4), np.uint8)
@@ -838,7 +838,6 @@ class CaptureTests(unittest.TestCase):
             event.set()
             pacer = FramePacer(1)
             start = time.monotonic()
-            pacer.WaitRemaining(0, event)
             pacer.WaitUntil(time.perf_counter() + 1, event)
             self.assertLess(time.monotonic() - start, .1)
             pacer.Close()
@@ -973,18 +972,14 @@ class CaptureTests(unittest.TestCase):
             session = SessionController(manager, writer)
             pipeline = CapturePipeline(ControlledSource(), session)
             pixels = np.zeros((360, 640, 4), np.uint8)
-            deliveries, completions, maintenance = [], [], []
+            deliveries, completions = [], []
             next_delivery = [0.0]
-            def pop(timeout):
-                if current[0] >= 2.5:
+            def pop():
+                if current[0] >= 2.0:
                     return None
-                available = next_delivery[0] if current[0] < 2 else 3
-                if available > current[0] + timeout:
-                    current[0] += timeout
-                    raise TimeoutError()
-                current[0] = max(current[0], available)
+                current[0] = max(current[0], next_delivery[0])
                 deliveries.append(current[0])
-                return FramePacket(pixels, 640, 360, len(deliveries), current[0])
+                return FramePacket(pixels, 640, 360, len(deliveries))
             def complete(packet):
                 self.assertIs(packet.frame, pixels)
                 completions.append(packet.generation)
@@ -1000,7 +995,6 @@ class CaptureTests(unittest.TestCase):
                     patch("watcher.main_loop.time.perf_counter", clock.PerfCounter), \
                     patch.object(pipeline.mailbox, "Pop", side_effect=pop), \
                     patch.object(pipeline.mailbox, "Complete", side_effect=complete), \
-                    patch.object(pipeline, "Maintain", side_effect=maintenance.append), \
                     patch.object(session, "OnPacketArrived", side_effect=process):
                 pipeline.MainLoop()
             fps = [float(data["fps"]) for data in payloads if data.get("type") == "LogFps"]
@@ -1010,12 +1004,10 @@ class CaptureTests(unittest.TestCase):
             self.assertTrue(all(b - a >= .02 - 1e-9 for a, b in zip(deliveries, deliveries[1:])))
             self.assertEqual(completions, list(range(1, len(deliveries) + 1)))
             self.assertEqual(session.last_frame, len(deliveries))
-            self.assertTrue(any(t > 2.2 for t in maintenance))
-            self.assertTrue(all(t < 2.1 for t in deliveries))
             session.Stop("source_closed")
             writer.Close()
 
-    def TestIdleCaptureMaintainsDiagnosticsAndHandlesCommands(self):
+    def TestIdleCaptureHandlesCommandsWithoutSyntheticFps(self):
         source = ControlledSource()
         stream = RecordingStream()
         writer = ProtocolWriter(SID, stream, async_writer=True)
@@ -1035,7 +1027,6 @@ class CaptureTests(unittest.TestCase):
         worker.start()
         try:
             self.assertTrue(source.started.wait(1))
-            stream.Wait(lambda messages: any(m["payload"].get("info") == "LiveCaptureTiming" for m in messages))
             with socket.create_connection(("127.0.0.1", session.server.port), timeout=1) as conn:
                 for name in ("status", "pause", "resume", "stop"):
                     conn.sendall((command(name).Encode() + "\n").encode("utf-8"))
@@ -1051,7 +1042,7 @@ class CaptureTests(unittest.TestCase):
             worker.join(2)
             self.assertTrue(writer.Close())
 
-    def TestPacingLeavesPendingFrameCancellableAndServicesMaintenance(self):
+    def TestPacingLeavesPendingFrameCancellableOnLowFps(self):
         source = ControlledSource()
         writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
         manager = FakeManager()
@@ -1059,10 +1050,10 @@ class CaptureTests(unittest.TestCase):
         session = SessionController(manager, writer, source=source)
         pipeline = CapturePipeline(source, session)
         pixels = np.zeros((2, 3, 4), np.uint8)
-        maintained = threading.Event()
-        pipeline.Maintain = lambda now: maintained.set()
+        second_published = threading.Event()
         def capture(hwnd, publish, resize):
             publish(pixels)
+            second_published.set()
             publish(pixels)
         source.Start = capture
         errors = []
@@ -1074,7 +1065,10 @@ class CaptureTests(unittest.TestCase):
         worker = threading.Thread(target=run)
         worker.start()
         try:
-            self.assertTrue(maintained.wait(1))
+            self.assertTrue(second_published.wait(1))
+            deadline = time.monotonic() + 1.0
+            while pipeline.mailbox.generation < 2 and time.monotonic() < deadline:
+                time.sleep(0.005)
             self.assertEqual(session.last_frame, 1)
             self.assertEqual(pipeline.mailbox.generation, 2)
             self.assertIs(manager.frames[0], pixels)

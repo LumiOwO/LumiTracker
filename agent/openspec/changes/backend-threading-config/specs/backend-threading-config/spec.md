@@ -169,10 +169,9 @@ Package/installer and human upgrade acceptance are separate release gates.
 
 MainLoop SHALL own the sole normal-frame pacer and its balanced timer lease. Packet
 admission starts are spaced by at least 1 / frame_limit, including paused/skipped
-packets; slow recognition does not create catch-up ticks. Waiting for a packet SHALL
-distinguish timeout from mailbox closure. A 100 ms maintenance deadline services debug
-timing summaries during source silence or low configured FPS without running detectors
-or emitting synthetic LogFps events. Commands and outbound delivery retain their workers.
+packets; slow recognition does not create catch-up ticks. When idle, MainLoop blocks
+cleanly in `FrameMailbox.Pop()` without periodic polling, running detectors, or emitting
+synthetic `LogFps` events. Commands and outbound delivery retain their independent workers.
 
 MainLoop SHALL release each borrowed packet in finally after its final pixel read,
 before waiting for the next admission. Capture may then publish one early packet and
@@ -184,10 +183,9 @@ still block MainLoop; the external process timeout remains necessary.
 WGC SHALL back off only after rejected crops, and BitBlt only while minimized. These
 paths cannot rely on consumer pacing because they publish no packet. Successful capture
 delivery is paced by MainLoop backpressure; replay/synthetic clock behavior is unchanged.
-Debug pacing metrics now belong to recognition; capture no-frame waits use backoff metrics.
 
-Focused coverage includes 24/144 Hz sources, slow recognition, no-frame maintenance and
-socket commands, cancellation during low-FPS pacing, pause/step geometry, borrowed-buffer
-lifetime, adapter backoff and balanced leases. Live acceptance must compare frame age,
-callback gaps, useful FPS and event correctness on real Genshin and video sources; these
-unit checks do not establish a PotPlayer fix or performance parity.
+Focused coverage includes 24/144 Hz sources, slow recognition, idle socket commands,
+cancellation during low-FPS pacing, pause/step geometry, borrowed-buffer lifetime,
+adapter backoff and balanced leases. Live acceptance must compare frame age, callback
+gaps, useful FPS and event correctness on real Genshin and video sources; these unit
+checks do not establish a PotPlayer fix or performance parity.
