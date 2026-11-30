@@ -27,6 +27,10 @@
     <AssemblyMetadata Include="PatchNumber" Value="$(PatchNumber)" />
   </ItemGroup>
 
+  <PropertyGroup Condition="'$(MSBuildProjectExtension)' == '.csproj'">
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
   <ItemGroup Condition="'$(MSBuildProjectExtension)' == '.csproj'">
     <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="3.3.4"
                       IncludeAssets="analyzers;build;buildTransitive" PrivateAssets="all" />

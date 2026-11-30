@@ -8,27 +8,25 @@ using System.Windows.Data;
 using System.Windows.Media;
 using Wpf.Ui.Controls;
 
-#pragma warning disable CS8618
-
 namespace LumiTracker.Services
 {
     public partial class UpdateContext : ObservableObject
     {
         // Settings UI
         [ObservableProperty]
-        private LocalizationTextItem _promptText;
+        private LocalizationTextItem _promptText = new();
 
         [ObservableProperty]
-        private Brush _promptColor;
+        private Brush _promptColor = Brushes.White;
 
         [ObservableProperty]
-        private SymbolRegular _promptIcon;
+        private SymbolRegular _promptIcon = SymbolRegular.Question24;
 
         [ObservableProperty]
-        private Visibility _promptShowLoading;
+        private Visibility _promptShowLoading = Visibility.Collapsed;
 
         [ObservableProperty]
-        private Visibility _promptShowIcon;
+        private Visibility _promptShowIcon = Visibility.Collapsed;
 
         // Controls
         public EUpdateState State;
@@ -45,28 +43,28 @@ namespace LumiTracker.Services
 
         // Progress dialog UI
         [ObservableProperty]
-        private string _progressText;
+        private string _progressText = "";
 
         [ObservableProperty]
-        private bool _indeterminate;
+        private bool _indeterminate = true;
 
         [ObservableProperty]
-        private string _elapsedTime;
+        private string _elapsedTime = "";
 
         [ObservableProperty]
-        private string _remainTime;
+        private string _remainTime = "";
 
         [ObservableProperty]
-        private string _downloadSpeed;
+        private string _downloadSpeed = "";
 
         [ObservableProperty]
         private double _progress;
 
         [ObservableProperty]
-        private string _downloadedSize;
+        private string _downloadedSize = "0.00 MB";
 
         [ObservableProperty]
-        private string _totalSize;
+        private string _totalSize = "0.00 MB";
 
         [ObservableProperty]
         bool _readyToRestart;
