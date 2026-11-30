@@ -1,6 +1,6 @@
 # Code Structure Refactor: Modular Frontend, Backend, Messaging, and Tooling Architecture
 
-Status: Checkpoint 2 complete (bare-root worktree layout verified on `develop`, Windows Git `2.56.1` + WSL Git `2.50.1` full relative pointers active under `repositoryformatversion = 0`, Stage 1A fast suite & Debug x64 build passing). Sequenced immediately after Stage 1A on frozen recognition logic; absorbs Stage 2a `backend-message-control`. Hardened via two-pass independent read-only Principal Architect reviews (GPT-6 Astra High: Pass 1 + parallel Warm/Cold Pass 2).
+Status: Implemented and merged into `develop` (Milestones 1–4); later extended by M5 (`backend-threading-config`), M6 (`m6-ergonomics-polish`), Milestone A (`backend-triple-buffer`), and Milestone B (`backend-message-streamline`). Sequenced immediately after Stage 1A on frozen recognition logic; absorbs Stage 2a `backend-message-control`. Hardened via two-pass independent read-only Principal Architect reviews.
 
 ## Why
 
@@ -59,8 +59,8 @@ Executing this structural refactor **right after Stage 1A**—while recognition 
 ## Review Checkpoints and Autonomous Execution Model
 
 1. **Checkpoint 1 (Completed):** Stage 1A finished and committed cleanly (`develop @ 70cd936` and `cards @ 10bf3ee`).
-2. **Checkpoint 2 (Completed):** Maintainer approved this OpenSpec architecture, reverted stray `CHANGELOG.md`, upgraded Windows Git (`2.56.1`) & WSL Git (`2.50.1`), and verified the bare-root worktree conversion (`<LumiTracker-bare-root>/{.git,_shared,develop}` with full relative pointers under `repositoryformatversion = 0`) plus initial smoke tests (MSBuild Debug x64, Python imports, Stage 1A `validate`/`fast`, `codex-delegate doctor`).
-3. **Autonomous Execution (Linear 4-PR Pipeline):** `develop` is never touched during autonomous work. Leader (`Gemini 4 Neon xHigh`) captures the pre-refactor Stage 1A `--suite all --benchmark --repeat 3` baseline, then orchestrates `GPT-6 Astra High` workers (`codex-delegate`, `--model gpt-6-astra --reasoning-effort high --no-open`) through:
+2. **Checkpoint 2 (Completed):** Maintainer approved this OpenSpec architecture, reverted stray `CHANGELOG.md`, and verified the bare-root worktree conversion (`<LumiTracker-bare-root>/{.git,_shared,develop}` with full relative pointers under `repositoryformatversion = 0`) plus initial smoke tests (MSBuild Debug x64, Python imports, Stage 1A `validate`/`fast`).
+3. **Autonomous Execution (Linear 4-PR Pipeline, Completed):** `develop` was untouched during branch work. The Lead Architect captured the pre-refactor Stage 1A `--suite all --benchmark --repeat 3` baseline, then orchestrated worker runs through:
    - **M1 (`refactor/m1-foundation`)** ->
    - **M2.0 (Wire Contract Freeze) -> M2A ‖ M2B -> M2 (`refactor/m2-backend-ipc`)** ->
    - **M3 (`refactor/m3-wpf-ob`)** ->

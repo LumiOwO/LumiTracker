@@ -1,5 +1,7 @@
 # Proposal: Streamlined 4-Thread Messaging (`message-in` / `message-out`), Single-Client TCP Hardening, and `EBackend` Hosting Enum (Milestone B)
 
+Status: Implemented on `develop` (Milestone B commit `dd00524`; architecture map and docs further polished post-A/B).
+
 ## Why
 
 Following Milestone A (`backend-triple-buffer`, commit `d34c283`), the Python backend still allocates **three** threads to IPC messaging (`backend-command-reader`, `backend-commands`, and `message-out`) for a total of 5 threads:

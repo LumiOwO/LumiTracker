@@ -1044,7 +1044,9 @@ class CaptureTests(unittest.TestCase):
             deliveries, completions = [], []
             next_delivery = [0.0]
             interval = 1 / min(rate, pipeline.frame_limit)
-            def pop(timeout):
+            def pop(previous_slot=None, timeout=None):
+                if previous_slot is not None:
+                    complete(previous_slot)
                 if current[0] >= 12.0:
                     pipeline.mailbox.Close()
                     return None
@@ -1059,13 +1061,13 @@ class CaptureTests(unittest.TestCase):
                 self.assertIs(packet.frame, pixels)
                 completions.append(packet.generation)
             recognize = session.OnPacketArrived
-            def process(packet):
-                result = recognize(packet)
+            def process(packet, **kwargs):
+                result = recognize(packet, **kwargs)
                 current[0] += recognition_time
                 return result
             with patch.object(FramePacer, "WaitUntil", side_effect=AssertionError("Logic must not pace")), \
                     patch("watcher.main_loop.time.perf_counter", clock.PerfCounter), \
-                    patch.object(pipeline.mailbox, "Pop", side_effect=pop), \
+                    patch.object(pipeline.mailbox, "CompleteAndPop", side_effect=pop), \
                     patch.object(pipeline.mailbox, "Complete", side_effect=complete), \
                     patch.object(session, "OnPacketArrived", side_effect=process):
                 pipeline.MainLoop()

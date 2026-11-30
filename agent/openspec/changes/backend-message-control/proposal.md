@@ -1,8 +1,6 @@
-Status: Absorbed by [code-structure-refactor](../code-structure-refactor/proposal.md).
+Status: Historical Stage 2a draft absorbed and delivered by [code-structure-refactor](../code-structure-refactor/proposal.md) (M1–M4) and later extended by [backend-threading-config](../backend-threading-config/proposal.md) (M5), [backend-triple-buffer](../backend-triple-buffer/proposal.md) (Milestone A), and [backend-message-streamline](../backend-message-streamline/proposal.md) (Milestone B).
 
 # Stage 2a: Reliable backend messaging, unified control, and frontend/OB isolation
-
-Status: proposed follow-up design (code-audited; sequenced right after Stage 1A on frozen recognition logic). Implementation is not yet authorized.
 
 ## Why
 

@@ -2,7 +2,8 @@
 
 Status: the offline backend test pipeline implementation, curated corpus and offline viewer are complete. Automated
 infrastructure checks and local replay evidence are available. Human review of complete
-video event ground truth and maintainer sign-off remain open; Stage 2a has not started.
+video event ground truth and maintainer sign-off remain open; subsequent infrastructure
+milestones (M1–M6 and Milestones A/B) have been implemented on frozen recognition logic.
 
 ## Why
 

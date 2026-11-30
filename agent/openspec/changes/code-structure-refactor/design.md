@@ -1,6 +1,6 @@
 # Design: Whole-System Code Structure Refactor
 
-Status: finalized high-level architecture specification hardened via Pass 1 + parallel Warm/Cold Pass 2 GPT-6 Astra High read-only reviews. Frozen contracts for Milestones 1–4. No production source code is modified by this document.
+Status: Implemented and merged into `develop` (Milestones 1–4; later extended by M5, M6, Milestone A, and Milestone B). Finalized high-level architecture specification hardened via Pass 1 + parallel Warm/Cold Pass 2 independent read-only reviews.
 
 ## 1. Whole-System Target Architecture
 
@@ -228,7 +228,7 @@ Keeping Phase 2A-lite simple (no WAL crash-recovery journal) while closing every
 
 ### 4.1 Bare-Root Worktree Layout & `_shared/` Mutation Boundary
 
-Using Windows Git `2.56.1` + WSL Git `2.50.1` with `repositoryformatversion = 0` (never enabling `worktree.useRelativePaths = true`) and full relative pointers in both `<name>\.git` and `.git\worktrees\<name>\gitdir`:
+Using compatible Git versions across Windows and WSL with `repositoryformatversion = 0` (never enabling `worktree.useRelativePaths = true`) and full relative pointers in both `<name>\.git` and `.git\worktrees\<name>\gitdir`:
 
 ```text
 <LumiTracker-bare-root>\
@@ -253,7 +253,7 @@ Using Windows Git `2.56.1` + WSL Git `2.50.1` with `repositoryformatversion = 0`
 develop  (ALWAYS buildable & untouched until final human PR merges)
   └── PR #1: refactor/m1-foundation
         └── (M2.0 Wire Contract Freeze on m2-backend-ipc)
-              ├── (temp) refactor/m2a-python-backend ──┐ (parallel Astra High — Python only)
+              ├── (temp) refactor/m2a-python-backend ──┐ (parallel worker — Python only)
               ├── (temp) refactor/m2b-csharp-ipc     ──┴──► PR #2: refactor/m2-backend-ipc
                                                               └── PR #3: refactor/m3-wpf-ob
                                                                     └── PR #4: refactor/m4-features-tools
@@ -269,8 +269,7 @@ develop  (ALWAYS buildable & untouched until final human PR merges)
 | Shared WPF dialogs, `UpdateContext`, mechanical `UpdateService` move, `App.xaml.cs` | M3 (single WPF composition owner; completes **before** M4) |
 | `LumiTracker.Core.Updating` & `UpdateViewModel` replacement vs. offline card scripts | M4 (C# updater vs. Python card scripts are 100% file-disjoint!) |
 
-- **Orchestration Mode (Hybrid):** Leader (`Gemini 4 Neon xHigh`) designs contracts/prompts, reviews all diffs, and runs integration gates; `GPT-6 Astra High` workers execute via `codex-delegate` (`--cwd <worktree> --model gpt-6-astra --reasoning-effort high --no-open`, default Codex sandbox, prompt files under `<worktree>\agent\temp\`). Selective Sub-Worker Neon supervisor only for noisy multi-iteration debug loops (never altering frozen contracts).
-- **Antigravity Handoff:** Open the **`develop/`** worktree in Antigravity (`Non-Workspace File Access: allow`, `Auto-Execution Policy: always-proceed`) and run the concise `/goal` prompt referencing this OpenSpec directory.
+- **Orchestration Mode (Hybrid):** Lead Architect designs contracts/prompts, reviews all diffs, and runs integration gates; delegated implementation workers execute in isolated milestone worktrees with temporary prompts under `<worktree>\agent\temp\`.
 
 ### 4.3 Git Commit & Attribution Policy
 
@@ -278,6 +277,6 @@ develop  (ALWAYS buildable & untouched until final human PR merges)
   - **Author:** `ai-agent <agent@lumitracker.local>`
   - **Subject (`<= 72 chars`):** `[agent] <scope>: <concise summary>` (NO model name on line 1)
   - **Body:** Bulleted list of main points
-  - **Final line (single Git trailer):** `Model: Gemini 4 Neon xHigh` (recording the reviewing/finalizing model)
+  - **Final line (single Git trailer):** `Model: <Full Model Name>` (recording the reviewing/finalizing model)
 - **Human merges to `develop`:** Preserve original `ai-agent` commit authors on branch commits (do **not** amend authors); `--no-ff` merge commits into `develop` (and direct small human edits on `develop`) use the maintainer's configured Git identity.
 - **Mandatory rules sync:** Update `AGENTS.md` concisely in M1 with project boundaries, worktree rules, commit policy, and compatibility guardrails.

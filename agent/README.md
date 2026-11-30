@@ -20,24 +20,27 @@ Game window -> Python capture -> FrameManager -> states/tasks -> JSON events
 
 Live capture uses exactly four Python execution threads: `capture`, `logic`,
 `message-in`, and `message-out`, with matching Windows `SetThreadDescription` names.
-WGC additionally owns a native Rust callback thread. The `FrameMailbox` 3-slot
-SwapChain exchanges producer, pending, and consumer slots under a short mutex;
-new frames replace pending frames without overwriting the slot being recognized.
-BitBlt writes directly into reusable `CreateDIBSection` slots (zero-copy), while WGC
-uses `np.copyto` into the hot producer slot before its callback returns. Stable
-geometry needs no steady-state allocation of full-frame pixel buffers or
-`FrameMailbox` slot wrappers. This excludes upstream callback wrappers created
-inside the third-party `windows-capture` library.
+WGC additionally owns a native Rust callback thread. Both `BitBlt` and `WindowsCapture`
+share one unified `CaptureBase` contract (`AllocateSlot`/`ReleaseSlot`/`BindPipeline`/
+`PaceFrame`/`Close`) wired to the `FrameMailbox` 3-slot SwapChain (`_write_slot`,
+`_ready_slot`, `_read_slot`). Steady-state capture uses zero locks in `AcquireWriteSlot`
+and one mailbox lock in `CommitWriteSlot`; BitBlt writes directly into reusable
+`CreateDIBSection` slots (zero CPU copy), while WGC uses `np.copyto` into its hot
+pre-allocated `np.empty` slot before returning to Rust. Stable geometry requires zero
+steady-state allocation or release of full-frame pixel buffers or `FrameSlot` wrappers
+(excluding upstream callback wrappers created inside third-party `windows-capture`).
 
 The capture producer paces `frame_limit`. Event-driven `logic` runs
-`CapturePipeline.MainLoop -> SessionController -> FrameManager`, using
-`Pop(timeout=fps_interval)` (bounded by the next FPS window) and idle
-`LogFps("0.0")` while running. `fps_interval` is configurable via `LOG_INTERVAL / 10`;
-only fresh frames run recognition. Stop closes mailbox admission, and owned slots
-are released only after the active reader completes. The C# subprocess timeout
-remains the escape for hung native capture or recognition. Termination without a
-completed stop acknowledgement marks tracking incomplete; an acknowledged stop
-followed by idle native teardown does not create a false fatal.
+`CapturePipeline.MainLoop -> SessionController -> FrameManager`, using fused
+single-lock `CompleteAndPop(active_slot, timeout=fps_interval)` (bounded by the next
+FPS window; zero per-frame lambdas) and idle `LogFps("0.0")` while running; steady-state
+FPS/stall bookkeeping runs inside `SessionController`'s exit lock via `on_completed`.
+`fps_interval` is configurable via `LOG_INTERVAL / 10`; only fresh frames run
+recognition. Stop closes mailbox admission, and `CaptureBase.Close()` releases owned
+slots only after the active reader completes (before subclass `OnClosed()` GDI cleanup).
+The C# subprocess timeout remains the escape for hung native capture or recognition.
+Termination without a completed stop acknowledgement marks tracking incomplete; an
+acknowledged stop followed by idle native teardown does not create a false fatal.
 
 Form I messaging uses `message-out` for two-lane stderr NDJSON and one daemon
 `message-in` for strict UUID-validated loopback TCP commands dispatched inline.

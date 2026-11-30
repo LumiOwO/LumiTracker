@@ -1,24 +1,29 @@
 # Design: Triple-Buffer Capture Pipeline, Zero-Copy BitBlt, and Observability (Milestone A)
 
+Status: Implemented on `develop` (`d34c283`), refined with unified `CaptureBase` triple-buffer hooks (`AllocateSlot`/`ReleaseSlot`/`BindPipeline`/`PaceFrame`/`Close`), lock-free steady-state `AcquireWriteSlot`, fused single-lock `CompleteAndPop`, and `SessionController.OnPacketArrived(..., on_completed=...)`.
+
 ## 1. End-to-End Pipeline Architecture
 
 ```text
-[capture thread] (paces via pipeline-owned FramePacer(frame_limit), single winmm 1ms lease)
-  BitBlt:     AcquireWriteSlot(shape, uint8) -> SelectObject/BitBlt/finally-deselect -> CommitWriteSlot(slot)
-  WGC:        on_frame_arrived -> PublishFrame(cropped) [AcquireWriteSlot + np.copyto + CommitWriteSlot] -> pace
+[capture thread] (unified CaptureBase: AllocateSlot/ReleaseSlot/BindPipeline/PaceFrame/Close)
+  BitBlt:     @override AllocateSlot/ReleaseSlot (3x CreateDIBSection) ->
+              AcquireWriteSlot(0 locks) -> SelectObject/BitBlt/finally-deselect -> CommitWriteSlot(1 lock)
+  WGC:        inherits CaptureBase AllocateSlot/ReleaseSlot (3x np.empty) ->
+              on_frame_arrived -> _PublishFrameCopy() [AcquireWriteSlot(0 locks) + np.copyto + CommitWriteSlot(1 lock)] -> PaceFrame
                      |
-                     v  (short mutex swap under FrameMailbox._cond; target < 1 us)
+                     v  (1 short mutex swap per side under FrameMailbox._cond; target < 1 us)
 [FrameMailbox: 3-Slot SwapChain (write / ready / read)]
   - Zero new full-frame pixel buffer or mailbox slot/packet allocations at fixed (shape, dtype)
+  - Lock-free steady-state AcquireWriteSlot; 1-lock CommitWriteSlot (notify); 1-lock CompleteAndPop (0 lambdas)
   - Level-triggered _has_new_frame flag (no lost wakeups, no missed boundary frames)
   - Atomic published / dropped counters (overwrite + resize unread discards)
-  - Transactional 3-slot allocation + close-before-release deferred cleanup on producer thread
+  - Transactional 3-slot allocation + close-before-release deferred cleanup via CaptureBase.Close()
                      |
-                     v  Pop(timeout=remaining_fps_window)  (event-driven, zero pacing sleep)
+                     v  CompleteAndPop(active_slot, timeout=remaining_fps_window)  (event-driven, zero pacing sleep)
 [logic thread] (caller thread scoped to "logic" while pipeline runs; restored on exit)
-  - On FRAME:   session.OnPacketArrived(slot) -> finally: mailbox.Complete(slot)
+  - On FRAME:   session.OnPacketArrived(active_slot, on_completed=_OnPacketCompletedLocked)
   - On TIMEOUT: if state == "running", flush unified FPS window (true rate or "0.0") + stall check
-  - On CLOSED:  exit cleanly
+  - On CLOSED:  exit cleanly (finally: Complete(active_slot))
                      |
                      v  (2-lane bounded async queue)
 [message-out thread] (ProtocolWriter -> stderr NDJSON)
@@ -81,12 +86,12 @@ Protected by a single private `self._cond = threading.Condition(threading.Lock()
    - Calls `slot_allocator(shape, dtype)` three times, accumulating created slots in `created = []`.
    - If any allocation or view wrapping raises, calls `slot_releaser(s)` on every slot already in `created` before re-raising (**zero leaked native handles on partial failure**).
 
-2. **`AcquireWriteSlot(shape, dtype=np.uint8)` (producer thread only):**
-   - Validate `len(shape) >= 2`, `shape[0] > 0`, `shape[1] > 0`. Normalize `dtype = np.dtype(dtype)`.
-   - Drain `_retired_to_free` outside the lock via `slot_releaser`.
-   - Fast path (under lock): if `self._closed`, return `None`; if `self._spec == (shape, dtype)`, return `self._write_slot` directly (**zero allocation, zero copy**).
-   - Geometry/dtype-change path:
-     - Call `s0, s1, s2 = self._AllocateTriplet(shape, dtype)` **outside the lock**.
+2. **`AcquireWriteSlot(shape, dtype=_UINT8)` (producer thread only):**
+   - **Lock-free steady-state fast path (0 locks, 0 allocs, 0 copies):** Because the producer exclusively owns `_write_slot` and `_spec`, when `not self._closed and not self._retired_to_free and self._spec == (shape, dtype)`, return `self._write_slot` directly without acquiring `self._cond`.
+   - **Slow path (`_AcquireSlowPath(tuple(shape), np.dtype(dtype))`) — first frame, resize, retired drain, or close:**
+     - Validate `len(shape) >= 2`, `shape[0] > 0`, `shape[1] > 0`.
+     - Drain `_retired_to_free` outside the lock via `slot_releaser`.
+     - Re-check `_closed` and `_spec == (shape, dtype)` under lock; if geometry still differs, call `s0, s1, s2 = self._AllocateTriplet(shape, dtype)` **outside the lock**.
      - Under lock:
        - If `self._closed`: collect `[s0, s1, s2]` to release outside the lock and return `None`.
        - If `self._has_new_frame`: increment `self._dropped_count += 1` (unread ready frame discarded by resize).
@@ -97,7 +102,7 @@ Protected by a single private `self._cond = threading.Condition(threading.Lock()
      - Outside the lock: call `slot_releaser` on every slot in the immediate-release list.
      - Return `s0`.
 
-3. **`CommitWriteSlot(slot)` (producer thread only):**
+3. **`CommitWriteSlot(slot)` (producer thread only — 1 lock/frame):**
    - Under `self._cond`:
      - If `self._closed`: return `False`.
      - If `slot is not self._write_slot`: raise `RuntimeError("Write slot does not match active producer slot")`.
@@ -107,38 +112,39 @@ Protected by a single private `self._cond = threading.Condition(threading.Lock()
      - If `self._has_new_frame`: `self._dropped_count += 1`
      - Swap `self._write_slot, self._ready_slot = self._ready_slot, self._write_slot`
      - `self._has_new_frame = True`
-     - `self._cond.notify_all()`
+     - `self._cond.notify()` (single consumer `logic`)
      - Return `True`.
 
 4. **`PublishFrame(frame, width=None, height=None)` (copy-in convenience for WGC & tests):**
    - Validate `getattr(frame, "ndim", 0) >= 2` and `(width, height)` matches `(frame.shape[1], frame.shape[0])`.
-   - `slot = self.AcquireWriteSlot(frame.shape, frame.dtype)` (returns `None` if closed -> return `False`).
+   - `slot = self.AcquireWriteSlot(frame.shape, frame.dtype)` (0 locks in steady state; returns `None` if closed -> return `False`).
    - `np.copyto(slot.frame, frame)` (same `shape` and `dtype` guaranteed -> zero casting error, zero heap allocation, makes strided WGC crops C-contiguous).
-   - Return `self.CommitWriteSlot(slot)`.
+   - Return `self.CommitWriteSlot(slot)` (1 lock).
 
-5. **`Pop(timeout=None)` (consumer thread only):**
-   - Under `self._cond`:
-     - `self._cond.wait_for(lambda: self._closed or self._has_new_frame, timeout)`
+5. **`CompleteAndPop(previous_slot=None, timeout=None)` (consumer thread only — 1 lock/frame):**
+   - Under `self._cond` (single critical section replacing separate `Complete()` + `Pop()` locks):
+     - If `previous_slot is not None`: call `_CompleteLocked(previous_slot)` (sets `_in_flight = False`; queues retired slot on resize; calls `notify_all()` ONLY when `self._closed` is True).
+     - Wait directly via explicit `while not (self._closed or self._has_new_frame):` loop (zero per-frame `lambda` closure allocation; `time.monotonic()` invoked only when actually waiting).
      - If `self._closed` or not `self._has_new_frame`: return `None`.
      - If `self._in_flight`: raise `RuntimeError("Concurrent Pop while frame is in flight")`.
      - Swap `self._read_slot, self._ready_slot = self._ready_slot, self._read_slot`
      - `self._has_new_frame = False`
      - `self._in_flight = True`
      - Return `self._read_slot`.
+   - `Pop(timeout=None)` and `Complete(slot)` remain supported compatibility entry points delegating to `CompleteAndPop(None, timeout=timeout)` and `_CompleteLocked(slot)`.
    - Callers distinguish shutdown from timeout via `self.mailbox.closed` (monotonic once `Close()` runs).
-   - **Boundary race safety:** `wait_for` reacquires `self._cond` and re-checks `_has_new_frame` before returning; if a commit occurs right after `Pop` releases the lock on timeout, `_has_new_frame` stays `True` so the next `Pop` immediately returns that frame without waiting.
+   - **Boundary race safety:** re-checks `_has_new_frame` under `self._cond` before returning; if a commit occurs right after releasing the lock on timeout, `_has_new_frame` stays `True` so the next `CompleteAndPop` immediately returns that frame without waiting.
 
-6. **`Complete(slot)` (consumer thread only):**
+6. **`_CompleteLocked(slot)` / `Complete(slot)` (consumer thread only):**
    - Under `self._cond`:
      - If not `self._in_flight` or `slot is not self._read_slot`: raise `RuntimeError("Frame completion does not match active reader")`.
      - `self._in_flight = False`
      - If `self._closed`:
-       - Late completion after `CloseAndReleaseOwnedSlots` timed out: clear `self._read_slot = None` and `self._spare_read_slot = None` without raising (if the producer already exited after timeout, the OS reclaims that single handle at process exit).
+       - Queue `slot` (and any `_spare_read_slot`) into `_retired_to_free`, clear `_read_slot = _spare_read_slot = None`, and call `self._cond.notify_all()` to wake teardown waiting in `CloseAndReleaseOwnedSlots`.
      - Else if `slot._retired`:
        - `self._retired_to_free.append(slot)`
        - `self._read_slot = self._spare_read_slot`
        - `self._spare_read_slot = None`
-     - `self._cond.notify_all()` (wakes `WaitIdle`).
 
 7. **Drop accounting on `Close()`:**
    - `Close()` sets `self._closed = True`, clears `self._has_new_frame = False`, and calls `self._cond.notify_all()`. Normal shutdown cancellation does **not** increment `_dropped_count`.
@@ -179,12 +185,11 @@ Protected by a single private `self._cond = threading.Condition(threading.Lock()
         win32gui.SelectObject(self.memdc, self._default_bmp)
     ```
   - Because deselection runs in `finally:`, even if `BitBlt` raises `win32gui.error`, the slot `HBITMAP` is never left selected into `memdc`, and `CommitWriteSlot` is never called on a failed capture.
-- **Single idempotent teardown owner in `BitBlt.OnClosed()`:**
-  - If a `FrameMailbox` is attached, compute remaining wait budget from `self.shutdown_deadline` (or `0.4 s` if natural capture exit occurred before `session.Stop()`) and call `self._mailbox.CloseAndReleaseOwnedSlots(timeout=remaining)` **before** deleting `self.memdc` and releasing `self.hdc`.
-  - If standalone (no mailbox attached, e.g., direct unit test), release the single local `CreateDIBSection` slot before deleting `self.memdc` and `self.hdc`.
-- **Producer pacing in `BitBlt.MainLoop()`:**
-  - Uses pipeline-injected `self._pacer` (or `self._stop.wait` fallback when standalone) to pace at `frame_limit`: `next_frame = started + interval`, never running catch-up bursts after slow captures.
-  - While minimized (`w == 0 or h == 0`), sleeps until `next_frame` without allocating or committing any slot.
+- **Unified `CaptureBase` Triple-Buffer Ownership (`watcher/capture/base.py`):**
+  - `CaptureBase` defines default `AllocateSlot(shape, dtype)` (`FrameSlot(np.empty(shape, dtype=dtype))`), `ReleaseSlot(slot)`, `BindPipeline(mailbox, pacer)`, `PaceFrame(started)`, `_PublishFrameCopy(frame_buffer)`, and unified `Close()` which runs `self._mailbox.CloseAndReleaseOwnedSlots(timeout=remaining)` **before** subclass `OnClosed()`.
+  - `CapturePipeline` binds any `CaptureBase` subclass directly via `FrameMailbox(source.AllocateSlot, source.ReleaseSlot)` and `source.BindPipeline(self.mailbox, self.pacer)` without `hasattr` probes.
+  - `BitBlt` overrides `@override AllocateSlot` / `@override ReleaseSlot` for its 3-slot `CreateDIBSection` handles and keeps `OnClosed()` focused solely on standalone `_local_slot` + `memdc`/`hdc` cleanup.
+  - `WindowsCapture` inherits `CaptureBase.AllocateSlot` / `ReleaseSlot` / `BindPipeline` / `Close()` directly and calls `self._PublishFrameCopy(cropped.frame_buffer)` + `self.PaceFrame(started)` inside `on_frame_arrived`.
 
 ## 5. `WindowsCapture` (WGC) Producer Pacing (`watcher/capture/windows_capture.py`)
 

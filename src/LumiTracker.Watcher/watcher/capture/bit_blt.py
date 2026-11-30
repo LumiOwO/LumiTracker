@@ -47,8 +47,6 @@ class BitBlt(CaptureBase):
         self._owner = None
         self._default_bmp = None
         self._local_slot = None
-        self._mailbox = None
-        self._pacer = None
 
     def Close(self):
         if self._owner is not None and self._owner is not threading.current_thread() and self._owner.is_alive():
@@ -65,6 +63,7 @@ class BitBlt(CaptureBase):
         self.hdc = win32gui.GetWindowDC(hwnd)
         self.memdc = win32gui.CreateCompatibleDC(self.hdc)
 
+    @override
     def AllocateSlot(self, shape, dtype):
         if len(shape) != 3 or shape[2] != 4 or np.dtype(dtype) != np.dtype(np.uint8):
             raise ValueError("BitBlt requires 32-bit BGRA pixels")
@@ -91,15 +90,13 @@ class BitBlt(CaptureBase):
             win32gui.DeleteObject(bitmap)
             raise
 
+    @override
     def ReleaseSlot(self, slot):
         win32gui.DeleteObject(slot.resource)
 
     @override
     def OnClosed(self):
-        if self._mailbox is not None:
-            remaining = 0.4 if self.shutdown_deadline is None else max(0, self.shutdown_deadline - time.monotonic())
-            self._mailbox.CloseAndReleaseOwnedSlots(timeout=remaining)
-        elif self._local_slot is not None:
+        if self._local_slot is not None:
             self.ReleaseSlot(self._local_slot)
             self._local_slot = None
         try:
@@ -129,11 +126,7 @@ class BitBlt(CaptureBase):
                 break
             elif status != BitBlt.MINIMIZED:
                 raise NotImplementedError()
-            next_frame = started + self.frame_interval
-            if self._pacer is not None:
-                self._pacer.WaitUntil(next_frame, self._stop)
-            else:
-                self._stop.wait(max(0, next_frame - time.perf_counter()))
+            self.PaceFrame(started)
 
     @override
     def OnResize(self, width, height):

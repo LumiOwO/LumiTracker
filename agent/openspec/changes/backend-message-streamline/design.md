@@ -1,17 +1,20 @@
 # Design: Streamlined 4-Thread Messaging (`message-in` / `message-out`), Single-Client TCP Hardening, and `EBackend` Hosting Enum (Milestone B)
 
+Status: Implemented on `develop` (`dd00524`).
+
 ## 1. Final 4-Thread Backend Topology
 
-After Milestones A (`d34c283`) and B, the entire live Python backend consists of **exactly 4 threads** (all carrying matching Python `Thread.name` and Windows `SetThreadDescription` OS names):
+After Milestones A (`d34c283`) and B (`dd00524`), the entire live Python backend consists of **exactly 4 threads** (all carrying matching Python `Thread.name` and Windows `SetThreadDescription` OS names):
 
 ```text
 +--------------------+      3-Slot SwapChain       +--------------------+
 |      capture       | =====(FrameMailbox)=======> |       logic        |
-| BitBlt: in-place   |   short mutex swap          | Event-driven CV    |
-|   CreateDIBSection |   0 steady-state buffer     | Pop(timeout=       |
-| WGC: hot-slot      |   & wrapper allocation      |   fps_interval)    |
-|   np.copyto        |                             | Unified FPS / 0.0  |
-| paces frame_limit  |                             | Stall & PipelineFps|
+| CaptureBase unified|   0-lock Acquire, 1-lock    | Event-driven CV    |
+| BitBlt: in-place   |   Commit / CompleteAndPop   | CompleteAndPop(    |
+|   CreateDIBSection |   0 steady-state buffer     |   active, timeout) |
+| WGC: hot-slot      |   & wrapper allocation      | Unified FPS / 0.0  |
+|   np.copyto        |                             | Stall & PipelineFps|
+| paces frame_limit  |                             | on_completed hook  |
 +--------------------+                             +--------------------+
                                                              |
                                                              v (2-lane async queue)

@@ -19,12 +19,13 @@ import numpy as np
 import win32gui
 from watcher import config, threading_utils
 from watcher.capture import bit_blt
+from watcher.capture.base import CaptureBase
 from watcher.capture.bit_blt import BitBlt
 from watcher.capture.windows_capture import WindowsCapture
 from watcher.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
 from watcher.enums import EClientType, ETurn
-from watcher.mailbox import FrameMailbox, FrameSlot
+from watcher.mailbox import FrameMailbox, FramePacket, FrameSlot
 from watcher.main_loop import CapturePipeline
 from watcher.pacer import FramePacer
 from watcher.protocol.mailer import ProtocolWriter
@@ -181,6 +182,184 @@ class MailboxTests(unittest.TestCase):
         mailbox.CloseAndReleaseOwnedSlots()
         self.assertEqual(released.count(packet), 1)
 
+    def TestSteadyStateSingleLockPerSideAndUnifiedBaseContract(self):
+        # Verify both capture subclasses share the CaptureBase triple-buffer contract.
+        self.assertIs(WindowsCapture.AllocateSlot, CaptureBase.AllocateSlot)
+        self.assertIs(WindowsCapture.ReleaseSlot, CaptureBase.ReleaseSlot)
+        self.assertIsNot(BitBlt.AllocateSlot, CaptureBase.AllocateSlot)
+        self.assertIsNot(BitBlt.ReleaseSlot, CaptureBase.ReleaseSlot)
+
+        class CountingLock:
+            def __init__(self):
+                self._lock = threading.Lock()
+                self.acquires = 0
+
+            def acquire(self, *args, **kwargs):
+                acquired = self._lock.acquire(*args, **kwargs)
+                if acquired:
+                    self.acquires += 1
+                return acquired
+
+            def release(self):
+                return self._lock.release()
+
+            def __enter__(self):
+                self.acquire()
+                return self
+
+            def __exit__(self, *args):
+                self.release()
+
+        for source_cls in (BitBlt, WindowsCapture):
+            with self.subTest(source=source_cls.__name__):
+                source = source_cls() if source_cls is BitBlt else source_cls(False)
+                writer = ProtocolWriter(SID, RecordingStream())
+                session = SessionController(FakeManager(), writer, source=source)
+                pipeline = CapturePipeline(source, session)
+                self.addCleanup(writer.Close)
+                self.addCleanup(pipeline.Close)
+                self.assertIs(source._mailbox, pipeline.mailbox)
+                self.assertIs(source._pacer, pipeline.pacer)
+
+        # Steady-state mailbox lock count: 1 lock per producer frame + 1 lock per consumer frame.
+        mailbox = FrameMailbox()
+        lock = CountingLock()
+        mailbox._cond = threading.Condition(lock)
+        pixels = np.zeros((4, 6, 4), dtype=np.uint8)
+        slot = mailbox.AcquireWriteSlot(pixels.shape, pixels.dtype)
+        mailbox.CommitWriteSlot(slot)
+        active = mailbox.CompleteAndPop(None, timeout=0)
+        lock.acquires = 0
+
+        for _ in range(10):
+            # Producer steady-state: 0 locks in AcquireWriteSlot, 1 lock in CommitWriteSlot.
+            before_acq = lock.acquires
+            slot = mailbox.AcquireWriteSlot(pixels.shape, pixels.dtype)
+            self.assertEqual(lock.acquires, before_acq)
+            mailbox.CommitWriteSlot(slot)
+            self.assertEqual(lock.acquires, before_acq + 1)
+            # Consumer steady-state: 1 lock in CompleteAndPop.
+            before_pop = lock.acquires
+            active = mailbox.CompleteAndPop(active, timeout=0)
+            self.assertIsNotNone(active)
+            self.assertEqual(lock.acquires, before_pop + 1)
+        mailbox.Complete(active)
+        mailbox.CloseAndReleaseOwnedSlots()
+
+    def TestSessionAndMailerMinimalLockCounts(self):
+        class CountingLock:
+            def __init__(self, reentrant=False):
+                self._lock = threading.RLock() if reentrant else threading.Lock()
+                self.by_thread = {}
+                if reentrant:
+                    self._release_save = self._lock._release_save
+                    self._acquire_restore = self._lock._acquire_restore
+                    self._is_owned = self._lock._is_owned
+
+            def _record(self):
+                tid = threading.get_ident()
+                self.by_thread[tid] = self.by_thread.get(tid, 0) + 1
+
+            def acquire(self, *args, **kwargs):
+                acquired = self._lock.acquire(*args, **kwargs)
+                if acquired:
+                    self._record()
+                return acquired
+
+            def release(self):
+                return self._lock.release()
+
+            def __enter__(self):
+                self.acquire()
+                return self
+
+            def __exit__(self, *args):
+                self.release()
+
+        # 1. SessionController.OnPacketArrived: 0 frame_lock + 2 session.lock per steady frame.
+        writer = ProtocolWriter(SID, RecordingStream())
+        manager = FakeManager()
+        session = SessionController(manager, writer)
+        self.addCleanup(writer.Close)
+        self.addCleanup(session.Close)
+        session.frame_lock = CountingLock()
+        session.lock = CountingLock(reentrant=True)
+        pixels = np.zeros((4, 6, 4), dtype=np.uint8)
+        packet = FramePacket(pixels, 6, 4, 1)
+        # First frame applies initial resize (+1 lock for _applied_size); warm up once.
+        self.assertTrue(session.OnPacketArrived(packet))
+        session.frame_lock.by_thread.clear()
+        session.lock.by_thread.clear()
+        completed = []
+        for gen in range(2, 12):
+            self.assertTrue(session.OnPacketArrived(FramePacket(pixels, 6, 4, gen), on_completed=completed.append))
+        self.assertEqual(len(completed), 10)
+        self.assertEqual(sum(session.frame_lock.by_thread.values()), 0)
+        self.assertEqual(sum(session.lock.by_thread.values()), 20)
+
+        # Concurrent OnPacketArrived misuse fails fast without silent corruption.
+        entered, release = threading.Event(), threading.Event()
+        def slow_frame(_frame):
+            entered.set()
+            release.wait(2)
+        manager.OnFrameArrived = slow_frame
+        worker = threading.Thread(target=lambda: session.OnPacketArrived(FramePacket(pixels, 6, 4, 12)))
+        worker.start()
+        try:
+            self.assertTrue(entered.wait(1))
+            with self.assertRaises(RuntimeError):
+                session.OnPacketArrived(FramePacket(pixels, 6, 4, 13))
+        finally:
+            release.set()
+            worker.join(2)
+
+        # 2. Sync ProtocolWriter.Write: 1 lock per message.
+        sync_writer = ProtocolWriter(SID, RecordingStream(), async_writer=False)
+        self.addCleanup(sync_writer.Close)
+        sync_lock = CountingLock(reentrant=True)
+        sync_writer.lock = sync_lock
+        sync_writer.condition = threading.Condition(sync_lock)
+        for i in range(5):
+            sync_writer.Write("event", {"type": "Round", "round": i})
+        self.assertEqual(sum(sync_lock.by_thread.values()), 5)
+
+        # 3. Async ProtocolWriter: 1 lock on caller Write() + 2 locks on message-out per message.
+        async_writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
+        self.addCleanup(async_writer.Close)
+        # Wait for drain thread to settle, then wrap via a fresh writer started after installing counting lock.
+        async_writer.Close()
+
+        class CountingAsyncWriter(ProtocolWriter):
+            def __init__(self):
+                self._counting_lock = CountingLock(reentrant=True)
+                super().__init__(SID, RecordingStream(), async_writer=False)
+                self.lock = self._counting_lock
+                self.condition = threading.Condition(self._counting_lock)
+                self.async_writer = True
+                self.thread = threading.Thread(target=self._Drain, name="message-out", daemon=True)
+                self.thread.start()
+
+        aw = CountingAsyncWriter()
+        self.addCleanup(aw.Close)
+        # Warm up 1 message and wait until drain settles back into wait().
+        aw.Write("event", {"type": "Round", "round": 0})
+        self.assertTrue(aw.Flush(timeout=2.0))
+        deadline = time.monotonic() + 1.0
+        while aw._counting_lock.by_thread.get(aw.thread.ident, 0) < 3 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        main_tid = threading.get_ident()
+        drain_tid = aw.thread.ident
+        aw._counting_lock.by_thread.clear()
+        for i in range(1, 6):
+            aw.Write("event", {"type": "Round", "round": i})
+            self.assertTrue(aw.Flush(timeout=2.0))
+        # Each Flush takes 1 lock on main_tid; subtract those 5 Flush locks to isolate Write() = 1 lock/msg.
+        deadline = time.monotonic() + 1.0
+        while aw._counting_lock.by_thread.get(drain_tid, 0) < 10 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        self.assertEqual(aw._counting_lock.by_thread.get(main_tid, 0) - 5, 5)
+        self.assertEqual(aw._counting_lock.by_thread.get(drain_tid, 0), 10)
+
     def TestTimeoutBoundaryDoesNotLoseCommittedFrame(self):
         mailbox = FrameMailbox()
         pixels = np.zeros((2, 3))
@@ -226,14 +405,15 @@ class NativeCaptureTests(unittest.TestCase):
         source._mailbox = FrameMailbox(source.AllocateSlot, source.ReleaseSlot)
         try:
             with patch.object(bit_blt.gdi32, "CreateDIBSection", wraps=bit_blt.gdi32.CreateDIBSection) as create, \
-                    patch.object(np.ctypeslib, "as_array", wraps=np.ctypeslib.as_array) as views:
+                    patch.object(np.ctypeslib, "as_array", wraps=np.ctypeslib.as_array) as views, \
+                    patch.object(np, "copyto", wraps=np.copyto) as copies:
                 source.CaptureWindow()
                 packet = source._mailbox.Pop(0)
                 original.frame[:] = 99
                 for _ in range(30):
                     self.assertEqual(source.CaptureWindow()[1], BitBlt.SUCCESS)
                     np.testing.assert_array_equal(packet.frame, 7)
-                self.assertEqual((create.call_count, views.call_count), (3, 3))
+                self.assertEqual((create.call_count, views.call_count, copies.call_count), (3, 3, 0))
                 source._mailbox.Complete(packet)
                 packet = source._mailbox.Pop(0)
                 np.testing.assert_array_equal(packet.frame, 99)
@@ -428,16 +608,18 @@ class LiveFpsTests(unittest.TestCase):
         manager.client_type = EClientType.WeMeet.name
         pixels = np.zeros((360, 640, 4), np.uint8)
         ticks = iter(range(1, 42))
-        original_pop = pipeline.mailbox.Pop
-        def pop(timeout):
+        original_exchange = pipeline.mailbox.CompleteAndPop
+        def pop(previous_slot=None, timeout=None):
+            if previous_slot is not None:
+                pipeline.mailbox.Complete(previous_slot)
             tick = next(ticks)
             self.now = tick / 2
             if tick == 41:
                 pipeline.mailbox.Close()
                 return None
             pipeline.mailbox.PublishFrame(pixels)
-            return original_pop(0)
-        with patch.object(pipeline.mailbox, "Pop", side_effect=pop), \
+            return original_exchange(None, timeout=0)
+        with patch.object(pipeline.mailbox, "CompleteAndPop", side_effect=pop), \
                 patch.object(manager, "FindContentBox", return_value=None) as find, \
                 patch.object(pipeline, "_OnIdle", side_effect=AssertionError("Unexpected timeout")):
             pipeline.MainLoop()
@@ -460,17 +642,19 @@ class LiveFpsTests(unittest.TestCase):
         self.addCleanup(pipeline.Close)
         pixels = np.zeros((2, 3, 4), np.uint8)
         calls = []
-        original_pop = pipeline.mailbox.Pop
-        def pop(timeout):
+        original_exchange = pipeline.mailbox.CompleteAndPop
+        def pop(previous_slot=None, timeout=None):
+            if previous_slot is not None:
+                pipeline.mailbox.Complete(previous_slot)
             calls.append(timeout)
             if len(calls) == 1:
                 return None
             if len(calls) == 2:
                 pipeline.mailbox.PublishFrame(pixels)
-                return original_pop(0)
+                return original_exchange(None, timeout=0)
             pipeline.mailbox.Close()
             return None
-        with patch.object(pipeline.mailbox, "Pop", side_effect=pop):
+        with patch.object(pipeline.mailbox, "CompleteAndPop", side_effect=pop):
             pipeline.Run()
         self.assertEqual(calls, [config.cfg.LOG_INTERVAL / 10] * 3)
         self.assertEqual(session.last_frame, 1)
@@ -545,11 +729,14 @@ class LiveFpsTests(unittest.TestCase):
         pipeline, session, manager = self.CreatePipeline()
         pixels = np.zeros((2, 3, 4), np.uint8)
         ticks = iter(range(1, 19))
-        def pop(timeout):
+        original_exchange = pipeline.mailbox.CompleteAndPop
+        def pop(previous_slot=None, timeout=None):
+            if previous_slot is not None:
+                pipeline.mailbox.Complete(previous_slot)
             self.now = next(ticks)
             if self.now == 7:
                 pipeline.mailbox.PublishFrame(pixels)
-                return original_pop(0)
+                return original_exchange(None, timeout=0)
             if self.now == 9:
                 session.Handle(command("pause"))
             if self.now == 12:
@@ -557,8 +744,7 @@ class LiveFpsTests(unittest.TestCase):
             if self.now == 18:
                 pipeline.mailbox.Close()
             return None
-        original_pop = pipeline.mailbox.Pop
-        with patch.object(pipeline.mailbox, "Pop", side_effect=pop), \
+        with patch.object(pipeline.mailbox, "CompleteAndPop", side_effect=pop), \
                 patch.object(manager, "OnFrameArrived", return_value=None):
             pipeline.MainLoop()
         warnings = [data for _, data in self.messages if data.get("info") == "Capture stream idle: no frames received"]

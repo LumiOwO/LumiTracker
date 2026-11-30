@@ -86,8 +86,8 @@ class WindowsCapture(CaptureBase):
                 rejected_crop = True
                 return
             cropped = frame.crop(left, top, right, bottom)
-            # The native buffer is borrowed until this callback returns.
-            self.OnFrameArrived(cropped.frame_buffer)
+            # The native buffer is borrowed until this callback returns; copy into the hot triple-buffer slot.
+            self._PublishFrameCopy(cropped.frame_buffer)
             published = True
         except Exception as exc:
             if self._callback_error is None:
@@ -95,8 +95,7 @@ class WindowsCapture(CaptureBase):
             self.RequestStop()
         finally:
             if rejected_crop or published:
-                remaining = max(0, self.frame_interval - (time.perf_counter() - started))
-                self._stop.wait(remaining)
+                self.PaceFrame(started)
             if self._stop.is_set():
                 try:
                     capture_control.stop()

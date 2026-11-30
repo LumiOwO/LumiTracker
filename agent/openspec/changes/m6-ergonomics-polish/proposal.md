@@ -1,5 +1,7 @@
 # Proposal: M6 Ergonomics, Game-Engine Module Polish, Living Architecture Map, and CI/CD Shortcuts
 
+Status: Implemented and merged into `develop`; `agent/architecture.html` and the backend capture/messaging layers were subsequently extended by Milestones A (`backend-triple-buffer`, `d34c283`) and B (`backend-message-streamline`, `dd00524`).
+
 ## Why
 
 Milestones 1 through 5 completed the structural refactor across C# (`LumiTracker.Core`, `LumiTracker.UI`, `LumiTracker.OB`, transactional updater) and Python (read-only runtime DB, 3-spot config separation, 4-subsystem threading model, async 2-lane mailer, and typed internal events). Maintainer review of M5 identified four focused ergonomics and layering cleanups that improve day-to-day navigability without changing any recognition algorithms or wire protocols:

@@ -1,13 +1,14 @@
 # Implementation Tasks: `backend-threading-config` (M5)
 
-Branch: `refactor/m5-backend-threading-config` (stacked on `refactor/m4-features-tools`).
-Operating Roles: `Gemini 4 Neon xHigh` (Lead Architect / Integrator / Final Gatekeeper) + `GPT-6 Astra Max` (`--model gpt-6-astra --reasoning-effort max`, delegated implementation & independent read-only adversarial review via `codex-delegate` in the M5 worktree).
+Branch: `refactor/m5-backend-threading-config` (stacked on `refactor/m4-features-tools`; merged into `develop`).
+Status: M5 implemented; live-capture scheduling and inbound messaging were later upgraded by Milestones A (`d34c283`) and B (`dd00524`).
+Operating Roles: Lead Architect / Integrator / Final Gatekeeper + delegated implementation and independent read-only adversarial review in the M5 worktree.
 
 ## 5.0 OpenSpec Review Checkpoint
 - [x] Create sibling worktree `refactor-m5-backend-threading-config` off `refactor/m4-features-tools` and initialize shared junctions via `cicd/worktree_init.ps1`.
 - [x] Author initial `.openspec.yaml`, `proposal.md`, `design.md`, `tasks.md`, and `specs/backend-threading-config/spec.md` under `agent/openspec/changes/backend-threading-config/`.
-- [x] Run Round 1 deep read-only OpenSpec audit via `GPT-6 Astra Max` and incorporate all 19 verified architectural refinements.
-- [x] **CHECKPOINT:** Run Round 2 OpenSpec review (1 cold-start + 1 warm-start P0 audit via `GPT-6 Astra Max`), apply the 7 finalized refinements/simplifications, and obtain maintainer sign-off before code edits.
+- [x] Run Round 1 deep read-only OpenSpec audit via independent reviewer and incorporate all 19 verified architectural refinements.
+- [x] **CHECKPOINT:** Run Round 2 OpenSpec review (1 cold-start + 1 warm-start P0 audit via independent reviewer), apply the 7 finalized refinements/simplifications, and obtain maintainer sign-off before code edits.
 
 ## 5.1 3-Spot Config Separation, `init.json` `log_interval` & Host FPS Fix
 - [x] Move Python runtime-internal defaults (`INTERNAL_DEFAULTS`: `frame_limit`, `feature_crop_box0/1/2`, `feature_image_size`, `database_dir`, `db_filename`, `hash_size`, `threshold`, `strict_threshold`, `ann_metric`, `LOG_INTERVAL`, plus dev defaults `DEBUG`, `DEBUG_SAVE`, `debug_dir`, `cards_dir`) into `src/LumiTracker.Watcher/watcher/config.py`, preserving exact IEEE 754 float values.
@@ -39,14 +40,14 @@ Operating Roles: `Gemini 4 Neon xHigh` (Lead Architect / Integrator / Final Gate
 - [x] Separate `RegionTable` diagnostic vs event sinks (`watcher/regions.py`) and remove both explicit `sink=self.ctx.Emit` overrides in `watcher/engine/frame_manager.py:73` and `watcher/tasks/characters.py:99`.
 - [x] Migrate all 13 event and telemetry call sites across `frame_manager.py`, `regions.py`, and `tasks/{card_flow,card_played,card_select,characters,game_over,game_start,round}.py`, preserving every auxiliary field (`info`, `name`, `names`, etc.) with full JSON-object equivalence.
 
-## 5.5 Automated Tests, `verify.ps1` Registration & Adversarial Review (`GPT-6 Astra Max`)
+## 5.5 Automated Tests, `verify.ps1` Registration & Adversarial Review
 - [x] Add/update Python unit & integration tests (registering any new test file explicitly in `cicd/verify.ps1`):
   - **Config:** assert `assets/config.json` contains zero removed keys; fresh-process import with `assets/config.json` denied; `init.json` `log_interval` validation & precedence (including non-finite, bool, subnormal `5e-324`, overflow `10**400`, out-of-range, and user-overlay corruption); Stage 1A isolation; `build_database.py` without reading `assets/config.json`.
   - **Threading / Mailbox / Shutdown:** atomic `FramePacket` + `OnPacketArrived` (`A -> rejected B -> A` geometry regression, post-`Pop` `pause+step` barrier rejecting pre-step frame), `WindowsCapture` padded-row duplicate-frame dedupe + owned buffer copy safety + callback exception propagation, permit-aware pause (~0% `MainLoop` spin), honest FPS (WGC 24 FPS vs 60+ FPS capped at `frame_limit` vs silence on pause/minimized; `BitBlt` polling & minimized behavior), balanced `timeBeginPeriod(1)` / `timeEndPeriod(1)` counts, and shutdown race matrix (duplicate `stop`, mutating command during `_stopping`, frame error during `stop`, source closure, startup failure, writer failure with active step).
   - **Async `ProtocolWriter`:** run `SessionController` tests in both `async_writer=False` and `async_writer=True`; Lane 1 full + stalled/broken pipe liveness (no deadlock, explicit `FAILED` & wakeup, reliable writes in non-open states raise `ProtocolError`), Lane 2 `DropOldest` with contiguous `seq` (`1..N`, zero `SEQ_GAP`), cached-consistent `status` `last_event_seq` via non-locked `Flush(timeout=0.1)` (including duplicate `status` retries), post-`stopped` Lane 2 suppression, `Close() -> False` non-zero exit path, and a real subprocess integration test exercising `CapturePipeline` + async `ProtocolWriter` with a controlled fake live capture source.
   - **Typed Events:** invalid enum & conflicting `type=` rejection, diagnostic with `"type": "GameStart"` routed strictly to `"diagnostic"`, `UnsupportedRatio` via both `FrameManager.Resize()` and `characters.py`, and full unstripped JSON-object payload parity fixtures for all 13 call sites.
 - [x] Add C# xUnit tests (`tests/LumiTracker.Tests`): `InitConfig.LogInterval` serialization/forwarding/omission/out-of-range/non-finite handling, `ProcessWatcher` shared per-session `LOG_INTERVAL` + accumulator reset + `OnLogFPS` sample-count averaging under non-default interval / dropped samples, `PythonBackend.StopAsync()` draining buffered terminal records before `Kill()`, and post-ready fatal `lifecycle:error` setting `TrackingIncomplete` end-to-end through `PythonBackend` / `ProcessWatcher` / `MainMatchService`.
-- [x] Delegate independent read-only adversarial code review to `GPT-6 Astra Max` via `codex-delegate` in the M5 worktree, resolve validated findings, and re-verify.
+- [x] Delegate independent read-only adversarial code review in the M5 worktree, resolve validated findings, and re-verify.
 
 ## 5.6 Final Verification Gate & Commit
 - [x] Run MSBuild `Debug|x64` and `Release|x64` (0 errors, 0 warnings), `dotnet test` (all xUnit tests), `--smoke-resources` (Main + OB), and all Python + `cicd` test suites via `cicd/verify.ps1`.

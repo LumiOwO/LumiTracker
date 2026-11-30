@@ -3,6 +3,7 @@
 import threading
 import time
 
+from .capture.base import CaptureBase
 from .mailbox import FrameMailbox
 from .config import cfg, LogInfo, LogWarning
 from .pacer import FramePacer
@@ -12,19 +13,19 @@ from .threading_utils import SetCurrentThreadName, ScopedThreadName
 class CapturePipeline:
     def __init__(self, source, session):
         self.source, self.session = source, session
-        if hasattr(source, "AllocateSlot"):
-            self.mailbox = FrameMailbox(source.AllocateSlot, source.ReleaseSlot)
-            source._mailbox = self.mailbox
-        else:
-            self.mailbox = FrameMailbox()
-        session.mailbox = self.mailbox
-        self.stop_event = session.stop_event
         fm = session.frame_manager
         ctx = getattr(fm, "ctx", None)
         config = ctx.cfg if ctx is not None else cfg
         self.frame_limit = config.frame_limit
         self.pacer = FramePacer(self.frame_limit)
-        source._pacer = self.pacer
+        if isinstance(source, CaptureBase):
+            self.mailbox = FrameMailbox(source.AllocateSlot, source.ReleaseSlot)
+            source.BindPipeline(self.mailbox, self.pacer)
+        else:
+            self.mailbox = FrameMailbox()
+            source._pacer = self.pacer
+        session.mailbox = self.mailbox
+        self.stop_event = session.stop_event
         self.ctx = ctx
         self._perf_counter = ctx.clock.PerfCounter if ctx is not None else time.perf_counter
         self._live_fps = hasattr(fm, "SetLiveFpsHooks") and hasattr(fm, "EmitFpsIfDue")
@@ -59,38 +60,45 @@ class CapturePipeline:
             except Exception as exc:
                 self.error = exc
                 self.session.ReportFatal(exc, "capture_error")
-            if not hasattr(self.source, "AllocateSlot"):
-                remaining = (0.4 if self.session.shutdown_deadline is None else
-                             max(0, self.session.shutdown_deadline - time.monotonic()))
-                self.mailbox.CloseAndReleaseOwnedSlots(timeout=remaining)
+            remaining = (0.4 if self.session.shutdown_deadline is None else
+                         max(0, self.session.shutdown_deadline - time.monotonic()))
+            self.mailbox.CloseAndReleaseOwnedSlots(timeout=remaining)
             self.session.Stop("source_closed")
 
     def MainLoop(self):
         fm = self.session.frame_manager
-        while not self.stop_event.is_set():
-            wait_timeout = self._fps_interval
-            if self._live_fps and self.session.state == "running":
-                wait_timeout = max(0.001, min(self._fps_interval,
-                    self._fps_interval - (self._perf_counter() - fm.prev_log_time)))
-            packet = self.mailbox.Pop(timeout=wait_timeout)
-            if packet is None:
-                if self.mailbox.closed or self.stop_event.is_set():
-                    return
-                if not self.session.RunIfRunning(self._OnIdle):
+        active_slot = None
+        try:
+            while not self.stop_event.is_set():
+                wait_timeout = self._fps_interval
+                if self._live_fps and self.session.state == "running":
+                    wait_timeout = max(0.001, min(self._fps_interval,
+                        self._fps_interval - (self._perf_counter() - fm.prev_log_time)))
+                active_slot = self.mailbox.CompleteAndPop(active_slot, timeout=wait_timeout)
+                if active_slot is None:
+                    if self.mailbox.closed or self.stop_event.is_set():
+                        return
+                    if not self.session.RunIfRunning(self._OnIdle):
+                        self._ResetStall(self._perf_counter())
+                    continue
+                processed = self.session.OnPacketArrived(active_slot, on_completed=self._OnPacketCompletedLocked)
+                if not processed:
                     self._ResetStall(self._perf_counter())
-                continue
-            try:
-                processed = self.session.OnPacketArrived(packet)
-            finally:
-                self.mailbox.Complete(packet)
-            if not processed or not self.session.RunIfRunning(
-                    lambda: self._OnPacketArrived(self._perf_counter())):
-                self._ResetStall(self._perf_counter())
+        finally:
+            if active_slot is not None:
+                self.mailbox.Complete(active_slot)
 
     def _ResetStall(self, now):
         self._last_arrival_time = now
         self._stall_warned = False
         self._seen_state_version = self.session.state_version
+
+    def _OnPacketCompletedLocked(self, is_running):
+        now = self._perf_counter()
+        if is_running:
+            self._OnPacketArrived(now)
+        else:
+            self._ResetStall(now)
 
     def _OnPacketArrived(self, now):
         if self._seen_state_version != self.session.state_version:

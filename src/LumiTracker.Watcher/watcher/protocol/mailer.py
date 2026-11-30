@@ -56,17 +56,18 @@ class ProtocolWriter:
             raise ProtocolError("FRAME_TOO_LARGE", "Output frame exceeds byte limit")
         return line, raw
 
-    def _WriteEncoded(self, envelope, encoded):
+    def _WriteStream(self, encoded):
         line, raw = encoded
         if isinstance(self.stream, io.TextIOBase):
             self.stream.write(line + "\n")
         else:
             self.stream.write(raw + b"\n")
         self.stream.flush()
-        with self.condition:
-            self.seq = envelope.seq
-            if envelope.kind == "event":
-                self.last_event_seq = self.seq
+
+    def _RecordWrittenLocked(self, envelope):
+        self.seq = envelope.seq
+        if envelope.kind == "event":
+            self.last_event_seq = self.seq
 
     def _Drop(self, kind):
         if kind == "telemetry":
@@ -100,15 +101,17 @@ class ProtocolWriter:
 
     def Write(self, kind, payload, request_id=None, error=None, indent=None, cancel_event=None):
         reliable = kind in {"event", "ack", "lifecycle"}
-        with self.condition:
-            if self.state != "OPEN":
-                if reliable:
-                    raise ProtocolError("INVALID_STATE", "Outbound writer is " + self.state)
-                self._Drop(kind)
-                return None
-            if not reliable and self._terminal:
-                self._Drop(kind)
-                return None
+        # Lock-free pre-check skips deepcopy/encoding when already closed or terminal.
+        if self.state != "OPEN" or (not reliable and self._terminal):
+            with self.condition:
+                if self.state != "OPEN":
+                    if reliable:
+                        raise ProtocolError("INVALID_STATE", "Outbound writer is " + self.state)
+                    self._Drop(kind)
+                    return None
+                if not reliable and self._terminal:
+                    self._Drop(kind)
+                    return None
         try:
             envelope = Envelope(self.session_id, kind, self.clock(), copy.deepcopy(payload),
                                 request_id=request_id, error=copy.deepcopy(error))
@@ -122,7 +125,8 @@ class ProtocolWriter:
                     self._Drop(kind)
                     return None
                 envelope.seq = self.seq + 1
-                self._WriteEncoded(envelope, self._Encode(envelope))
+                self._WriteStream(self._Encode(envelope))
+                self._RecordWrittenLocked(envelope)
                 return envelope
         if reliable:
             envelope.seq = 2**64 - 1
@@ -171,8 +175,9 @@ class ProtocolWriter:
         SetCurrentThreadName("message-out")
         while True:
             with self.condition:
-                self.condition.wait_for(lambda: self.state != "OPEN" or self._reliable
-                                        or (self._ready_serialized and self._disposable))
+                while not (self.state != "OPEN" or self._reliable
+                           or (self._ready_serialized and self._disposable)):
+                    self.condition.wait()
                 if self.state == "FAILED":
                     return
                 queue = self._reliable if self._reliable else self._disposable
@@ -181,7 +186,8 @@ class ProtocolWriter:
                     self.condition.notify_all()
                     return
                 token, envelope = queue.popleft()
-                self.condition.notify_all()
+                if queue is self._reliable and len(self._reliable) >= self.max_reliable - 1:
+                    self.condition.notify_all()
             envelope.seq = self.seq + 1
             try:
                 encoded = self._Encode(envelope)
@@ -195,11 +201,12 @@ class ProtocolWriter:
                                     {"level": "ERROR", "info": str(exc)}, seq=self.seq + 1, error=exc.ToDict())
                 encoded = self._Encode(envelope)
             try:
-                self._WriteEncoded(envelope, encoded)
+                self._WriteStream(encoded)
             except Exception as exc:
                 self._Fail(exc)
                 return
             with self.condition:
+                self._RecordWrittenLocked(envelope)
                 self._pending.discard(token)
                 if envelope.kind == "lifecycle" and envelope.payload.get("event") == "ready":
                     self._ready_serialized = True

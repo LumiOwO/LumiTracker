@@ -1,11 +1,12 @@
 # Implementation Tasks: `m6-ergonomics-polish` (M6)
 
-Branch: `refactor/m5-backend-threading-config` (clean follow-up commit stacked directly on M5 `6d96358`).
-Operating Roles: `Gemini 4 Neon xHigh` (Lead Architect / Integrator / Final Gatekeeper) + `GPT-6 Astra Max` (`--model gpt-6-astra --reasoning-effort max`, delegated implementation & read-only review via `codex-delegate` in this worktree).
+Branch: `refactor/m5-backend-threading-config` (merged into `develop`).
+Status: Completed; `agent/architecture.html` and live backend layers were later updated in Milestones A (`d34c283`) and B (`dd00524`).
+Operating Roles: Lead Architect / Integrator / Final Gatekeeper + delegated implementation and independent read-only review in this worktree.
 
 ## 6.0 OpenSpec Review Checkpoint
 - [x] Author `.openspec.yaml`, `proposal.md`, `design.md`, `tasks.md`, and `specs/m6-ergonomics-polish/spec.md` under `agent/openspec/changes/m6-ergonomics-polish/`.
-- [x] Run read-only `GPT-6 Astra Max` M6 OpenSpec audit (`0` Critical / `0` High) and apply all 7 approved refinements.
+- [x] Run read-only independent M6 OpenSpec audit (`0` Critical / `0` High) and apply all 7 approved refinements.
 - [x] **CHECKPOINT:** Maintainer approves updated M6 OpenSpec to start implementation.
 
 ## 6.1 Core-Owned `ITrackingIntegritySource` (Remove `<Compile Include>` Link)
@@ -33,6 +34,6 @@ Operating Roles: `Gemini 4 Neon xHigh` (Lead Architect / Integrator / Final Gate
 
 ## 6.5 Verification, Adversarial Review & Commit
 - [x] Run fast targeted check (~10 s: changed build target + touched Python/C#/`cicd` unit tests) before code review to avoid wasting review tokens on syntax/import issues.
-- [x] Run independent read-only code review via `GPT-6 Astra Max` (`--model gpt-6-astra --reasoning-effort max --sandbox read-only`) and resolve any validated findings (+ fast targeted regression check).
+- [x] Run independent read-only code review and resolve any validated findings (+ fast targeted regression check).
 - [x] Run `cicd/verify.ps1 -BaselineReport <M5 report> -CompareSubset` ONCE as the single comprehensive pre-commit gate (MSBuild Debug+Release x64 0 err/0 warn, all xUnit + test isolation, 4/4 `--smoke-resources`, all Python + `cicd` tests, Stage 1A `validate --all` + `run --suite fast` + semantic parity vs M5 baseline).
 - [x] Confirm privacy/path scan clean, Windows & WSL `git status` clean, `develop` & `refactor/m1..m4` untouched, and commit M6 cleanly on `refactor/m5-backend-threading-config`.

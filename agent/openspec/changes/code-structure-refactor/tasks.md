@@ -1,13 +1,13 @@
 # Implementation Plan: Code Structure Refactor
 
-Status: Checkpoint 2 complete; hardened via Pass 1 + parallel Warm/Cold Pass 2 GPT-6 Astra High read-only reviews. Ready for final OpenSpec commit and autonomous `/goal` execution from the `develop/` worktree.
+Status: Implemented and merged into `develop` (Milestones 1–4); later extended by M5, M6, Milestone A, and Milestone B. Hardened via Pass 1 + parallel Warm/Cold Pass 2 independent read-only reviews.
 
 ## Pre-Flight & Checkpoint 2
 
 - [x] 0.1 Confirm and approve OpenSpec architecture (`proposal.md`, `design.md`, `tasks.md`, `spec.md`).
 - [x] 0.2 Clean `develop` (reverted `CHANGELOG.md`, amended Stage 1A commits `70cd936` / `10bf3ee`, committed OpenSpec).
-- [x] 0.3 Convert the repository root safely to bare-root worktree layout (`_shared/{cards,assets_images,python_env}`, `develop/{publish,temp,agent/temp,.vscode}`, Windows Git `2.56.1` + WSL Git `2.50.1`, full relative pointers under `repositoryformatversion = 0`).
-- [x] 0.4 Verify Checkpoint 2 smoke tests inside `develop/`: MSBuild `Debug|x64`, Python 3.9 imports, `test_pipeline.py` (11/11), `validate --all` (171/171), `run --suite fast` (149 PASS / 8 XFAIL / 5 OBSERVED), `codex_delegate.py doctor`.
+- [x] 0.3 Convert the repository root safely to bare-root worktree layout (`_shared/{cards,assets_images,python_env}`, `develop/{publish,temp,agent/temp,.vscode}`, full relative pointers under `repositoryformatversion = 0`).
+- [x] 0.4 Verify Checkpoint 2 smoke tests inside `develop/`: MSBuild `Debug|x64`, Python 3.9 imports, `test_pipeline.py` (11/11), `validate --all` (171/171), `run --suite fast` (149 PASS / 8 XFAIL / 5 OBSERVED).
 - [x] 0.5 *(Automated Step 0 of `/goal`)* Capture pre-refactor Stage 1A full-corpus benchmark baseline (`run_pipeline.py run --suite all --benchmark --repeat 3`) into `develop\agent\temp\backend-tests\runs\` (zero tracked edits in `develop`).
 
 ---
@@ -72,5 +72,5 @@ Status: Checkpoint 2 complete; hardened via Pass 1 + parallel Warm/Cold Pass 2 G
 - [x] 4.3 Harden offline card pipeline (`agent/scripts/update_cards_db.py`, `fetch_cards_data.py`, `build_database.py`): add explicit `--cards-dir` and `--updates-dir` CLI overrides, complete planned write set + `--dry-run` (zero mutations) + full CSV-and-image transactional rollback (including newly created files/dirs) on mid-batch error + `_shared\` mutation guard, verified on copied fixtures in `agent/temp/` (preserving human workbook/artifact-order checkpoints).
 - [x] 4.4 Run the **`v1.3.14` Upgrade Artifact & Extract Compatibility Gate** under an empty directory in `agent/temp/`: isolated Publish (simulated distinct target version e.g. `1.3.15` since old `v1.3.14` extracts without overwrite!) + `cicd/packaging/package.py` with explicit `--version` and concrete resolved `--python-baseline` file path from `develop\publish\`, verifying reused Python ID, v1.3.14 `Split('-')` metadata parsing, old-client non-overwrite extraction, and complete Patch ZIP layout (`LumiTrackerApp.exe`, `LumiTrackerOB.exe`, `LumiTracker.Core.dll`, `LumiTracker.UI.dll`, `.deps.json`, `.runtimeconfig.json`, `zh-HANS`/`ja-JP` satellites, `watcher/`, `assets/`, `VersionSelector.exe`, `Utils.bat`).
 - [x] 4.5 Run complete end-to-end verification on stacked tip `refactor/m4-features-tools`: MSBuild `Debug|x64` & `Release|x64` (Main, OB, Launcher), `dotnet test tests/LumiTracker.Tests/LumiTracker.Tests.csproj -p:Configuration=Debug -p:Platform=x64 -p:LumiTestBuild=true` (zero writes to `MyDocuments\LumiTracker`, zero outputs/junctions in `LumiTrackerApp-<ver>\`), `--smoke-resources` check, Stage 1A `test_pipeline.py` + `validate --all` + `run --suite fast` + `run --suite all --benchmark` + `cicd/compare_runs.py` vs. Step 0.5 baseline, and clean Windows + WSL `git status` / `git worktree list`.
-- [x] 4.6 Present the 4-PR linear review bundle (`refactor/m1-foundation` -> `refactor/m2-backend-ipc` -> `refactor/m3-wpf-ob` -> `refactor/m4-features-tools`) with diff summaries, verification receipts, and `codex://threads/<UUID>` links for maintainer `--no-ff` merge into `develop`.
+- [x] 4.6 Present the 4-PR linear review bundle (`refactor/m1-foundation` -> `refactor/m2-backend-ipc` -> `refactor/m3-wpf-ob` -> `refactor/m4-features-tools`) with diff summaries and verification receipts for maintainer `--no-ff` merge into `develop`.
 - [ ] 4.7 *(After merge to `develop`)* Sync accepted capability deltas into `agent/openspec/specs/`, archive `backend-message-control` and `code-structure-refactor`, remove temporary refactor worktrees, and proceed to Backend Roadmap Stages 2–5 and Release CD automation.

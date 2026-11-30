@@ -261,11 +261,76 @@
   }
   .seg-native { background: rgba(52,211,153,0.28); border: 1px solid var(--green); color: #a7f3d0; }
   .seg-py { background: rgba(167,139,250,0.3); border: 1px solid var(--purple); color: #ede9fe; }
+  .seg-lock { background: rgba(251,191,36,0.34); border: 1px solid var(--amber); color: #fef3c7; padding: 0 2px; font-size: 9.5px; }
   .seg-io { background: rgba(56,189,248,0.25); border: 1px solid var(--cyan); color: #e0f2fe; }
   .seg-sleep { background: rgba(148,163,184,0.14); border: 1px dashed #475569; color: #94a3b8; }
   .seg-cs { background: rgba(251,191,36,0.24); border: 1px solid var(--amber); color: #fef3c7; }
   .legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 12px; color: var(--muted); margin: 10px 0 6px; }
   .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+
+  .tb-card { margin-top: 16px; }
+  .tb-svg { width: 100%; min-width: 960px; height: auto; display: block; }
+  .proc-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 10px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--border);
+  }
+  .sync-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .sync-pill {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+    font-size: 12px;
+  }
+  .sync-pill strong { display: block; color: var(--cyan); margin-bottom: 3px; font-size: 12.5px; }
+  .sync-pill span { color: var(--muted); }
+  .cs-stage-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 10px;
+  }
+  .cs-stage {
+    background: #0e1624;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--amber);
+    border-radius: 7px;
+    padding: 9px 11px;
+    font-size: 12.5px;
+  }
+  .cs-stage.ui-stage { border-left-color: var(--blue); }
+  .cs-stage.io-stage { border-left-color: var(--cyan); }
+  .cs-stage.domain-stage { border-left-color: var(--green); }
+  .cs-stage.ob-stage { border-left-color: var(--purple); }
+  .cs-stage-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .cs-stage p { color: #cbd5e1; font-size: 12px; }
+  .group-row td {
+    background: rgba(56,189,248,0.08);
+    color: var(--cyan);
+    font-weight: 700;
+    letter-spacing: 0.3px;
+    font-size: 12px;
+  }
+  @media (max-width: 980px) { .sync-strip { grid-template-columns: 1fr; } }
 
   .pr-stack { display: flex; flex-direction: column-reverse; gap: 10px; }
   .pr-node {
@@ -315,9 +380,9 @@
     <p>Interactive Engineering Visualization &bull; Python Backend (4 Subsystems) + IPC v1 + Main WPF + OB Observer</p>
   </div>
   <nav class="tabs">
-    <button class="tab-btn active" data-tab="flow">1. End-to-End Runtime Data Flow</button>
+    <button class="tab-btn active" data-tab="flow">1. End-to-End Runtime &amp; Triple Buffer</button>
     <button class="tab-btn" data-tab="logic">2. Static Logic &amp; Module Architecture</button>
-    <button class="tab-btn" data-tab="threads">3. Thread Model &amp; GIL Swimlanes</button>
+    <button class="tab-btn" data-tab="threads">3. Thread &amp; Concurrency Model</button>
     <button class="tab-btn" data-tab="config">4. 3-Spot Configuration &amp; tracked_cards</button>
     <button class="tab-btn" data-tab="folders">5. Flat Bottom-Up Backend Structure</button>
     <button class="tab-btn" data-tab="stack">6. Milestones: M1-M6 + A/B</button>
@@ -385,6 +450,9 @@
           <path id="e-ctx-mailer" class="edge" d="M 554 240 L 420 240" stroke="#a78bfa" stroke-width="2" marker-end="url(#arr-purple)"/>
           <path id="e-ctrl-sess" class="edge" d="M 852 112 L 774 112" stroke="#fbbf24" stroke-width="2" marker-end="url(#arr-amber)"/>
           <path id="e-ctrl-mailer" class="edge" d="M 960 176 L 960 282 L 420 282 L 420 264" stroke="#fbbf24" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+          <text x="813" y="104" text-anchor="middle" fill="#fde68a" font-size="9" font-weight="700">state / stop</text>
+          <text x="813" y="125" text-anchor="middle" fill="#94a3b8" font-size="8.5">[S] lock</text>
+          <text x="858" y="276" text-anchor="middle" fill="#fde68a" font-size="9" font-weight="700">ack / lifecycle &rarr; Lane 1</text>
 
           <!-- Channel A: Mailer -> PythonBackend -->
           <path id="e-ch-a" class="edge" d="M 270 284 L 270 390" stroke="#38bdf8" stroke-width="2.4" marker-end="url(#arr-cyan)"/>
@@ -414,30 +482,36 @@
 
           <g class="node" id="n-capture" data-id="capture">
             <rect x="156" y="56" width="170" height="112" rx="10" fill="#152438" stroke="#38bdf8" stroke-width="1.6"/>
-            <text x="241" y="77" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700">(1) capture</text>
-            <text x="241" y="94" text-anchor="middle" fill="#cbd5e1" font-size="10.5">capture + WGC Rust callback</text>
-            <text x="241" y="112" text-anchor="middle" fill="#94a3b8" font-size="10">BitBlt: CreateDIBSection</text>
-            <text x="241" y="128" text-anchor="middle" fill="#94a3b8" font-size="10">WGC: hot-slot np.copyto</text>
-            <text x="241" y="144" text-anchor="middle" fill="#6ee7b7" font-size="10">Producer paces frame_limit</text>
-            <text x="241" y="159" text-anchor="middle" fill="#94a3b8" font-size="9">BitBlt zero-copy; reusable slots</text>
+            <text x="241" y="76" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700">(1) capture: CaptureBase</text>
+            <text x="241" y="93" text-anchor="middle" fill="#cbd5e1" font-size="10">BitBlt: 3x DIBSection (0-copy)</text>
+            <text x="241" y="109" text-anchor="middle" fill="#cbd5e1" font-size="10">WGC: 3x np.empty (1 copyto)</text>
+            <text x="241" y="125" text-anchor="middle" fill="#6ee7b7" font-size="10">0-lock Acquire + 1-lock Commit</text>
+            <text x="241" y="141" text-anchor="middle" fill="#94a3b8" font-size="9.5">PaceFrame(frame_limit)</text>
+            <text x="241" y="157" text-anchor="middle" fill="#fbbf24" font-size="9">0 alloc / 0 free in steady state</text>
           </g>
 
           <g class="node" id="n-mailbox" data-id="mailbox">
-            <rect x="362" y="64" width="158" height="96" rx="10" fill="#1c2138" stroke="#60a5fa" stroke-width="1.6"/>
-            <text x="441" y="86" text-anchor="middle" fill="#93c5fd" font-size="12" font-weight="700">FrameMailbox</text>
-            <text x="441" y="103" text-anchor="middle" fill="#cbd5e1" font-size="10.5">3-slot SwapChain</text>
-            <text x="441" y="120" text-anchor="middle" fill="#94a3b8" font-size="10">Producer / pending / consumer</text>
-            <text x="441" y="136" text-anchor="middle" fill="#94a3b8" font-size="10">(frame, w, h, gen)</text>
-            <text x="441" y="151" text-anchor="middle" fill="#fbbf24" font-size="10">Short mutex; replace pending</text>
+            <rect x="362" y="56" width="158" height="112" rx="10" fill="#1c2138" stroke="#60a5fa" stroke-width="1.6"/>
+            <text x="441" y="76" text-anchor="middle" fill="#93c5fd" font-size="12" font-weight="700">FrameMailbox</text>
+            <text x="441" y="92" text-anchor="middle" fill="#cbd5e1" font-size="10">3-Slot SwapChain</text>
+            <rect x="372" y="100" width="42" height="22" rx="4" fill="#152b3d" stroke="#38bdf8" stroke-width="1"/>
+            <text x="393" y="114" text-anchor="middle" fill="#38bdf8" font-size="9" font-weight="700">Write</text>
+            <rect x="420" y="100" width="42" height="22" rx="4" fill="#2a2415" stroke="#fbbf24" stroke-width="1"/>
+            <text x="441" y="114" text-anchor="middle" fill="#fbbf24" font-size="9" font-weight="700">Ready</text>
+            <rect x="468" y="100" width="42" height="22" rx="4" fill="#132b24" stroke="#34d399" stroke-width="1"/>
+            <text x="489" y="114" text-anchor="middle" fill="#34d399" font-size="9" font-weight="700">Read</text>
+            <text x="441" y="138" text-anchor="middle" fill="#94a3b8" font-size="9.5">W&harr;R (1 lock) | C&harr;R (1 lock)</text>
+            <text x="441" y="154" text-anchor="middle" fill="#fbbf24" font-size="9.5">Owner-thread resize retire</text>
           </g>
 
           <g class="node" id="n-main" data-id="main">
-            <rect x="556" y="56" width="218" height="110" rx="10" fill="#172434" stroke="#34d399" stroke-width="1.6"/>
-            <text x="665" y="77" text-anchor="middle" fill="#34d399" font-size="12" font-weight="700">(2) logic: MainLoop &amp; CV</text>
-            <text x="665" y="94" text-anchor="middle" fill="#cbd5e1" font-size="10.5">Event-driven; no logic pacing</text>
-            <text x="665" y="111" text-anchor="middle" fill="#94a3b8" font-size="10">Pop(timeout=fps_interval)</text>
-            <text x="665" y="127" text-anchor="middle" fill="#94a3b8" font-size="10">Idle LogFps("0.0"); fresh-frame CV</text>
-            <text x="665" y="143" text-anchor="middle" fill="#6ee7b7" font-size="10">FrameManager -> Tasks (OpenCV/Annoy)</text>
+            <rect x="556" y="56" width="218" height="112" rx="10" fill="#172434" stroke="#34d399" stroke-width="1.6"/>
+            <text x="665" y="76" text-anchor="middle" fill="#34d399" font-size="12" font-weight="700">(2) logic: MainLoop &amp; CV</text>
+            <text x="665" y="93" text-anchor="middle" fill="#cbd5e1" font-size="10">CompleteAndPop(active, timeout)</text>
+            <text x="665" y="109" text-anchor="middle" fill="#6ee7b7" font-size="10">1 mailbox lock/frame; 0-copy read</text>
+            <text x="665" y="125" text-anchor="middle" fill="#94a3b8" font-size="10">Idle LogFps("0.0") on timeout</text>
+            <text x="665" y="141" text-anchor="middle" fill="#94a3b8" font-size="10">FrameManager -> OpenCV/Annoy</text>
+            <text x="665" y="157" text-anchor="middle" fill="#fbbf24" font-size="9.5">on_completed inside session.lock</text>
           </g>
 
           <g class="node" id="n-ctx" data-id="ctx">
@@ -459,12 +533,12 @@
 
           <g class="node" id="n-control" data-id="control">
             <rect x="854" y="56" width="232" height="120" rx="10" fill="#261f16" stroke="#fbbf24" stroke-width="1.6"/>
-            <text x="970" y="77" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="700">(4) Control &amp; Session</text>
-            <text x="970" y="94" text-anchor="middle" fill="#cbd5e1" font-size="10.5">message-in (one daemon thread)</text>
-            <text x="970" y="111" text-anchor="middle" fill="#94a3b8" font-size="10">Strict UUID; inline Handle()</text>
-            <text x="970" y="127" text-anchor="middle" fill="#94a3b8" font-size="10">Single client; listener closes on accept</text>
-            <text x="970" y="143" text-anchor="middle" fill="#fde68a" font-size="10">Disconnect -&gt; Stop("closed")</text>
-            <text x="970" y="159" text-anchor="middle" fill="#fb7185" font-size="10">Shared 1.2s shutdown deadline</text>
+            <text x="970" y="76" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="700">(4) message-in: Control</text>
+            <text x="970" y="93" text-anchor="middle" fill="#cbd5e1" font-size="10">C# TCP cmds &rarr; inline Handle()</text>
+            <text x="970" y="109" text-anchor="middle" fill="#fda4af" font-size="10">&bull; Mutates Session state &rarr; logic</text>
+            <text x="970" y="125" text-anchor="middle" fill="#ddd6fe" font-size="10">&bull; Enqueues ack/lifecycle &rarr; out</text>
+            <text x="970" y="141" text-anchor="middle" fill="#fde68a" font-size="10">&bull; stop / EOF &rarr; wakes capture+logic</text>
+            <text x="970" y="158" text-anchor="middle" fill="#94a3b8" font-size="9">127.0.0.1 single-client; strict UUID</text>
           </g>
 
           <!-- NODES: MAIN WPF -->
@@ -553,13 +627,143 @@
           <h3>Quick Highlights</h3>
           <ul class="detail-list">
             <li><strong>Zero shared CV/UI coupling:</strong> Python backend never touches WPF; OB never references <code>LumiTracker.Watcher</code>.</li>
-            <li><strong>3-slot SwapChain:</strong> <code>FrameMailbox</code> protects the consumer slot while capture replaces pending frames. BitBlt uses zero-copy <code>CreateDIBSection</code>; WGC copies into a hot slot with <code>np.copyto</code>.</li>
+            <li><strong>Unified Triple-Buffer SwapChain:</strong> Both <code>BitBlt</code> and <code>WindowsCapture</code> share one <code>CaptureBase</code> + <code>FrameMailbox</code> 3-slot pipeline. Steady-state cost: <strong>0 alloc, 0 free, 1 mailbox lock per side</strong> (BitBlt <strong>0 CPU copy</strong> via <code>CreateDIBSection</code>; WGC <strong>1 hot-slot <code>np.copyto</code></strong>).</li>
             <li><strong>Bounded messages:</strong> 2-lane Python mailer, inline <code>message-in</code> commands, C# 2-channel dispatcher, OB client channel.</li>
             <li><strong>Contiguous sequence safety:</strong> <code>seq</code> is assigned only at wire write time inside <code>message-out</code> after Lane 2 drops.</li>
             <li><strong>Deterministic replay preserved:</strong> <code>SyntheticFrameSource</code> and Stage 1A use their source clock without live pacing. Milestones A/B preserve offline replay; human capture acceptance and idle-host benchmarks remain separate gates.</li>
           </ul>
         </div>
       </aside>
+    </div>
+
+    <!-- Triple-Buffer SwapChain & CaptureBase Deep-Dive Visual -->
+    <div class="card tb-card">
+      <h2>Triple-Buffer SwapChain &amp; Unified <code>CaptureBase</code> Pipeline <span class="badge b-green">0 Steady-State Alloc / Free</span> <span class="badge b-amber">1 Mailbox Lock / Side</span></h2>
+      <p class="detail-kv" style="margin-bottom:12px;">
+        <code>CapturePipeline</code> wires any <code>CaptureBase</code> subclass directly to <code>FrameMailbox(source.AllocateSlot, source.ReleaseSlot)</code> via <code>source.BindPipeline(mailbox, pacer)</code>. All three <code>FrameSlot</code> buffers are allocated once on first frame (or window resize) and reused in-place until the next resize or shutdown.
+      </p>
+      <div class="svg-wrap">
+        <svg class="tb-svg" viewBox="0 0 1120 350" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Triple-Buffer SwapChain and CaptureBase Architecture">
+          <defs>
+            <marker id="tb-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#38bdf8"/></marker>
+            <marker id="tb-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#fbbf24"/></marker>
+            <marker id="tb-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#34d399"/></marker>
+            <marker id="tb-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#fb7185"/></marker>
+          </defs>
+
+          <!-- Zone 1: CaptureBase OOP Hierarchy -->
+          <rect x="12" y="12" width="320" height="326" rx="12" fill="#101827" stroke="#2c3e5e" stroke-width="1.4"/>
+          <text x="26" y="34" fill="#38bdf8" font-size="12" font-weight="700">1. UNIFIED CaptureBase PRODUCER CONTRACT</text>
+
+          <rect x="28" y="48" width="288" height="84" rx="9" fill="#172438" stroke="#38bdf8" stroke-width="1.5"/>
+          <text x="172" y="68" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700">CaptureBase (capture/base.py)</text>
+          <text x="172" y="85" text-anchor="middle" fill="#cbd5e1" font-size="10">AllocateSlot() &rarr; FrameSlot(np.empty) | ReleaseSlot()</text>
+          <text x="172" y="101" text-anchor="middle" fill="#cbd5e1" font-size="10">BindPipeline(mailbox, pacer) | PaceFrame(started)</text>
+          <text x="172" y="117" text-anchor="middle" fill="#6ee7b7" font-size="10">Close() &rarr; CloseAndReleaseOwnedSlots() &rarr; OnClosed()</text>
+
+          <!-- Inheritance branches -->
+          <path d="M 100 132 L 100 156 L 86 156 L 86 170" fill="none" stroke="#38bdf8" stroke-width="1.6" marker-end="url(#tb-cyan)"/>
+          <path d="M 244 132 L 244 156 L 258 156 L 258 170" fill="none" stroke="#38bdf8" stroke-width="1.6" marker-end="url(#tb-cyan)"/>
+
+          <!-- BitBlt Subclass -->
+          <rect x="24" y="172" width="144" height="150" rx="9" fill="#13262e" stroke="#34d399" stroke-width="1.5"/>
+          <text x="96" y="191" text-anchor="middle" fill="#34d399" font-size="11.5" font-weight="700">BitBlt (GDI)</text>
+          <text x="96" y="207" text-anchor="middle" fill="#fde68a" font-size="9.5">@override AllocateSlot</text>
+          <text x="96" y="221" text-anchor="middle" fill="#cbd5e1" font-size="9.5">CreateDIBSection (BGRA)</text>
+          <text x="96" y="236" text-anchor="middle" fill="#fde68a" font-size="9.5">@override ReleaseSlot</text>
+          <text x="96" y="250" text-anchor="middle" fill="#cbd5e1" font-size="9.5">DeleteObject(HBITMAP)</text>
+          <text x="96" y="270" text-anchor="middle" fill="#6ee7b7" font-size="10" font-weight="700">Direct GDI into slot</text>
+          <text x="96" y="286" text-anchor="middle" fill="#a7f3d0" font-size="9.5">0 CPU copy | 0 alloc</text>
+          <text x="96" y="302" text-anchor="middle" fill="#94a3b8" font-size="9.5">0 free | 1 lock/frame</text>
+
+          <!-- WindowsCapture Subclass -->
+          <rect x="178" y="172" width="142" height="150" rx="9" fill="#182238" stroke="#60a5fa" stroke-width="1.5"/>
+          <text x="249" y="191" text-anchor="middle" fill="#93c5fd" font-size="11.5" font-weight="700">WindowsCapture</text>
+          <text x="249" y="207" text-anchor="middle" fill="#94a3b8" font-size="9.5">inherits AllocateSlot</text>
+          <text x="249" y="221" text-anchor="middle" fill="#cbd5e1" font-size="9.5">3x pre-alloc np.empty</text>
+          <text x="249" y="236" text-anchor="middle" fill="#94a3b8" font-size="9.5">inherits ReleaseSlot</text>
+          <text x="249" y="250" text-anchor="middle" fill="#cbd5e1" font-size="9.5">GC releases on resize</text>
+          <text x="249" y="270" text-anchor="middle" fill="#93c5fd" font-size="10" font-weight="700">Hot-slot np.copyto</text>
+          <text x="249" y="286" text-anchor="middle" fill="#bfdbfe" font-size="9.5">1 copy* | 0 alloc</text>
+          <text x="249" y="302" text-anchor="middle" fill="#94a3b8" font-size="9.5">0 free | 1 lock/frame</text>
+
+          <!-- Zone 2: FrameMailbox 3-Slot SwapChain -->
+          <rect x="352" y="12" width="510" height="326" rx="12" fill="#13192c" stroke="#4f6aa0" stroke-width="1.5"/>
+          <text x="368" y="34" fill="#93c5fd" font-size="12" font-weight="700">2. FrameMailbox 3-SLOT SWAPCHAIN (watcher/mailbox.py)</text>
+
+          <!-- 3 Physical Buffer Slots -->
+          <rect x="372" y="64" width="138" height="122" rx="10" fill="#142738" stroke="#38bdf8" stroke-width="1.8"/>
+          <text x="441" y="84" text-anchor="middle" fill="#38bdf8" font-size="12" font-weight="700">_write_slot</text>
+          <text x="441" y="101" text-anchor="middle" fill="#e2e8f0" font-size="10">Producer Exclusive</text>
+          <text x="441" y="119" text-anchor="middle" fill="#94a3b8" font-size="9.5">AcquireWriteSlot()</text>
+          <text x="441" y="135" text-anchor="middle" fill="#6ee7b7" font-size="10" font-weight="700">0 locks fast-path</text>
+          <text x="441" y="153" text-anchor="middle" fill="#94a3b8" font-size="9.5">BitBlt writes in-place</text>
+          <text x="441" y="168" text-anchor="middle" fill="#94a3b8" font-size="9.5">or WGC np.copyto</text>
+
+          <rect x="538" y="64" width="138" height="122" rx="10" fill="#282114" stroke="#fbbf24" stroke-width="1.8"/>
+          <text x="607" y="84" text-anchor="middle" fill="#fbbf24" font-size="12" font-weight="700">_ready_slot</text>
+          <text x="607" y="101" text-anchor="middle" fill="#e2e8f0" font-size="10">Latest Committed</text>
+          <text x="607" y="119" text-anchor="middle" fill="#fde68a" font-size="9.5">_has_new_frame = True</text>
+          <text x="607" y="135" text-anchor="middle" fill="#cbd5e1" font-size="9.5">gen = ++_generation</text>
+          <text x="607" y="153" text-anchor="middle" fill="#fb923c" font-size="9.5">Unread? Replaced O(1)</text>
+          <text x="607" y="168" text-anchor="middle" fill="#94a3b8" font-size="9.5">(_dropped_count += 1)</text>
+
+          <rect x="704" y="64" width="138" height="122" rx="10" fill="#132922" stroke="#34d399" stroke-width="1.8"/>
+          <text x="773" y="84" text-anchor="middle" fill="#34d399" font-size="12" font-weight="700">_read_slot</text>
+          <text x="773" y="101" text-anchor="middle" fill="#e2e8f0" font-size="10">Consumer Pinned</text>
+          <text x="773" y="119" text-anchor="middle" fill="#6ee7b7" font-size="9.5">_in_flight = True</text>
+          <text x="773" y="135" text-anchor="middle" fill="#cbd5e1" font-size="9.5">Zero-copy CV read</text>
+          <text x="773" y="153" text-anchor="middle" fill="#94a3b8" font-size="9.5">Protected from writer</text>
+          <text x="773" y="168" text-anchor="middle" fill="#94a3b8" font-size="9.5">even across resizes</text>
+
+          <!-- O(1) Swap Arrows -->
+          <path d="M 510 112 L 536 112" fill="none" stroke="#fbbf24" stroke-width="2.2" marker-end="url(#tb-amber)" marker-start="url(#tb-amber)"/>
+          <path d="M 676 112 L 702 112" fill="none" stroke="#34d399" stroke-width="2.2" marker-end="url(#tb-green)" marker-start="url(#tb-green)"/>
+
+          <!-- Swap Annotations -->
+          <rect x="372" y="200" width="228" height="58" rx="8" fill="#182032" stroke="#fbbf24" stroke-width="1.1"/>
+          <text x="486" y="218" text-anchor="middle" fill="#fde68a" font-size="10.5" font-weight="700">CommitWriteSlot(slot) &mdash; 1 Lock</text>
+          <text x="486" y="234" text-anchor="middle" fill="#cbd5e1" font-size="9.5">Swaps _write_slot &harr; _ready_slot (&lt;1&micro;s)</text>
+          <text x="486" y="249" text-anchor="middle" fill="#94a3b8" font-size="9.5">Calls cond.notify(); never waits on CV</text>
+
+          <rect x="614" y="200" width="228" height="58" rx="8" fill="#142423" stroke="#34d399" stroke-width="1.1"/>
+          <text x="728" y="218" text-anchor="middle" fill="#6ee7b7" font-size="10.5" font-weight="700">CompleteAndPop(prev, t) &mdash; 1 Lock</text>
+          <text x="728" y="234" text-anchor="middle" fill="#cbd5e1" font-size="9.5">Releases prev _read_slot + waits if needed</text>
+          <text x="728" y="249" text-anchor="middle" fill="#94a3b8" font-size="9.5">Swaps _read_slot &harr; _ready_slot; 0 lambda</text>
+
+          <!-- Resize & Teardown Safety Bar -->
+          <rect x="372" y="270" width="470" height="54" rx="8" fill="#231822" stroke="#fb7185" stroke-width="1.1" stroke-dasharray="4 3"/>
+          <text x="607" y="288" text-anchor="middle" fill="#fda4af" font-size="10.5" font-weight="700">Window Resize / Teardown (Slow Path Only &mdash; Outside Steady State)</text>
+          <text x="607" y="304" text-anchor="middle" fill="#cbd5e1" font-size="9.5">Allocates 3 new slots outside lock; if logic holds old _read_slot, marks _retired=True &amp; parks new slot[2] in _spare_read_slot.</text>
+          <text x="607" y="317" text-anchor="middle" fill="#94a3b8" font-size="9.5">When logic finishes, it queues old slot into _retired_to_free; capture frees it on owner thread (GDI handle safety).</text>
+
+          <!-- Connector: Capture -> Mailbox -->
+          <path d="M 332 195 L 368 125" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#tb-cyan)"/>
+
+          <!-- Zone 3: Logic Consumer -->
+          <rect x="882" y="12" width="226" height="326" rx="12" fill="#101d1c" stroke="#2d5a4b" stroke-width="1.4"/>
+          <text x="896" y="34" fill="#34d399" font-size="12" font-weight="700">3. LOGIC THREAD CONSUMER</text>
+
+          <rect x="898" y="54" width="194" height="96" rx="9" fill="#152825" stroke="#34d399" stroke-width="1.5"/>
+          <text x="995" y="75" text-anchor="middle" fill="#34d399" font-size="11.5" font-weight="700">MainLoop (main_loop.py)</text>
+          <text x="995" y="93" text-anchor="middle" fill="#cbd5e1" font-size="9.5">1. CompleteAndPop(active, t)</text>
+          <text x="995" y="109" text-anchor="middle" fill="#cbd5e1" font-size="9.5">2. OnPacketArrived(active,</text>
+          <text x="995" y="123" text-anchor="middle" fill="#fde68a" font-size="9.5">   on_completed=hook)</text>
+          <text x="995" y="140" text-anchor="middle" fill="#94a3b8" font-size="9">finally: Complete(active)</text>
+
+          <rect x="898" y="168" width="194" height="154" rx="9" fill="#172030" stroke="#a78bfa" stroke-width="1.4"/>
+          <text x="995" y="188" text-anchor="middle" fill="#c4b5fd" font-size="11" font-weight="700">Steady-State Cost / Frame</text>
+          <text x="910" y="210" fill="#6ee7b7" font-size="10">&bull; Buffer alloc / free: 0 / 0</text>
+          <text x="910" y="229" fill="#6ee7b7" font-size="10">&bull; BitBlt CPU copy: 0</text>
+          <text x="910" y="248" fill="#93c5fd" font-size="10">&bull; WGC hot copyto: 1*</text>
+          <text x="910" y="267" fill="#fde68a" font-size="10">&bull; Mailbox lock (capture): 1</text>
+          <text x="910" y="286" fill="#fde68a" font-size="10">&bull; Mailbox lock (logic): 1</text>
+          <text x="910" y="308" fill="#94a3b8" font-size="8.8">*WGC Rust callback borrows pixels</text>
+
+          <!-- Connector: Mailbox -> Logic -->
+          <path d="M 844 112 L 896 102" fill="none" stroke="#34d399" stroke-width="2" marker-end="url(#tb-green)"/>
+        </svg>
+      </div>
     </div>
   </section>
 
@@ -594,136 +798,353 @@
     </div>
   </section>
 
-  <!-- ===================== TAB 3: THREAD MODEL & GIL ===================== -->
+  <!-- ===================== TAB 3: THREAD & CONCURRENCY MODEL ===================== -->
   <section id="tab-threads" class="view">
+    <!-- PROCESS 1: PYTHON BACKEND ONLY -->
     <div class="card" style="margin-bottom: 16px;">
-      <h2>Thread Model &amp; GIL Swimlanes (Illustrative Scheduling at a 50 FPS Cap)</h2>
+      <div class="proc-header">
+        <h2 style="margin-bottom:0;">Process 1: Python Backend &mdash; 4-Thread Concurrency, GIL Overlap &amp; Lock Synchronization <span class="badge b-cyan">Triple-Buffer Pipeline</span></h2>
+        <span class="badge b-purple">SetThreadDescription: capture / logic / message-in / message-out</span>
+      </div>
       <p style="font-size:13px; color:var(--muted);">
-        Native operations and blocking I/O/waits can release the GIL; Python state and slot swaps acquire it. Capture publishes independently while logic owns its consumer slot. Exactly four Python execution threads are named capture, logic, message-in, and message-out in both Python and Windows SetThreadDescription. WGC additionally owns a native Rust callback thread. Lanes are illustrative, not measured durations or fixed CPU affinity.
+        The Python backend runs exactly <strong>4 named execution threads</strong> (plus one native Rust callback thread owned by <code>windows-capture</code> when WGC is active). Native GDI/WGC capture, C++ OpenCV/Annoy recognition, and blocking socket/pipe I/O all <strong>release the Python GIL</strong> so <code>capture</code> and <code>logic</code> run in <strong>true parallel overlap</strong> across CPU cores. Every cross-thread lock acquisition is explicitly marked below as <strong><code>[M]</code></strong> (<code>FrameMailbox._cond</code>), <strong><code>[S]</code></strong> (<code>SessionController.lock</code>), or <strong><code>[W]</code></strong> (<code>ProtocolWriter.condition</code>), with dashed vertical arrows showing cross-thread wakeups.
       </p>
       <div class="legend">
-        <span><i style="background:rgba(52,211,153,0.4);border:1px solid var(--green)"></i>Native C/C++/Rust / OS (can release GIL)</span>
-        <span><i style="background:rgba(167,139,250,0.4);border:1px solid var(--purple)"></i>Python Glue (Holds GIL briefly)</span>
-        <span><i style="background:rgba(56,189,248,0.35);border:1px solid var(--cyan)"></i>Socket / Pipe I/O (GIL Released!)</span>
-        <span><i style="background:rgba(148,163,184,0.2);border:1px dashed #64748b"></i>Condition Wait / Pacer Sleep (no busy polling)</span>
-        <span><i style="background:rgba(251,191,36,0.35);border:1px solid var(--amber)"></i>.NET 8 ThreadPool / UI Dispatcher</span>
+        <span><i style="background:rgba(52,211,153,0.4);border:1px solid var(--green)"></i>Native GDI / WGC / OpenCV / Annoy (GIL Released &mdash; Parallel!)</span>
+        <span><i style="background:rgba(251,191,36,0.45);border:1px solid var(--amber)"></i>[M] FrameMailbox._cond Lock (1/f/side)</span>
+        <span><i style="background:rgba(251,113,133,0.42);border:1px solid var(--rose)"></i>[S] SessionController.lock (2/f logic, 1/cmd)</span>
+        <span><i style="background:rgba(167,139,250,0.42);border:1px solid var(--purple)"></i>[W] ProtocolWriter.condition (1 caller + 2 drain / msg)</span>
+        <span><i style="background:rgba(56,189,248,0.35);border:1px solid var(--cyan)"></i>Unlocked Socket / Pipe I/O (GIL Released)</span>
+        <span><i style="background:rgba(148,163,184,0.2);border:1px dashed #64748b"></i>Wait / Sleep (0% busy spin)</span>
       </div>
 
-      <div class="swim-scroll">
-      <div class="swimlane-row">
-        <div class="swim-label" style="color:var(--cyan)">1. capture<span>Producer + native WGC callback</span></div>
-        <div class="swim-bar-track">
-          <div class="seg seg-native" style="left:1%;width:11%">Capture</div>
-          <div class="seg seg-py" style="left:12%;width:4%">Swap</div>
-          <div class="seg seg-sleep" style="left:16%;width:20%">Producer pacing</div>
-          <div class="seg seg-sleep" style="left:36%;width:13%">OS wait</div>
-          <div class="seg seg-native" style="left:50%;width:11%">Capture</div>
-          <div class="seg seg-py" style="left:61%;width:4%">Swap</div>
-          <div class="seg seg-sleep" style="left:65%;width:20%">Producer pacing</div>
-          <div class="seg seg-sleep" style="left:85%;width:14%">OS wait</div>
-        </div>
+      <div class="svg-wrap" style="margin-top:8px;">
+        <svg class="tb-svg" viewBox="0 0 1120 430" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Python 4-Thread Concurrency, GIL Parallel Overlap, and Explicit Lock Synchronization Timeline">
+          <defs>
+            <marker id="lk-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#fbbf24"/></marker>
+            <marker id="lk-purple" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#a78bfa"/></marker>
+            <marker id="lk-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#fb7185"/></marker>
+          </defs>
+
+          <!-- Background Frame -->
+          <rect x="8" y="8" width="1104" height="414" rx="12" fill="#0d1421" stroke="#22304a" stroke-width="1.2"/>
+
+          <!-- Time Axis Header -->
+          <text x="24" y="30" fill="#8fa3bf" font-size="11" font-weight="700">THREAD &amp; STEADY LOCK BUDGET</text>
+          <text x="206" y="30" fill="#8fa3bf" font-size="11" font-weight="700">DATA PLANE (capture &rarr; logic) + CONTROL PLANE (message-in &harr; logic / capture / message-out) &rarr;</text>
+          <line x1="16" y1="38" x2="1104" y2="38" stroke="#1f2d46" stroke-width="1"/>
+
+          <!-- True Parallel Overlap Highlight Zone across capture & logic -->
+          <rect x="490" y="44" width="184" height="148" rx="8" fill="rgba(52,211,153,0.07)" stroke="#34d399" stroke-width="1" stroke-dasharray="4 3"/>
+          <text x="582" y="57" text-anchor="middle" fill="#6ee7b7" font-size="9.5" font-weight="700">Parallel Overlap (Both GIL Released)</text>
+
+          <!-- Lane 1: capture -->
+          <rect x="18" y="64" width="174" height="52" rx="8" fill="#131f31" stroke="#2c4460" stroke-width="1"/>
+          <text x="28" y="82" fill="#38bdf8" font-size="12" font-weight="700">1. capture</text>
+          <text x="28" y="97" fill="#fde68a" font-size="9.8" font-weight="700">1 data lock / frame [M]</text>
+          <text x="28" y="109" fill="#8fa3bf" font-size="8.6">Producer | Acquire=0 lock</text>
+          <rect x="202" y="64" width="898" height="52" rx="8" fill="#0b101b" stroke="#1d2a40" stroke-width="1"/>
+
+          <rect x="208" y="73" width="132" height="34" rx="5" fill="rgba(52,211,153,0.22)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="274" y="88" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="700">F(N): GDI / WGC</text>
+          <text x="274" y="101" text-anchor="middle" fill="#6ee7b7" font-size="8.6">Acquire: 0-lock</text>
+
+          <rect x="344" y="73" width="66" height="34" rx="5" fill="rgba(251,191,36,0.34)" stroke="#fbbf24" stroke-width="1.5"/>
+          <text x="377" y="88" text-anchor="middle" fill="#fef3c7" font-size="10" font-weight="700">[M] W&harr;R</text>
+          <text x="377" y="101" text-anchor="middle" fill="#fde68a" font-size="8.4">Commit</text>
+
+          <rect x="414" y="73" width="74" height="34" rx="5" fill="rgba(148,163,184,0.12)" stroke="#475569" stroke-width="1" stroke-dasharray="3 2"/>
+          <text x="451" y="93" text-anchor="middle" fill="#94a3b8" font-size="9.3">PaceFrame</text>
+
+          <rect x="494" y="73" width="136" height="34" rx="5" fill="rgba(52,211,153,0.22)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="562" y="88" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="700">F(N+1): GDI / WGC</text>
+          <text x="562" y="101" text-anchor="middle" fill="#6ee7b7" font-size="8.6">0-lock Acquire</text>
+
+          <rect x="634" y="73" width="66" height="34" rx="5" fill="rgba(251,191,36,0.34)" stroke="#fbbf24" stroke-width="1.5"/>
+          <text x="667" y="88" text-anchor="middle" fill="#fef3c7" font-size="10" font-weight="700">[M] W&harr;R</text>
+          <text x="667" y="101" text-anchor="middle" fill="#fde68a" font-size="8.4">Commit</text>
+
+          <rect x="704" y="73" width="84" height="34" rx="5" fill="rgba(148,163,184,0.12)" stroke="#475569" stroke-width="1" stroke-dasharray="3 2"/>
+          <text x="746" y="93" text-anchor="middle" fill="#94a3b8" font-size="9.3">PaceFrame</text>
+
+          <rect x="792" y="73" width="132" height="34" rx="5" fill="rgba(52,211,153,0.22)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="858" y="88" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="700">F(N+2): GDI / WGC</text>
+          <text x="858" y="101" text-anchor="middle" fill="#6ee7b7" font-size="8.6">0-lock Acquire</text>
+
+          <rect x="928" y="73" width="66" height="34" rx="5" fill="rgba(251,191,36,0.34)" stroke="#fbbf24" stroke-width="1.5"/>
+          <text x="961" y="88" text-anchor="middle" fill="#fef3c7" font-size="10" font-weight="700">[M] W&harr;R</text>
+          <text x="961" y="101" text-anchor="middle" fill="#fde68a" font-size="8.4">Commit</text>
+
+          <rect x="998" y="73" width="96" height="34" rx="5" fill="rgba(148,163,184,0.12)" stroke="#475569" stroke-width="1" stroke-dasharray="3 2"/>
+          <text x="1046" y="88" text-anchor="middle" fill="#94a3b8" font-size="9">PaceFrame</text>
+          <text x="1046" y="100" text-anchor="middle" fill="#fda4af" font-size="7.8">(woken on stop)</text>
+
+          <!-- Lane 2: logic -->
+          <rect x="18" y="140" width="174" height="52" rx="8" fill="#122320" stroke="#285447" stroke-width="1"/>
+          <text x="28" y="158" fill="#34d399" font-size="12" font-weight="700">2. logic</text>
+          <text x="28" y="173" fill="#fda4af" font-size="9.8" font-weight="700">3 locks / frame (1M+2S)</text>
+          <text x="28" y="185" fill="#8fa3bf" font-size="8.6">CV consumer | +1W if event</text>
+          <rect x="202" y="140" width="898" height="52" rx="8" fill="#0b101b" stroke="#1d2a40" stroke-width="1"/>
+
+          <rect x="208" y="149" width="154" height="34" rx="5" fill="rgba(148,163,184,0.12)" stroke="#475569" stroke-width="1" stroke-dasharray="3 2"/>
+          <text x="285" y="169" text-anchor="middle" fill="#94a3b8" font-size="9.5">CompleteAndPop wait</text>
+
+          <rect x="366" y="149" width="64" height="34" rx="5" fill="rgba(251,191,36,0.34)" stroke="#fbbf24" stroke-width="1.5"/>
+          <text x="398" y="164" text-anchor="middle" fill="#fef3c7" font-size="10" font-weight="700">[M] C&harr;R</text>
+          <text x="398" y="177" text-anchor="middle" fill="#fde68a" font-size="8.4">Pop</text>
+
+          <rect x="434" y="149" width="54" height="34" rx="5" fill="rgba(251,113,133,0.32)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="461" y="164" text-anchor="middle" fill="#ffe4e6" font-size="9.8" font-weight="700">[S] In</text>
+          <text x="461" y="177" text-anchor="middle" fill="#fecdd3" font-size="8.2">Admit</text>
+
+          <rect x="492" y="149" width="180" height="34" rx="5" fill="rgba(52,211,153,0.22)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="582" y="164" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="700">F(N): OpenCV / Annoy</text>
+          <text x="582" y="177" text-anchor="middle" fill="#6ee7b7" font-size="8.5">ALL LOCKS RELEASED!</text>
+
+          <rect x="676" y="149" width="54" height="34" rx="5" fill="rgba(167,139,250,0.34)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="703" y="164" text-anchor="middle" fill="#ede9fe" font-size="9.8" font-weight="700">[W] Enq</text>
+          <text x="703" y="177" text-anchor="middle" fill="#ddd6fe" font-size="8.2">Event</text>
+
+          <rect x="734" y="149" width="58" height="34" rx="5" fill="rgba(251,113,133,0.32)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="763" y="164" text-anchor="middle" fill="#ffe4e6" font-size="9.8" font-weight="700">[S] Out</text>
+          <text x="763" y="177" text-anchor="middle" fill="#fecdd3" font-size="8.2">+FPS</text>
+
+          <rect x="796" y="149" width="64" height="34" rx="5" fill="rgba(251,191,36,0.34)" stroke="#fbbf24" stroke-width="1.5"/>
+          <text x="828" y="164" text-anchor="middle" fill="#fef3c7" font-size="10" font-weight="700">[M] C&harr;R</text>
+          <text x="828" y="177" text-anchor="middle" fill="#fde68a" font-size="8.4">0-wait</text>
+
+          <rect x="864" y="149" width="66" height="34" rx="5" fill="rgba(251,113,133,0.40)" stroke="#fb7185" stroke-width="1.8"/>
+          <text x="897" y="164" text-anchor="middle" fill="#ffe4e6" font-size="9.8" font-weight="700">[S] In*</text>
+          <text x="897" y="177" text-anchor="middle" fill="#fde68a" font-size="8.0">Sees cmd!</text>
+
+          <rect x="934" y="149" width="102" height="34" rx="5" fill="rgba(52,211,153,0.22)" stroke="#34d399" stroke-width="1.2"/>
+          <text x="985" y="164" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="700">F(N+1): CV</text>
+          <text x="985" y="177" text-anchor="middle" fill="#6ee7b7" font-size="8.4">Applies cmd</text>
+
+          <rect x="1040" y="149" width="54" height="34" rx="5" fill="rgba(251,113,133,0.32)" stroke="#fb7185" stroke-width="1.5"/>
+          <text x="1067" y="164" text-anchor="middle" fill="#ffe4e6" font-size="9.8" font-weight="700">[S] Out</text>
+          <text x="1067" y="177" text-anchor="middle" fill="#fecdd3" font-size="8.2">+FPS</text>
+
+          <!-- Lane 3: message-in (Control Bridge between C# <-> logic / capture / message-out) -->
+          <rect x="18" y="224" width="174" height="52" rx="8" fill="#231c14" stroke="#785826" stroke-width="1.2"/>
+          <text x="28" y="242" fill="#fbbf24" font-size="12" font-weight="700">3. message-in</text>
+          <text x="28" y="257" fill="#fde68a" font-size="9.8" font-weight="700">Control Bridge (0 / frame)</text>
+          <text x="28" y="269" fill="#8fa3bf" font-size="8.4">C# TCP &rarr; logic / cap / out</text>
+          <rect x="202" y="224" width="898" height="52" rx="8" fill="#0b101b" stroke="#1d2a40" stroke-width="1"/>
+
+          <rect x="208" y="233" width="290" height="34" rx="5" fill="rgba(56,189,248,0.18)" stroke="#38bdf8" stroke-width="1.2"/>
+          <text x="353" y="248" text-anchor="middle" fill="#e0f2fe" font-size="9.6">127.0.0.1 TCP recv() blocked (0 locks)</text>
+          <text x="353" y="261" text-anchor="middle" fill="#7dd3fc" font-size="8.2">Waiting for C# command (CaptureTest / pause / stop)</text>
+
+          <rect x="502" y="233" width="96" height="34" rx="5" fill="rgba(251,113,133,0.34)" stroke="#fb7185" stroke-width="1.6"/>
+          <text x="550" y="248" text-anchor="middle" fill="#ffe4e6" font-size="9.8" font-weight="700">[S] Handle()</text>
+          <text x="550" y="261" text-anchor="middle" fill="#fde68a" font-size="8.0">Sets Session state</text>
+
+          <rect x="602" y="233" width="66" height="34" rx="5" fill="rgba(167,139,250,0.36)" stroke="#a78bfa" stroke-width="1.6"/>
+          <text x="635" y="248" text-anchor="middle" fill="#ede9fe" font-size="9.8" font-weight="700">[W] Ack</text>
+          <text x="635" y="261" text-anchor="middle" fill="#ddd6fe" font-size="8.0">Reply C#</text>
+
+          <rect x="708" y="233" width="386" height="34" rx="5" fill="rgba(56,189,248,0.18)" stroke="#38bdf8" stroke-width="1.2"/>
+          <text x="901" y="248" text-anchor="middle" fill="#e0f2fe" font-size="9.4">TCP recv() blocked (never stalled by CV or 0 FPS)</text>
+          <text x="901" y="261" text-anchor="middle" fill="#fde68a" font-size="8.0">On stop / EOF: stop_event + mailbox.Close() stops cap &amp; logic</text>
+
+          <!-- Lane 4: message-out (Unified Outbound Mailer serving BOTH message-in and logic) -->
+          <rect x="18" y="308" width="174" height="52" rx="8" fill="#1a1730" stroke="#473a70" stroke-width="1.2"/>
+          <text x="28" y="326" fill="#a78bfa" font-size="12" font-weight="700">4. message-out</text>
+          <text x="28" y="341" fill="#ddd6fe" font-size="9.8" font-weight="700">2 locks / msg [W]</text>
+          <text x="28" y="353" fill="#8fa3bf" font-size="8.5">Drains Ack + Event &rarr; stderr</text>
+          <rect x="202" y="308" width="898" height="52" rx="8" fill="#0b101b" stroke="#1d2a40" stroke-width="1"/>
+
+          <rect x="208" y="317" width="424" height="34" rx="5" fill="rgba(148,163,184,0.12)" stroke="#475569" stroke-width="1" stroke-dasharray="3 2"/>
+          <text x="420" y="337" text-anchor="middle" fill="#94a3b8" font-size="9.5">Condition wait (0% CPU, 0 locks on quiet frames)</text>
+
+          <!-- First drain: message-in's Ack -->
+          <rect x="636" y="317" width="48" height="34" rx="5" fill="rgba(167,139,250,0.34)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="660" y="332" text-anchor="middle" fill="#ede9fe" font-size="9" font-weight="700">[W]Pop</text>
+          <text x="660" y="344" text-anchor="middle" fill="#ddd6fe" font-size="7.8">Ack</text>
+
+          <rect x="688" y="317" width="90" height="34" rx="5" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="1.2"/>
+          <text x="733" y="332" text-anchor="middle" fill="#e0f2fe" font-size="9.2" font-weight="700">stderr Ack</text>
+          <text x="733" y="344" text-anchor="middle" fill="#7dd3fc" font-size="7.8">Unlocked I/O</text>
+
+          <rect x="782" y="317" width="52" height="34" rx="5" fill="rgba(167,139,250,0.34)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="808" y="332" text-anchor="middle" fill="#ede9fe" font-size="8.8" font-weight="700">[W]Done</text>
+          <text x="808" y="344" text-anchor="middle" fill="#ddd6fe" font-size="7.6">seq=k</text>
+
+          <!-- Second drain: logic's Event -->
+          <rect x="838" y="317" width="50" height="34" rx="5" fill="rgba(167,139,250,0.34)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="863" y="332" text-anchor="middle" fill="#ede9fe" font-size="9" font-weight="700">[W]Pop</text>
+          <text x="863" y="344" text-anchor="middle" fill="#ddd6fe" font-size="7.8">Event</text>
+
+          <rect x="892" y="317" width="98" height="34" rx="5" fill="rgba(56,189,248,0.22)" stroke="#38bdf8" stroke-width="1.2"/>
+          <text x="941" y="332" text-anchor="middle" fill="#e0f2fe" font-size="9.2" font-weight="700">stderr Event</text>
+          <text x="941" y="344" text-anchor="middle" fill="#7dd3fc" font-size="7.8">Unlocked I/O</text>
+
+          <rect x="994" y="317" width="56" height="34" rx="5" fill="rgba(167,139,250,0.34)" stroke="#a78bfa" stroke-width="1.5"/>
+          <text x="1022" y="332" text-anchor="middle" fill="#ede9fe" font-size="8.8" font-weight="700">[W]Done</text>
+          <text x="1022" y="344" text-anchor="middle" fill="#ddd6fe" font-size="7.6">seq=k+1</text>
+
+          <rect x="1054" y="317" width="40" height="34" rx="5" fill="rgba(148,163,184,0.12)" stroke="#475569" stroke-width="1" stroke-dasharray="3 2"/>
+          <text x="1074" y="337" text-anchor="middle" fill="#94a3b8" font-size="8.5">Wait</text>
+
+          <!-- Cross-thread Synchronization & Causal Handoff Arrows -->
+          <!-- 1. capture [M] Commit -> logic [M] CompleteAndPop -->
+          <path d="M 377 107 L 377 126 L 394 126 L 394 147" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="3 2" marker-end="url(#lk-amber)"/>
+          <text x="415" y="131" fill="#fde68a" font-size="8.6" font-weight="700">notify()</text>
+
+          <!-- 2. capture F(N+1) [M] Commit -> ready for logic [M] 0-wait swap -->
+          <path d="M 667 107 L 667 127 L 828 127 L 828 147" fill="none" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#lk-amber)"/>
+          <text x="748" y="123" text-anchor="middle" fill="#fde68a" font-size="8.4">F(N+1) already ready</text>
+
+          <!-- 3. message-in [S] Handle() -> UP-RIGHT directly into logic's NEXT [S] In* (shows real state control!) -->
+          <path d="M 550 233 L 550 206 L 897 206 L 897 185" fill="none" stroke="#fb7185" stroke-width="1.9" stroke-dasharray="4 2" marker-end="url(#lk-rose)"/>
+          <rect x="710" y="197" width="276" height="17" rx="4" fill="#24131c" stroke="#fb7185" stroke-width="0.9"/>
+          <text x="848" y="208.5" text-anchor="middle" fill="#fda4af" font-size="8.3" font-weight="700">Session state (CaptureTest / pause / step) &rarr; next [S] In*</text>
+
+          <!-- 4. message-in [W] Ack -> STRAIGHT DOWN into message-out [W] Pop (Ack) -->
+          <path d="M 635 267 L 635 293 L 656 293 L 656 315" fill="none" stroke="#a78bfa" stroke-width="1.9" stroke-dasharray="3 2" marker-end="url(#lk-purple)"/>
+          <text x="566" y="296" text-anchor="middle" fill="#ddd6fe" font-size="8.5" font-weight="700">Ack &rarr; Lane 1 (notify)</text>
+
+          <!-- 5. logic [W] Enq -> drops cleanly through x=690 corridor into message-out [W] Pop (Event) -->
+          <path d="M 690 183 L 690 293 L 860 293 L 860 315" fill="none" stroke="#a78bfa" stroke-width="1.7" stroke-dasharray="3 2" marker-end="url(#lk-purple)"/>
+          <text x="775" y="288" text-anchor="middle" fill="#c4b5fd" font-size="8.5" font-weight="700">Card Event &rarr; Lane 1 (notify)</text>
+
+          <!-- Footer Summary Bar -->
+          <rect x="18" y="376" width="1082" height="36" rx="7" fill="#121a2a" stroke="#24334e" stroke-width="1"/>
+          <text x="32" y="398" fill="#e2e8f0" font-size="10.5" font-weight="700">Lock Overhead Reality Check (50 FPS = 20,000 &micro;s budget):</text>
+          <text x="372" y="398" fill="#fde68a" font-size="10.5">[M] dual-side swap = 1.86 &micro;s</text>
+          <text x="560" y="398" fill="#fda4af" font-size="10.5">[S] 2x uncontended = ~0.25 &micro;s</text>
+          <text x="756" y="398" fill="#ddd6fe" font-size="10.5">[W] 3 locks/msg (~1-5/s) &lt; 0.01%</text>
+          <text x="968" y="398" fill="#6ee7b7" font-size="10.5" font-weight="700">Total &approx; 2.1 &micro;s / frame</text>
+        </svg>
       </div>
 
-      <div class="swimlane-row">
-        <div class="swim-label" style="color:var(--green)">2. logic<span>Main calling thread; event-driven CV</span></div>
-        <div class="swim-bar-track">
-          <div class="seg seg-sleep" style="left:1%;width:15%">Timed Pop</div>
-          <div class="seg seg-py" style="left:16%;width:4%">Admit</div>
-          <div class="seg seg-native" style="left:20%;width:12%">OpenCV / Annoy</div>
-          <div class="seg seg-py" style="left:32%;width:4%">Ack</div>
-          <div class="seg seg-sleep" style="left:36%;width:29%">Timed Pop / idle FPS</div>
-          <div class="seg seg-py" style="left:65%;width:4%">Admit</div>
-          <div class="seg seg-native" style="left:69%;width:12%">OpenCV / Annoy</div>
-          <div class="seg seg-py" style="left:81%;width:4%">Ack</div>
-          <div class="seg seg-sleep" style="left:85%;width:14%">Timed Pop</div>
+      <div class="sync-strip">
+        <div class="sync-pill">
+          <strong>[M] FrameMailbox._cond (Data Plane)</strong>
+          <span>Steady-state: <strong>0 locks</strong> in <code>AcquireWriteSlot</code>, <strong>1 lock</strong> in <code>CommitWriteSlot</code>, <strong>1 lock</strong> in <code>CompleteAndPop</code>. Never held across GDI, WGC, or CV work.</span>
+        </div>
+        <div class="sync-pill">
+          <strong>[S] SessionController.lock (Control Plane)</strong>
+          <span><code>OnPacketArrived</code> skips <code>frame_lock</code> (single-consumer mailbox enforces exclusion + <code>frame_active</code> guard): <strong>2 locks/frame</strong> (enter/exit with <code>on_completed</code>), <strong>released during CV</strong> so <code>message-in</code> never stalls.</span>
+        </div>
+        <div class="sync-pill">
+          <strong>[W] ProtocolWriter.condition (Outbound IPC)</strong>
+          <span>Lock-free pre-check in <code>Write()</code> yields <strong>1 lock</strong> on caller + <strong>2 locks</strong> in <code>message-out</code> (pop before I/O + fused <code>seq</code>/<code>_pending</code> after I/O = <strong>3 locks/msg</strong>, 0 on quiet frames).</span>
         </div>
       </div>
+    </div>
 
-      <div class="swimlane-row">
-        <div class="swim-label" style="color:var(--purple)">3. message-out<span>Daemon writer; stderr NDJSON</span></div>
-        <div class="swim-bar-track">
-          <div class="seg seg-sleep" style="left:1%;width:56%">Wait Lane 1 / Lane 2</div>
-          <div class="seg seg-py" style="left:57.5%;width:5%">seq+JSON</div>
-          <div class="seg seg-io" style="left:63%;width:12%">stderr write+flush</div>
-          <div class="seg seg-sleep" style="left:75.5%;width:23.5%">Wait next message</div>
-        </div>
+    <!-- PROCESS 2 & 3: C# .NET 8 ASYNC CONCURRENCY MODEL (SEPARATE FROM PYTHON) -->
+    <div class="card" style="margin-bottom: 16px;">
+      <div class="proc-header">
+        <h2 style="margin-bottom:0;">Process 2 &amp; 3: C# Host Processes &mdash; .NET 8 Async Task &amp; UI Dispatcher Model <span class="badge b-amber">No Python GIL &bull; Separate OS Processes</span></h2>
+        <span class="badge b-green">Event-driven async/await + bounded Channels + 1 STA UI thread</span>
       </div>
+      <p style="font-size:13px; color:var(--muted);">
+        Unlike the Python backend's four dedicated pipeline threads, both C# WPF applications run on the <strong>.NET 8 cooperative async model</strong>: I/O and event routing run as lightweight <code>async/await</code> tasks over the shared <code>ThreadPool</code> bridged by bounded <code>System.Threading.Channels</code>, while all visual state changes marshal onto each process's single WPF STA UI thread.
+      </p>
+      <div class="grid-2" style="margin-top:12px;">
+        <div class="card" style="background:var(--panel-2);">
+          <h2>Process 2: Main WPF App (<code>LumiTrackerApp.exe</code>)</h2>
+          <div class="cs-stage-list">
+            <div class="cs-stage io-stage">
+              <div class="cs-stage-head"><span>1. Backend Supervision &amp; IPC I/O</span><span class="badge b-cyan">.NET ThreadPool async</span></div>
+              <p><code>ProcessWatcher</code> polls game HWND and spawns Python with <code>init-&lt;sid&gt;.json</code>. <code>PythonBackend.ReadStderrAsync</code> reads Channel A (64 KiB <code>FramedNdjsonReader</code>); <code>SendCommandAsync</code> sends TCP commands over Channel B.</p>
+            </div>
+            <div class="cs-stage domain-stage">
+              <div class="cs-stage-head"><span>2. Bounded Dispatch &amp; Match Coordinator</span><span class="badge b-green">2 Channels + Serialized Tasks</span></div>
+              <p><code>BoundedEventDispatcher</code> splits reliable Gameplay (ordered FIFO) from Telemetry (<code>DropOldest</code>). <code>MainMatchService</code> / <code>MatchEventCoordinator</code> guarantees single ordered <code>InitialDeck</code> emission, runs off-UI serialized duel-record disk writes, and feeds <code>OBClientService</code>.</p>
+            </div>
+            <div class="cs-stage ui-stage">
+              <div class="cs-stage-head"><span>3. WPF Presentation &amp; Overlay</span><span class="badge b-purple">Single STA UI Dispatcher</span></div>
+              <p>ViewModels (<code>DeckWindowViewModel</code>, <code>StartViewModel</code>, <code>WindowSnapper</code>) receive state marshaled via <code>Dispatcher.InvokeAsync</code>. Zero synchronous disk or socket I/O executes on the UI thread.</p>
+            </div>
+          </div>
+        </div>
 
-      <div class="swimlane-row">
-        <div class="swim-label" style="color:var(--amber)">4. message-in<span>Daemon TCP reader + inline dispatch</span></div>
-        <div class="swim-bar-track">
-          <div class="seg seg-io" style="left:1%;width:40%">TCP recv() blocked (No GIL)</div>
-          <div class="seg seg-py" style="left:41.5%;width:7%">Handle</div>
-          <div class="seg seg-io" style="left:49%;width:50%">TCP recv() blocked (responsive @ 0 FPS)</div>
+        <div class="card" style="background:var(--panel-2);">
+          <h2>Process 3: Observer App (<code>LumiTrackerOB.exe</code>)</h2>
+          <div class="cs-stage-list">
+            <div class="cs-stage ob-stage">
+              <div class="cs-stage-head"><span>1. TCP Event Reception (Channel C)</span><span class="badge b-purple">.NET ThreadPool async</span></div>
+              <p><code>OBServerService</code> accepts connections with 36-byte GUID handshake + 1-byte ack and parses NDJSON via the shared 64 KiB <code>FramedNdjsonReader</code>. Completely decoupled from <code>LumiTracker.Watcher</code>.</p>
+            </div>
+            <div class="cs-stage domain-stage">
+              <div class="cs-stage-head"><span>2. Domain Relay &amp; Shared State</span><span class="badge b-green">LumiTracker.Core</span></div>
+              <p><code>OBGameWatcherProxy</code> feeds received <code>GameEventMessage</code> frames into the same <code>MatchSessionState</code> (including <code>tracked_cards</code> filtering) used by the Main app.</p>
+            </div>
+            <div class="cs-stage ui-stage">
+              <div class="cs-stage-head"><span>3. OB Overlay UI &amp; OBS File Exporter</span><span class="badge b-cyan">STA UI + Off-UI Disk Task</span></div>
+              <p>Shared <code>LumiTracker.UI</code> deck panels render on the OB STA UI Dispatcher; OBS text/image asset exports run on a serialized off-UI background task queue.</p>
+            </div>
+          </div>
         </div>
-      </div>
-
-      <div class="swimlane-row" style="border-bottom:none;">
-        <div class="swim-label" style="color:var(--amber)">5. C# Main &amp; OB (.NET 8)<span>ThreadPool + STA UI</span></div>
-        <div class="swim-bar-track">
-          <div class="seg seg-sleep" style="left:1%;width:68%">ReadStderrAsync awaiting BaseStream</div>
-          <div class="seg seg-cs" style="left:69.5%;width:11%">Track+Dispatch</div>
-          <div class="seg seg-cs" style="left:81%;width:9%">Coordinator</div>
-          <div class="seg seg-cs" style="left:90.5%;width:8.5%">UI + OB</div>
-        </div>
-      </div>
       </div>
     </div>
 
     <div class="card">
-      <h2>Thread Inventory, Locks, Queues &amp; Shutdown Ownership</h2>
+      <h2>Execution Inventory, Synchronization Primitives &amp; Ownership</h2>
       <div class="table-scroll">
       <table>
         <thead>
           <tr>
-            <th>Process / Thread</th>
+            <th>Thread / Async Unit</th>
             <th>Primary File(s)</th>
             <th>Queue / Sync Primitive</th>
-            <th>Current Safety Invariant (A/B)</th>
+            <th>Current Safety &amp; Performance Invariant</th>
           </tr>
         </thead>
         <tbody>
+          <tr class="group-row"><td colspan="4">PROCESS 1: PYTHON BACKEND (4 Named Python Threads + Optional Native WGC Callback)</td></tr>
           <tr>
             <td><code>capture</code></td>
-            <td><code>main_loop.py</code>, <code>bit_blt.py</code>, <code>windows_capture.py</code></td>
-            <td><code>FrameMailbox</code> (3-slot SwapChain / short mutex), <code>stop_event</code></td>
-            <td>Producer paces frame_limit. BitBlt captures directly into reusable CreateDIBSection slots; WGC np.copyto writes the hot slot and dedupes the 1.2.0 double callback. Native handles remain owned by capture.</td>
+            <td><code>main_loop.py</code>, <code>capture/{base,bit_blt,windows_capture}.py</code></td>
+            <td><code>FrameMailbox._cond</code> (1 lock/frame), <code>FramePacer</code>, <code>stop_event</code></td>
+            <td>Unified <code>CaptureBase</code> contract: <code>AcquireWriteSlot</code> is 0-lock in steady state; <code>CommitWriteSlot</code> swaps <code>_write_slot &harr; _ready_slot</code> in 1 lock. BitBlt uses 3&times; zero-copy <code>CreateDIBSection</code>; WGC copies into 3&times; pre-allocated slots via <code>np.copyto</code>. Producer owns native GDI teardown via <code>CaptureBase.Close()</code>.</td>
           </tr>
           <tr>
             <td><code>logic</code> (calling thread)</td>
             <td><code>main_loop.py</code>, <code>protocol/session.py</code>, <code>engine/frame_manager.py</code></td>
-            <td><code>SessionController.lock</code>, <code>frame_lock</code>, mailbox <code>Condition</code></td>
-            <td>Event-driven <code>Pop(timeout=fps_interval)</code>, bounded by the next FPS window; idle <code>LogFps("0.0")</code> while running. Atomic admission checks state, step generation and size. Paused packets complete without CV. <code>frame_lock</code> serializes CV; <code>session.lock</code> is released during CV. <code>Complete</code> releases the consumer slot in <code>finally</code>.</td>
+            <td><code>FrameMailbox._cond</code> (1 lock/f), <code>SessionController.lock</code> (2 locks/f; 0 <code>frame_lock</code>)</td>
+            <td>Event-driven <code>CompleteAndPop(active_slot, timeout)</code> combines slot completion and next-frame pop in 1 lock (0 per-frame lambdas). <code>OnPacketArrived</code> skips <code>frame_lock</code> (guarded by <code>frame_active</code>), runs <code>on_completed</code> inside exit <code>session.lock</code>, and releases <code>session.lock</code> during OpenCV/Annoy.</td>
           </tr>
           <tr>
             <td><code>message-out</code> (daemon)</td>
             <td><code>protocol/mailer.py</code></td>
-            <td>Lane 1 (512 + 16 control headroom) + Lane 2 (256 <code>DropOldest</code>)</td>
-            <td>Sole <code>seq</code> assigner at write time; pre-validates Lane 1; never holds queue lock across I/O; drains within <code>1.2s</code> shared deadline.</td>
+            <td><code>ProtocolWriter.condition</code> (1 caller lock + 2 drain locks / msg); Lane 1 (512+16) + Lane 2 (256)</td>
+            <td>Lock-free pre-check in <code>Write()</code>; sole <code>seq</code> assigner at write time; never holds queue lock across stderr I/O; post-I/O <code>seq</code> update and <code>_pending</code> discard fused into 1 lock; drains within shared <code>1.2s</code> deadline.</td>
           </tr>
           <tr>
             <td><code>message-in</code> (daemon)</td>
             <td><code>protocol/framing.py</code>, <code>protocol/command_server.py</code>, <code>protocol/session.py</code></td>
-            <td>Socket lock; strict UUID; inline <code>Handle</code></td>
-            <td>64 KiB framing recovers after malformed lines. First accept closes the listener and signals listener_closed. Disconnect invokes Stop("closed") outside the socket lock; status keeps command_queue_depth: 0. Close guards setup/recv and stops buffered-line dispatch.</td>
+            <td>0 locks/frame idle; per TCP cmd: <code>SessionController.lock</code> (1) + <code>ProtocolWriter</code> (1)</td>
+            <td><strong>Control-plane bridge from C# to all 3 threads:</strong> reads <code>127.0.0.1</code> TCP commands (strict UUID, single-client listener closes on accept) and calls <code>SessionController.Handle()</code> inline &mdash; (1) updates shared session state read by <code>logic</code> on its next <code>[S] In</code> (<code>CaptureTest</code>, <code>pause</code>, <code>step</code>, <code>resume</code>), (2) enqueues immediate <code>ack</code>/<code>lifecycle</code> into <code>message-out</code>, and (3) on <code>stop</code> or unexpected TCP EOF sets <code>stop_event</code> + <code>mailbox.Close()</code> + <code>source.RequestStop()</code> to cooperatively stop both <code>capture</code> and <code>logic</code>. Zero-client Headless mode runs cleanly.</td>
           </tr>
           <tr>
             <td>WGC native Rust callback</td>
-            <td><code>capture/windows_capture.py</code>, pinned windows-capture wheel</td>
-            <td>Native callback + producer slot</td>
-            <td>Additional native thread, outside the four Python execution threads; copies pixels before callback return and applies producer pacing.</td>
+            <td><code>capture/windows_capture.py</code>, pinned <code>windows-capture 1.2.0</code></td>
+            <td>Native callback &rarr; <code>_PublishFrameCopy()</code></td>
+            <td>External native thread owned by the WGC crate (outside the 4 Python threads); dedupes 1.2.0 double callback, copies borrowed pixels into hot <code>_write_slot</code> before returning, and calls <code>PaceFrame()</code>.</td>
+          </tr>
+          <tr class="group-row"><td colspan="4">PROCESS 2 &amp; 3: C# .NET 8 HOSTS (Cooperative Async ThreadPool + Bounded Channels + WPF STA UI)</td></tr>
+          <tr>
+            <td>Main: <code>PythonBackend</code> &amp; <code>BoundedEventDispatcher</code></td>
+            <td><code>LumiTracker.Watcher/PythonBackend.cs</code>, <code>LumiTracker.Core/Protocol/BoundedEventDispatcher.cs</code></td>
+            <td>2 bounded <code>Channel&lt;ProtocolEnvelope&gt;</code> (Gameplay reliable + Telemetry <code>DropOldest</code>)</td>
+            <td><code>ReadStderrAsync</code> uses 64 KiB streaming reader; <code>StopAsync(2s)</code> drains buffered stderr/channels before <code>Kill()</code>; post-ready fatal error marks <code>TrackingIncomplete</code>.</td>
           </tr>
           <tr>
-            <td>C# <code>PythonBackend</code> workers (3 Tasks)</td>
-            <td><code>LumiTracker.Watcher/PythonBackend.cs</code></td>
-            <td><code>BoundedEventDispatcher</code> (2 <code>Channel&lt;ProtocolEnvelope&gt;</code>)</td>
-            <td><code>StopAsync(2s)</code> drains buffered stderr/channels before <code>Kill()</code>; post-ready fatal <code>lifecycle:error</code> sets <code>TrackingIncomplete</code>.</td>
+            <td>Main: <code>MainMatchService</code> &amp; WPF UI</td>
+            <td><code>MainMatchService.cs</code>, <code>MatchEventCoordinator.cs</code>, <code>DeckWindowViewModel.cs</code></td>
+            <td><code>Dispatcher.InvokeAsync</code> + serialized off-UI disk task + <code>OBClientService</code> channel</td>
+            <td><code>MatchEventCoordinator</code> guarantees ordered <code>InitialDeck</code> emission; duel JSON writes run off-UI with shutdown flush; UI thread stays non-blocking.</td>
           </tr>
           <tr>
-            <td>C# WPF UI Dispatcher (Main &amp; OB)</td>
-            <td><code>MainMatchService.cs</code>, <code>DeckWindowViewModel.cs</code></td>
-            <td><code>Dispatcher.InvokeAsync</code> + off-UI serialized disk tasks</td>
-            <td>Duel records and OBS assets use serialized background writes; shutdown flushes pending writes; <code>MatchEventCoordinator</code> guarantees <code>InitialDeck</code> causal ordering.</td>
+            <td>OB: <code>OBServerService</code> &amp; OB WPF UI</td>
+            <td><code>OBServerService.cs</code>, <code>OBGameWatcherProxy.cs</code></td>
+            <td>TCP Channel C (<code>FramedNdjsonReader</code>) + STA UI + serialized OBS file writer</td>
+            <td>Zero <code>LumiTracker.Watcher</code> reference; shares <code>LumiTracker.Core</code> state and <code>LumiTracker.UI</code> views with Main.</td>
           </tr>
         </tbody>
       </table>
@@ -827,7 +1248,7 @@
     <div class="card">
       <h2>Flat Bottom-Up Backend Structure <span class="badge b-green">Final M6</span></h2>
       <p class="detail-kv">All paths below are relative to <code>src/LumiTracker.Watcher/watcher/</code>. Runtime packages remain one level deep. Layers describe responsibilities; injected collaborators cross layers without relocating recognition primitives.</p>
-      <div class="layer-stack"><div class="layer l4"><div class="layer-title"><span>Layer 4: Game-Engine Entrypoint</span><span class="badge b-cyan">Composition</span></div><div class="layer-files"><span class="fchip">main_loop.py (logic + capture)</span><span class="fchip">window_watcher.py (CLI composition root)</span></div></div><div class="layer l3"><div class="layer-title"><span>Layer 3: Pure Recognition Logic</span><span class="badge b-cyan">Domain</span></div><div class="layer-files"><span class="fchip">engine/{frame_manager,match_state,task_registry}.py</span><span class="fchip">states/{base,game_not_started,starting_hand,action_phase,nature_and_wisdom}.py</span><span class="fchip">tasks/{base,card_back,card_flow,card_played,card_select,characters,game_over,game_phase,game_start,round}.py</span><span class="fchip">feature.py</span><span class="fchip">stream_filter.py</span><span class="fchip">regions.py</span></div></div><div class="layer l2"><div class="layer-title"><span>Layer 2: OS Drivers & Read-Only DB</span><span class="badge b-cyan">Platform</span></div><div class="layer-files"><span class="fchip">capture/{base,bit_blt,windows_capture,synthetic,preprocess}.py</span><span class="fchip">db/runtime.py (CardDatabase)</span></div></div><div class="layer l1"><div class="layer-title"><span>Layer 1: Messaging & IPC Transport</span><span class="badge b-cyan">Bounded delivery</span></div><div class="layer-files"><span class="fchip">mailbox.py (FramePacket / FrameMailbox)</span><span class="fchip">protocol/schema.py (Envelope / InitConfig / SequenceTracker)</span><span class="fchip">protocol/framing.py (FramedNdjsonReader)</span><span class="fchip">protocol/mailer.py (ProtocolWriter)</span><span class="fchip">protocol/command_server.py (message-in / CommandServer)</span><span class="fchip">protocol/session.py (SessionController)</span></div></div><div class="layer l0"><div class="layer-title"><span>Layer 0: Base Primitives & Config</span><span class="badge b-cyan">Foundation</span></div><div class="layer-files"><span class="fchip">config.py</span><span class="fchip">context.py</span><span class="fchip">clock.py</span><span class="fchip">enums.py</span><span class="fchip">_enums_gen.py</span><span class="fchip">image_io.py</span><span class="fchip">pacer.py (FramePacer / kernel32 / winmm)</span><span class="fchip">database.py (preserved CLI shim)</span></div></div></div>
+      <div class="layer-stack"><div class="layer l4"><div class="layer-title"><span>Layer 4: Game-Engine Entrypoint</span><span class="badge b-cyan">Composition</span></div><div class="layer-files"><span class="fchip">main_loop.py (logic + capture)</span><span class="fchip">window_watcher.py (CLI composition root)</span></div></div><div class="layer l3"><div class="layer-title"><span>Layer 3: Pure Recognition Logic</span><span class="badge b-cyan">Domain</span></div><div class="layer-files"><span class="fchip">engine/{frame_manager,match_state,task_registry}.py</span><span class="fchip">states/{base,game_not_started,starting_hand,action_phase,nature_and_wisdom}.py</span><span class="fchip">tasks/{base,card_back,card_flow,card_played,card_select,characters,game_over,game_phase,game_start,round}.py</span><span class="fchip">feature.py</span><span class="fchip">stream_filter.py</span><span class="fchip">regions.py</span></div></div><div class="layer l2"><div class="layer-title"><span>Layer 2: OS Drivers &amp; Read-Only DB</span><span class="badge b-cyan">Platform</span></div><div class="layer-files"><span class="fchip">capture/{base,bit_blt,windows_capture,synthetic,preprocess}.py</span><span class="fchip">db/runtime.py (CardDatabase)</span></div></div><div class="layer l1"><div class="layer-title"><span>Layer 1: Messaging &amp; IPC Transport</span><span class="badge b-cyan">Bounded delivery</span></div><div class="layer-files"><span class="fchip">mailbox.py (FrameSlot / FrameMailbox 3-slot SwapChain)</span><span class="fchip">protocol/schema.py (Envelope / InitConfig / SequenceTracker)</span><span class="fchip">protocol/framing.py (FramedNdjsonReader)</span><span class="fchip">protocol/mailer.py (ProtocolWriter / message-out)</span><span class="fchip">protocol/command_server.py (CommandServer / message-in)</span><span class="fchip">protocol/session.py (SessionController)</span></div></div><div class="layer l0"><div class="layer-title"><span>Layer 0: Base Primitives &amp; Config</span><span class="badge b-cyan">Foundation</span></div><div class="layer-files"><span class="fchip">config.py</span><span class="fchip">context.py</span><span class="fchip">clock.py</span><span class="fchip">enums.py</span><span class="fchip">_enums_gen.py</span><span class="fchip">image_io.py</span><span class="fchip">pacer.py (FramePacer / kernel32 / winmm)</span><span class="fchip">threading_utils.py (SetThreadDescription)</span><span class="fchip">database.py (preserved CLI shim)</span></div></div></div>
       <div class="scenario-banner" style="margin-top:14px;margin-bottom:0">
         <strong>Ownership boundaries</strong>
         <code>capture/</code> contains drivers and preprocessing; <code>main_loop.py</code> coordinates capture lifetime and frame-driven recognition.
@@ -887,9 +1308,14 @@
           <div><span class="badge b-green">A Implemented</span></div>
         </div>
         <div class="pr-node m6">
-          <div><code>backend-message-streamline</code> <span class="badge b-cyan">Milestone B</span></div>
+          <div><code>backend-message-streamline</code> <span class="badge b-cyan">Milestone B / dd00524</span></div>
           <div>Four Python threads with Windows SetThreadDescription; Form I stderr outbound + inline single-client TCP inbound, strict UUID validation, disconnect shutdown, Headless support, and CSharpEmbedded / CSharpDetached placeholders (factory still selects Python).</div>
-          <div><span class="badge b-cyan">B Implemented; acceptance separate</span></div>
+          <div><span class="badge b-green">B Implemented</span></div>
+        </div>
+        <div class="pr-node m6">
+          <div><code>triple-buffer &amp; OOP cleanup</code> <span class="badge b-green">Post-A/B Polish</span></div>
+          <div>Unified <code>CaptureBase</code> triple-buffer contract (<code>AllocateSlot</code>/<code>ReleaseSlot</code>/<code>BindPipeline</code>/<code>PaceFrame</code>/<code>Close</code>), lock-free steady-state <code>AcquireWriteSlot</code>, fused single-lock <code>CompleteAndPop</code> (0 per-frame lambdas), and <code>on_completed</code> inside <code>SessionController.lock</code>.</div>
+          <div><span class="badge b-cyan">Ready; live acceptance separate</span></div>
         </div>
       </div>
     </div>
@@ -908,23 +1334,25 @@ const NODES = {
     ]
   },
   capture: {
-    title: "(1) capture: Producer",
-    files: "watcher/main_loop.py, watcher/pacer.py, watcher/capture/{bit_blt,windows_capture,base}.py",
+    title: "(1) capture: CaptureBase Producer",
+    files: "watcher/main_loop.py, watcher/pacer.py, watcher/capture/{base,bit_blt,windows_capture}.py",
     thread: "capture (+ native Rust WGC callback); Windows SetThreadDescription",
     bullets: [
-      "BitBlt writes directly into reusable CreateDIBSection slots: zero-copy pixels and cached NumPy views. Native handles remain owned by capture.",
-      "WGC dedupes the pinned 1.2.0 double callback and uses np.copyto into the hot producer slot before returning to Rust.",
-      "Producer pacing enforces frame_limit, including paused/rejected deliveries and minimized BitBlt. The pipeline owns the shared timer lease; logic does not pace."
+      "Unified CaptureBase contract: BindPipeline(mailbox, pacer), AllocateSlot/ReleaseSlot, PaceFrame(started), and unified Close() releasing owned slots before OnClosed().",
+      "BitBlt (@override AllocateSlot/ReleaseSlot) captures directly into 3 reusable CreateDIBSection slots: 0 CPU copy, 0 steady-state alloc/free, 1 mailbox lock/frame.",
+      "WindowsCapture (inherits CaptureBase np.empty 3x slots) dedupes the 1.2.0 double callback and calls _PublishFrameCopy() (1 hot-slot np.copyto from borrowed Rust buffer, 0 alloc/free, 1 mailbox lock/frame).",
+      "Producer pacing enforces frame_limit on capture thread; logic never paces."
     ]
   },
   mailbox: {
-    title: "FrameMailbox: 3-slot SwapChain",
+    title: "FrameMailbox: 3-Slot SwapChain",
     files: "watcher/mailbox.py",
-    thread: "Short mutex / Condition between capture and logic",
+    thread: "0-lock fast-path Acquire + 1-lock Commit / 1-lock CompleteAndPop",
     bullets: [
-      "Producer, pending, and consumer slots rotate under a short mutex. FramePacket binds pixels, dimensions, and generation; stable geometry needs no steady-state buffer or wrapper allocation.",
-      "Capture replaces unread pending frames without touching the active consumer slot; Complete releases the reader. BitBlt is zero-copy; WGC uses hot-slot np.copyto.",
-      "Pop(timeout=fps_interval) wakes on publication, timeout, or Close. Close cancels pending delivery; owned slots are freed only after the active reader completes."
+      "Allocates 3 FrameSlot buffers once on first frame or window resize; steady-state cost is 0 buffer allocs, 0 frees, and 0 wrapper allocations.",
+      "AcquireWriteSlot() takes a lock-free fast path (0 locks) while geometry is unchanged; CommitWriteSlot() swaps _write_slot <-> _ready_slot under 1 lock (<1us) and notifies logic.",
+      "CompleteAndPop(active_slot, timeout) combines releasing the previous _read_slot and popping the next _ready_slot in 1 lock (0 per-frame lambdas).",
+      "On resize while logic is mid-CV, old _read_slot is marked _retired=True and queued back for owner-thread release on capture so GDI HBITMAP handles are never freed cross-thread."
     ]
   },
   main: {
@@ -932,9 +1360,9 @@ const NODES = {
     files: "watcher/main_loop.py, watcher/mailbox.py, watcher/engine/frame_manager.py, watcher/states/*, watcher/tasks/*",
     thread: "logic (calling thread with scoped Windows SetThreadDescription)",
     bullets: [
-      "Event-driven Pop(timeout=fps_interval), bounded by the next FPS window; configurable LOG_INTERVAL / 10. Idle running sessions emit LogFps(\"0.0\") without recognition ticks.",
-      "Calls atomic SessionController.OnPacketArrived(packet): re-checks state, step generation, and geometry under lock before claiming a fresh frame.",
-      "Runs OpenCV/Annoy and emits typed events; Complete releases the consumer slot in finally. Stall/resume and PipelineFps diagnostics use live timing. Hung CV retains the C# external-termination fallback."
+      "Event-driven CompleteAndPop(active_slot, timeout=fps_interval) uses 1 mailbox lock/frame (0-copy read) and emits idle LogFps(\"0.0\") on timeout while running.",
+      "SessionController.OnPacketArrived(active_slot, on_completed=...) skips redundant frame_lock (guarded by frame_active) and uses 2 session.lock sections (enter/exit, folding FPS/stall updates into exit lock; 3 total locks/frame on logic).",
+      "Runs OpenCV/Annoy with all locks released (parallel overlap with capture); finally releases active_slot on exit."
     ]
   },
   ctx: {
@@ -955,20 +1383,20 @@ const NODES = {
     bullets: [
       "Lane 1 (Reliable, FIFO, priority): 512 items + 16 non-blocking control headroom slots for ack/lifecycle. Pre-validated before enqueue; non-open reliable writes raise ProtocolError.",
       "Lane 2 (Disposable, DropOldest): 256 items for telemetry/diagnostic with drop counters.",
-      "Sole assigner of contiguous seq=1,2,3... right before writing to stderr (zero false SEQ_GAP on drops).",
-      "Never holds queue locks across stream I/O; failed pipe sets FAILED & wakes all waiters."
+      "Minimal locking: lock-free pre-check in Write() (1 caller lock/msg) + 2 drain locks/msg (pop before unlocked stderr I/O + fused seq/_pending update after I/O = 3 locks total/msg; 0 on quiet frames).",
+      "Sole assigner of contiguous seq=1,2,3... right before writing to stderr (zero false SEQ_GAP on drops); failed pipe sets FAILED & wakes all waiters."
     ]
   },
   control: {
-    title: "(4) message-in: Control & SessionController",
+    title: "(4) message-in: Control Bridge (C# -> logic / capture / message-out)",
     files: "watcher/protocol/{framing,command_server,session,schema}.py",
     thread: "message-in (daemon=True); Windows SetThreadDescription",
     bullets: [
-      "Form I: 64 KiB framed stderr outbound, strict UUID-validated 127.0.0.1 TCP inbound; commands run inline with no intermediate queue.",
-      "First accept closes the listener and signals listener_closed. The ready-to-first-accept window remains a loopback first-arrival limitation.",
-      "Unexpected EOF/reset calls Stop(\"closed\") outside server.lock; live capture teardown promotes the terminal reason to source_closed. Post-stop disconnect preserves command; zero-client Headless runs normally.",
-      "SessionController owns terminal state, stop-reason precedence and exactly-once fatal reporting. status runs Flush(0.1s) before snapshotting counters; command_queue_depth stays 0.",
-      "Cooperative cleanup shares a 1.2s deadline. C# allows 2s for graceful stop, then terminates remaining work and allows up to 2s for worker drain. Forced termination without a completed stop acknowledgement after ready marks tracking incomplete."
+      "Role: bridges incoming C# TCP commands (Channel B: CaptureTest, pause, step, resume, status, stop) directly into the other three threads without stalling on OpenCV or waiting for frames.",
+      "Interaction with logic: calls SessionController.Handle() inline under [S] session.lock to update state (pause/resume/step/capture_requested), which logic reads on its very next [S] In frame admission.",
+      "Interaction with message-out: enqueues immediate ack and lifecycle messages into Lane 1 via ProtocolWriter.Write() (1 [W] lock) so C# receives low-latency command confirmation.",
+      "Interaction with capture & FrameMailbox: on stop command or unexpected TCP disconnect (EOF/reset), calls Stop() to set stop_event, close FrameMailbox, and call source.RequestStop(), waking both capture and logic within the shared 1.2s shutdown deadline.",
+      "Security & Headless: binds 127.0.0.1 single-client (closes listener on first accept), enforces strict 128-bit UUID session_id (allow_legacy=False), and sleeps harmlessly at 0% CPU in Headless mode with zero TCP clients."
     ]
   },
   pw: {
@@ -1065,19 +1493,19 @@ const SCENARIOS = {
   },
   normal: {
     title: "Normal Gameplay (60 FPS -> 50 FPS Cap)",
-    desc: "Capture paces frame_limit and publishes through the FrameMailbox 3-slot SwapChain. BitBlt writes zero-copy CreateDIBSection slots; WGC uses hot-slot np.copyto. Capture replaces pending frames while logic recognizes its protected consumer slot. Event-driven logic releases that slot with Complete and waits for a fresh frame.",
+    desc: "CaptureBase subclasses pace frame_limit and publish through FrameMailbox (3-slot SwapChain): 0-lock AcquireWriteSlot + 1-lock CommitWriteSlot (BitBlt writes zero-copy CreateDIBSection; WGC uses 1 hot-slot np.copyto). Logic calls 1-lock CompleteAndPop(active_slot, timeout) and runs OpenCV/Annoy in parallel with the next capture.",
     nodes: ["game", "capture", "mailbox", "main", "ctx", "mailer", "pb", "disp", "pw"],
     edges: ["e-win-cap", "e-cap-mb", "e-mb-main", "e-main-ctx", "e-ctx-mailer", "e-ch-a", "e-pb-disp", "e-disp-pw"]
   },
   fps24: {
     title: "Low-FPS Source under WGC (One Tick per Delivery)",
-    desc: "WGC copies each paced native delivery into the hot slot; the pinned wheel double callback is ignored. Logic processes each admitted delivery once. Timed Pop waits emit idle LogFps(\"0.0\") at configurable fps_interval while running, without synthetic CV ticks. WGC delivery rate need not equal video content FPS; unchanged pixels are not deduplicated.",
+    desc: "WGC copies each paced native delivery into the pre-allocated hot _write_slot via _PublishFrameCopy(); the 1.2.0 double callback is ignored. Logic consumes each admitted delivery via CompleteAndPop; timeouts emit idle LogFps(\"0.0\") at configurable fps_interval while running, without synthetic CV ticks.",
     nodes: ["game", "capture", "mailbox", "main", "ctx", "mailer", "pb", "disp", "pw"],
     edges: ["e-win-cap", "e-cap-mb", "e-mb-main", "e-main-ctx", "e-ctx-mailer", "e-ch-a", "e-pb-disp", "e-disp-pw"]
   },
   pause: {
     title: "Pause & Live Step (No CV + Generation Linearization)",
-    desc: "message-in handles Channel B commands inline. Capture continues producer pacing while logic completes paused deliveries without CV. An admitted frame may finish. Step snapshots mailbox.generation and rejects older deliveries under session.lock; only a newly published frame consumes a step. Timed Pop waits remain responsive at zero FPS; paused sessions suppress idle FPS telemetry.",
+    desc: "message-in handles Channel B commands inline without stalling on CV. Capture continues producer pacing while logic completes paused deliveries without CV via CompleteAndPop. Step snapshots mailbox.generation and rejects older deliveries under session.lock; only a newly published frame consumes a step.",
     nodes: ["ui", "pb", "control", "mailbox", "main", "mailer"],
     edges: ["e-ch-b", "e-ctrl-sess", "e-ctrl-mailer", "e-mb-main", "e-ch-a"]
   },

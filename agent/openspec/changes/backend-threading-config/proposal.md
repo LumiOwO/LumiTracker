@@ -1,9 +1,6 @@
 # Proposal: Backend Threading Model, Async Message Mailer, Typed Event API, and Internal Config Separation (M5)
 
-Current implementation note (2026-11-30): see the live-capture and MainLoop scheduling
-follow-ups in [the spec](specs/backend-threading-config/spec.md). MainLoop owns normal-frame
-pacing and blocks cleanly in `Pop()` when idle. The original nonblocking owned-copy mailbox
-proposal below was replaced with borrowed-frame completion to avoid an extra full-frame copy.
+Status: Implemented (`6d96358`, merged into `develop`). The temporary 1-slot borrowed-frame scheduling follow-ups recorded below were subsequently superseded by **Milestone A ([`backend-triple-buffer`](../backend-triple-buffer/proposal.md), `d34c283`)** (3-slot SwapChain, unified `CaptureBase`, zero-copy `BitBlt`, producer pacing, event-driven `CompleteAndPop`, idle `LogFps("0.0")`) and **Milestone B ([`backend-message-streamline`](../backend-message-streamline/proposal.md), `dd00524`)** (4-thread `capture`/`logic`/`message-in`/`message-out` model).
 
 ## Why
 
@@ -53,5 +50,5 @@ The following items are **explicitly out of scope** for M5 and are documented in
 ## Delivery & Execution Model
 
 - **Branch & Worktree:** `refactor/m5-backend-threading-config`, stacked cleanly on `refactor/m4-features-tools`, developed in a sibling worktree initialized via `cicd/worktree_init.ps1`. `develop` and `refactor/m1..m4` remain untouched.
-- **Operating Roles:** `Gemini 4 Neon xHigh` serves as Lead Architect, Integrator, and Final Gatekeeper; bounded implementation tasks and independent read-only reviews are delegated to `GPT-6 Astra Max` via `codex-delegate` inside the M5 worktree.
+- **Operating Roles:** Lead Architect / Integrator / Final Gatekeeper with bounded delegated implementation and independent read-only reviews inside the M5 worktree.
 - **Checkpoint Discipline:** This OpenSpec is reviewed and approved by the maintainer before any M5 source code is modified.

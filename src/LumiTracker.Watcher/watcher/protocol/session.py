@@ -208,11 +208,13 @@ class SessionController:
             self.pending_size = (width, height)
 
     def OnFrameArrived(self, frame):
-        return self._ProcessFrame(frame)
+        with self.frame_lock:
+            return self._ProcessFrame(frame)
 
-    def OnPacketArrived(self, packet):
+    def OnPacketArrived(self, packet, on_completed=None):
+        # Single-consumer mailbox path: FrameMailbox._in_flight guarantees serialization.
         return self._ProcessFrame(packet.frame, size=(packet.width, packet.height),
-                                  generation=packet.generation)
+                                  generation=packet.generation, on_completed=on_completed)
 
     def RunIfRunning(self, action):
         with self.lock:
@@ -221,44 +223,47 @@ class SessionController:
             action()
             return True
 
-    def _ProcessFrame(self, frame, size=None, generation=None):
-        with self.frame_lock:
-            with self.lock:
-                if (self._stopping or self.state in {"idle", "stopped"}
-                        or (self.state == "paused" and (self.steps_remaining == 0
-                            or (generation is not None and generation <= self.step_min_generation)))):
-                    return False
-                step_request = self.step_request
-                if step_request is not None:
-                    self.steps_remaining -= 1
-                explicit_resize = size is None
-                if size is None:
-                    size = self.pending_size
-                self.pending_size = None
-                needs_resize = size is not None and (explicit_resize or size != self._applied_size)
-                if self.capture_requested:
-                    self.frame_manager.need_capture = True
-                    self.capture_requested = False
-                self.frame_active = True
-            try:
-                if needs_resize:
-                    self.frame_manager.Resize(*size)
-                    with self.lock:
-                        self._applied_size = size
-                self.frame_manager.OnFrameArrived(frame)
-            except Exception as exc:
+    def _ProcessFrame(self, frame, size=None, generation=None, on_completed=None):
+        with self.lock:
+            if self.frame_active:
+                raise RuntimeError("Concurrent frame processing detected")
+            if (self._stopping or self.state in {"idle", "stopped"}
+                    or (self.state == "paused" and (self.steps_remaining == 0
+                        or (generation is not None and generation <= self.step_min_generation)))):
+                return False
+            step_request = self.step_request
+            if step_request is not None:
+                self.steps_remaining -= 1
+            explicit_resize = size is None
+            if size is None:
+                size = self.pending_size
+            self.pending_size = None
+            needs_resize = size is not None and (explicit_resize or size != self._applied_size)
+            if self.capture_requested:
+                self.frame_manager.need_capture = True
+                self.capture_requested = False
+            self.frame_active = True
+        try:
+            if needs_resize:
+                self.frame_manager.Resize(*size)
                 with self.lock:
-                    self.frame_active = False
-                    self.ReportFatal(exc, "frame_error")
-                raise
+                    self._applied_size = size
+            self.frame_manager.OnFrameArrived(frame)
+        except Exception as exc:
             with self.lock:
-                self.last_frame += 1
                 self.frame_active = False
-                if step_request is not None and self.step_request is step_request and self.steps_remaining == 0:
-                    self.step_request = None
-                    self._Ack(step_request, "completed", replay_equivalent=self.mode == "replay")
-                self._CompleteStop()
-            return True
+                self.ReportFatal(exc, "frame_error")
+            raise
+        with self.lock:
+            self.last_frame += 1
+            self.frame_active = False
+            if step_request is not None and self.step_request is step_request and self.steps_remaining == 0:
+                self.step_request = None
+                self._Ack(step_request, "completed", replay_equivalent=self.mode == "replay")
+            if on_completed is not None:
+                on_completed(self.state == "running" and not self._stopping)
+            self._CompleteStop()
+        return True
 
     def _CompleteStop(self):
         if not self._stopping or self.frame_active or self.capture_pending or self._fatal_depth or self.state == "stopped":

@@ -237,3 +237,8 @@ seconds. The host forwards one validated session snapshot; omission preserves
 legacy launches. Python now overlays explicit user configuration on internal
 defaults, then applies non-null launch overrides, without reading frontend
 `assets/config.json`. Wire envelopes and event payloads remain v1-compatible.
+
+## Milestones A & B Additive v1 Note
+
+- **Milestone A (`backend-triple-buffer`, `d34c283`):** Live `LogFps` telemetry preserves `fps` (stringified float) and adds backward-compatible fields `capture_fps` (stringified float) and `dropped` (int). Idle running sessions emit `LogFps` with `fps: "0.0"` at `fps_interval = LOG_INTERVAL / 10`.
+- **Milestone B (`backend-message-streamline`, `dd00524`):** Inbound TCP `CommandServer` (`message-in`) decodes strictly with `allow_legacy=False` (requiring the session's 128-bit UUID `session_id`), closes the listening socket on first client accept by default (`single_client=True`), initiates cooperative `Stop("closed")` on unexpected disconnect before `stop`, and dispatches commands inline (reporting `"command_queue_depth": 0` in `status` acks for v1 compatibility). Wire envelopes and golden fixtures remain v1-compatible.

@@ -1,12 +1,15 @@
 """Reusable triple-buffer exchange with producer-owned resource cleanup."""
 
 import threading
+import time
 from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
 
 from .config import LogWarning
+
+_UINT8 = np.dtype(np.uint8)
 
 
 @dataclass(frozen=True)
@@ -72,8 +75,13 @@ class FrameMailbox:
             raise
         return created
 
-    def AcquireWriteSlot(self, shape, dtype=np.uint8):
-        shape, dtype = tuple(shape), np.dtype(dtype)
+    def AcquireWriteSlot(self, shape, dtype=_UINT8):
+        # Steady-state fast path: producer exclusively owns _write_slot and _spec.
+        if not self._closed and not self._retired_to_free and self._spec == (shape, dtype):
+            return self._write_slot
+        return self._AcquireSlowPath(tuple(shape), np.dtype(dtype))
+
+    def _AcquireSlowPath(self, shape, dtype):
         if len(shape) < 2 or shape[0] <= 0 or shape[1] <= 0:
             raise ValueError("Frame must have positive width and height")
         with self._cond:
@@ -81,13 +89,18 @@ class FrameMailbox:
             if self._retired_to_free:
                 retired = self._retired_to_free
                 self._retired_to_free = []
+            if retired is None:
+                if self._closed:
+                    return None
+                if self._spec == (shape, dtype):
+                    return self._write_slot
         if retired is not None:
             self._ReleaseSlots(retired)
-        with self._cond:
-            if self._closed:
-                return None
-            if self._spec == (shape, dtype):
-                return self._write_slot
+            with self._cond:
+                if self._closed:
+                    return None
+                if self._spec == (shape, dtype):
+                    return self._write_slot
 
         slots = self._AllocateTriplet(shape, dtype)
         with self._cond:
@@ -125,7 +138,7 @@ class FrameMailbox:
                 self._dropped_count += 1
             self._write_slot, self._ready_slot = self._ready_slot, self._write_slot
             self._has_new_frame = True
-            self._cond.notify_all()
+            self._cond.notify()
             return True
 
     def PublishFrame(self, frame, width=None, height=None):
@@ -142,9 +155,37 @@ class FrameMailbox:
         np.copyto(slot.frame, frame)
         return self.CommitWriteSlot(slot)
 
-    def Pop(self, timeout=None):
+    def _CompleteLocked(self, slot):
+        if not self._in_flight or slot is not self._read_slot:
+            raise RuntimeError("Frame completion does not match active reader")
+        self._in_flight = False
+        if self._closed:
+            # Queue completed readers for the owner waiting in teardown.
+            self._retired_to_free.append(slot)
+            if self._spare_read_slot is not None:
+                self._retired_to_free.append(self._spare_read_slot)
+            self._read_slot = self._spare_read_slot = None
+            self._cond.notify_all()
+        elif slot._retired:
+            self._retired_to_free.append(slot)
+            self._read_slot = self._spare_read_slot
+            self._spare_read_slot = None
+
+    def CompleteAndPop(self, previous_slot=None, timeout=None):
         with self._cond:
-            self._cond.wait_for(lambda: self._closed or self._has_new_frame, timeout)
+            if previous_slot is not None:
+                self._CompleteLocked(previous_slot)
+            if not (self._closed or self._has_new_frame):
+                if timeout is None:
+                    while not (self._closed or self._has_new_frame):
+                        self._cond.wait()
+                elif timeout > 0:
+                    deadline = time.monotonic() + timeout
+                    while not (self._closed or self._has_new_frame):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        self._cond.wait(remaining)
             if self._closed or not self._has_new_frame:
                 return None
             if self._in_flight:
@@ -154,22 +195,12 @@ class FrameMailbox:
             self._in_flight = True
             return self._read_slot
 
+    def Pop(self, timeout=None):
+        return self.CompleteAndPop(None, timeout=timeout)
+
     def Complete(self, slot):
         with self._cond:
-            if not self._in_flight or slot is not self._read_slot:
-                raise RuntimeError("Frame completion does not match active reader")
-            self._in_flight = False
-            if self._closed:
-                # Queue completed readers for the owner waiting in teardown.
-                self._retired_to_free.append(slot)
-                if self._spare_read_slot is not None:
-                    self._retired_to_free.append(self._spare_read_slot)
-                self._read_slot = self._spare_read_slot = None
-            elif slot._retired:
-                self._retired_to_free.append(slot)
-                self._read_slot = self._spare_read_slot
-                self._spare_read_slot = None
-            self._cond.notify_all()
+            self._CompleteLocked(slot)
 
     def Close(self):
         with self._cond:

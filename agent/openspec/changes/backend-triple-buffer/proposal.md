@@ -1,5 +1,7 @@
 # Proposal: Triple-Buffer Capture Pipeline, Zero-Copy BitBlt, and Observability (Milestone A)
 
+Status: Implemented on `develop` (Milestone A commit `d34c283`; post-A/B `CaptureBase` unification and single-lock steady-state polish applied).
+
 ## Why
 
 Milestone 5 (`backend-threading-config`) separated capture and recognition onto two threads, but the live-capture hotfix (`a8c5e78` / `1210021`) reverted `FrameMailbox` to a 1-slot synchronous rendezvous (`PublishFrame` blocks until `MainLoop` calls `Complete`) in order to avoid per-frame `frame.copy()` heap allocation storms. That pragmatic compromise left four concrete limitations:
