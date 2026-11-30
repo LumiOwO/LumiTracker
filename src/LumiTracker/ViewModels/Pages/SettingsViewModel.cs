@@ -308,13 +308,15 @@ namespace LumiTracker.ViewModels.Pages
         {
             if (ConnectState == EOBConnectState.None) return;
 
-            Application.Current.Dispatcher.Invoke(async () =>
+            Application.Current.Dispatcher.InvokeAsync(async () =>
             {
+                if (ConnectState == EOBConnectState.None) return;
                 ConnectState = EOBConnectState.Failed;
                 // Try to reconnect
                 do
                 {
                     await Task.Delay(500);
+                    if (ConnectState == EOBConnectState.None) return;
                     Configuration.Logger.LogError("Server disconnected, try to reconnect...");
                     await OnConnectToOBServer(EOBConnectState.Reconnecting);
                 } while (ConnectState != EOBConnectState.Connected && ConnectState != EOBConnectState.None);

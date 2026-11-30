@@ -25,7 +25,7 @@ from watcher.capture.base import IFrameSource
 from watcher.pacer import FramePacer
 from watcher.capture.bit_blt import BitBlt
 from watcher.main_loop import CapturePipeline
-from watcher.mailbox import FrameMailbox
+from watcher.mailbox import FrameMailbox, FramePacket
 from watcher.capture.synthetic import SyntheticFrameSource
 from watcher.capture.windows_capture import WindowsCapture
 from watcher.context import RuntimeContext
@@ -75,6 +75,14 @@ class ControlledSource(IFrameSource):
 
 
 class MailboxSessionTests(unittest.TestCase):
+    def TestTimeoutIsDistinctFromClosedMailbox(self):
+        mailbox = FrameMailbox()
+        with self.assertRaises(TimeoutError):
+            mailbox.Pop(timeout=0)
+        self.assertFalse(mailbox.closed)
+        mailbox.Close()
+        self.assertIsNone(mailbox.Pop(timeout=0))
+
     def TestCaptureRequestDuringFrameIsAppliedToNextAdmittedFrame(self):
         writer = ProtocolWriter(SID, RecordingStream())
         manager = FakeManager()
@@ -275,6 +283,55 @@ class MailboxSessionTests(unittest.TestCase):
             writer.Close()
 
 class AsyncWriterTests(unittest.TestCase):
+    def TestStartupDiagnosticsWaitForReadyAndRemainBounded(self):
+        stream = RecordingStream()
+        writer = ProtocolWriter(SID, stream, async_writer=True, max_disposable=2,
+                                defer_diagnostics_until_ready=True)
+        try:
+            for index in range(10):
+                writer.Write("diagnostic", {"level": "WARNING", "info": str(index)})
+            self.assertFalse(writer.Flush(.01))
+            self.assertEqual(stream.messages, [])
+            self.assertEqual(writer.dropped_diagnostics, 8)
+            writer.Write("lifecycle", {"event": "ready"})
+            self.assertTrue(writer.Flush())
+            self.assertEqual([item["seq"] for item in stream.messages], [1, 2, 3])
+            self.assertEqual(stream.messages[0]["payload"]["event"], "ready")
+            self.assertEqual([item["payload"]["info"] for item in stream.messages[1:]], ["8", "9"])
+        finally:
+            self.assertTrue(writer.Close())
+
+    def TestStartupFatalOrCloseDoesNotWaitForReady(self):
+        for fatal in (False, True):
+            with self.subTest(fatal=fatal):
+                stream = RecordingStream()
+                writer = ProtocolWriter(SID, stream, async_writer=True, defer_diagnostics_until_ready=True)
+                writer.Write("diagnostic", {"info": "initializing"})
+                if fatal:
+                    writer.Write("lifecycle", {"event": "error", "fatal": True},
+                                 error={"code": "INTERNAL_ERROR", "message": "database unavailable"})
+                self.assertTrue(writer.Close(timeout=1))
+                self.assertFalse(writer.thread.is_alive())
+                self.assertEqual(len(stream.messages), int(fatal))
+                if fatal:
+                    self.assertEqual(stream.messages[0]["seq"], 1)
+                    self.assertEqual(stream.messages[0]["payload"]["event"], "error")
+
+    def TestStartupWriterFailureReleasesDeferredDiagnostics(self):
+        stream = GatedStream(broken=True)
+        writer = ProtocolWriter(SID, stream, async_writer=True, defer_diagnostics_until_ready=True)
+        try:
+            writer.Write("diagnostic", {"info": "initializing"})
+            writer.Write("lifecycle", {"event": "ready"})
+            self.assertTrue(stream.entered.wait(1))
+            stream.release.set()
+            self.assertFalse(writer.Flush())
+            self.assertEqual(writer.state, "FAILED")
+        finally:
+            stream.release.set()
+            self.assertFalse(writer.Close())
+            self.assertFalse(writer.thread.is_alive())
+
     def TestDropOldestPriorityContiguousSequencesAndWatermark(self):
         stream = GatedStream()
         writer = ProtocolWriter(SID, stream, async_writer=True, max_disposable=2)
@@ -598,10 +655,9 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual([op for op in manager.operations if op[0] == "resize"],
                          [("resize", 3, 2), ("resize", 5, 4)])
 
-    def TestWgcPacesPausedAndRejectedFramesButNotDuplicates(self):
+    def TestWgcBacksOffOnlyRejectedFrames(self):
         source = WindowsCapture(False)
         waits = []
-        source._pacer = SimpleNamespace(WaitRemaining=lambda elapsed, stop: waits.append(stop))
         writer = ProtocolWriter(SID, RecordingStream())
         manager = FakeManager()
         session = SessionController(manager, writer)
@@ -612,12 +668,15 @@ class CaptureTests(unittest.TestCase):
         pixels = np.ones((3, 4, 4), np.uint8)
         control = SimpleNamespace(stop=lambda: None)
         try:
-            for _ in range(2):
-                frame = SimpleNamespace(width=4, height=3,
-                    crop=lambda *args: SimpleNamespace(frame_buffer=pixels))
-                source.on_frame_arrived(frame, control)
-                source.on_frame_arrived(frame, control)
-            self.assertEqual(waits, [source._stop, source._stop])
+            with patch.object(source._stop, "wait", side_effect=waits.append):
+                for _ in range(2):
+                    frame = SimpleNamespace(width=4, height=3,
+                        crop=lambda *args: SimpleNamespace(frame_buffer=pixels))
+                    source.on_frame_arrived(frame, control)
+                    source.on_frame_arrived(frame, control)
+            self.assertEqual(len(waits), 1)
+            self.assertGreater(waits[0], 0)
+            self.assertLessEqual(waits[0], source.frame_interval)
             self.assertEqual(manager.frames, [])
             self.assertEqual(session.last_frame, 0)
         finally:
@@ -780,6 +839,7 @@ class CaptureTests(unittest.TestCase):
             pacer = FramePacer(1)
             start = time.monotonic()
             pacer.WaitRemaining(0, event)
+            pacer.WaitUntil(time.perf_counter() + 1, event)
             self.assertLess(time.monotonic() - start, .1)
             pacer.Close()
             pacer.Close()
@@ -799,16 +859,16 @@ class CaptureTests(unittest.TestCase):
                 source._owner = threading.current_thread()
             source.OnStart = on_start
             source.OnClosed = lambda: closed.append(threading.current_thread().name)
-            with patch.object(FramePacer, "WaitRemaining") as wait:
+            with patch.object(source._stop, "wait") as wait:
                 worker = threading.Thread(target=source.Start, args=(0, frames.append, None), name="backend-capture")
                 worker.start()
                 worker.join(1)
             self.assertEqual(len(frames), 1)
             self.assertEqual(polls, ["backend-capture"] * 4)
             self.assertEqual(closed, ["backend-capture"])
-            self.assertEqual(wait.call_count, 3)
-            self.assertEqual((begin.call_count, end.call_count), (1, 1))
-            self.assertTrue(all(call.args[1] is source._stop for call in wait.call_args_list))
+            self.assertEqual(wait.call_count, 2)
+            self.assertEqual((begin.call_count, end.call_count), (0, 0))
+            self.assertTrue(all(0 < call.args[0] <= source.frame_interval for call in wait.call_args_list))
         source = BitBlt()
         release, entered = threading.Event(), threading.Event()
         def hold():
@@ -826,7 +886,7 @@ class CaptureTests(unittest.TestCase):
             worker.join(1)
             close.assert_called_once()
 
-    def TestBitBltInlineRecognitionHasOneBalancedLease(self):
+    def TestBitBltPipelineHasOneBalancedLease(self):
         source = BitBlt()
         source.OnStart = lambda hwnd: setattr(source, "_owner", threading.current_thread())
         source.OnClosed = lambda: None
@@ -882,7 +942,7 @@ class CaptureTests(unittest.TestCase):
                         session.Stop("command")
                 worker.join(1.5)
                 self.assertFalse(worker.is_alive())
-                self.assertEqual((begin.call_count, end.call_count), (0, 0))
+                self.assertEqual((begin.call_count, end.call_count), (1, 1))
             if outcome == "timeout":
                 self.assertIsNone(source.closed_thread)
                 self.assertIsInstance(errors[0], TimeoutError)
@@ -896,9 +956,9 @@ class CaptureTests(unittest.TestCase):
             self.assertTrue(writer.Close())
             self.assertTrue(session.stopped.is_set())
 
-    def TestWgcCallbackPacingAt24And144Presentations(self):
+    def TestMainLoopPacesFreshFramesWithoutCatchUpOrIdleDetectorTicks(self):
         from datetime import datetime
-        for rate in (24, 144):
+        for rate, recognition_time in ((24, 0), (144, 0), (144, .035)):
             current = [0.0]
             clock = SimpleNamespace(PerfCounter=lambda: current[0], Now=lambda: datetime(2020, 1, 1))
             payloads = []
@@ -911,53 +971,170 @@ class CaptureTests(unittest.TestCase):
             manager.tasks = []
             writer = ProtocolWriter(SID, RecordingStream())
             session = SessionController(manager, writer)
-            source = WindowsCapture(False, ctx=ctx)
-            source.GetClientRect = lambda: ((0, 0, 640, 360), (0, 0))
-            source_control = SimpleNamespace(stop=lambda: None)
+            pipeline = CapturePipeline(ControlledSource(), session)
             pixels = np.zeros((360, 640, 4), np.uint8)
-            callbacks = []
-            def capture():
-                next_frame = 0
-                while current[0] < 2.0:
-                    current[0] = max(current[0], next_frame)
-                    next_frame = current[0] + 1.0 / rate
-                    callbacks.append(current[0])
-                    frame = SimpleNamespace(width=640, height=360,
-                        crop=lambda *args: SimpleNamespace(frame_buffer=pixels))
-                    source.on_frame_arrived(frame, source_control)
-                    source.on_frame_arrived(frame, source_control)
-            source.capture = SimpleNamespace(start=capture)
-            source.on_frame = session.OnLiveFrameArrived
-            def wait(pacer, elapsed, stop_event):
-                current[0] += max(0, pacer.frame_interval - elapsed)
-            with patch.object(FramePacer, "WaitRemaining", wait), \
-                    patch("watcher.capture.windows_capture.time.perf_counter", clock.PerfCounter):
-                source.MainLoop()
+            deliveries, completions, maintenance = [], [], []
+            next_delivery = [0.0]
+            def pop(timeout):
+                if current[0] >= 2.5:
+                    return None
+                available = next_delivery[0] if current[0] < 2 else 3
+                if available > current[0] + timeout:
+                    current[0] += timeout
+                    raise TimeoutError()
+                current[0] = max(current[0], available)
+                deliveries.append(current[0])
+                return FramePacket(pixels, 640, 360, len(deliveries), current[0])
+            def complete(packet):
+                self.assertIs(packet.frame, pixels)
+                completions.append(packet.generation)
+                next_delivery[0] = current[0] + 1 / rate
+            recognize = session.OnPacketArrived
+            def process(packet):
+                result = recognize(packet)
+                current[0] += recognition_time
+                return result
+            def wait(pacer, deadline, stop_event):
+                current[0] = max(current[0], deadline)
+            with patch.object(FramePacer, "WaitUntil", wait), \
+                    patch("watcher.main_loop.time.perf_counter", clock.PerfCounter), \
+                    patch.object(pipeline.mailbox, "Pop", side_effect=pop), \
+                    patch.object(pipeline.mailbox, "Complete", side_effect=complete), \
+                    patch.object(pipeline, "Maintain", side_effect=maintenance.append), \
+                    patch.object(session, "OnPacketArrived", side_effect=process):
+                pipeline.MainLoop()
             fps = [float(data["fps"]) for data in payloads if data.get("type") == "LogFps"]
             self.assertGreater(len(fps), 10)
-            expected = min(rate, 50)
+            expected = min(1 / (1 / rate + recognition_time), 50)
             self.assertAlmostEqual(sum(fps[1:]) / len(fps[1:]), expected, delta=expected * .05)
-            self.assertLessEqual(len(callbacks), 102)
-            self.assertEqual(session.last_frame, len(callbacks))
-            before = len(fps)
-            current[0] += 5
-            self.assertEqual(len([data for data in payloads if data.get("type") == "LogFps"]), before)
+            self.assertTrue(all(b - a >= .02 - 1e-9 for a, b in zip(deliveries, deliveries[1:])))
+            self.assertEqual(completions, list(range(1, len(deliveries) + 1)))
+            self.assertEqual(session.last_frame, len(deliveries))
+            self.assertTrue(any(t > 2.2 for t in maintenance))
+            self.assertTrue(all(t < 2.1 for t in deliveries))
             session.Stop("source_closed")
-            source.Close()
+            writer.Close()
+
+    def TestIdleCaptureMaintainsDiagnosticsAndHandlesCommands(self):
+        source = ControlledSource()
+        stream = RecordingStream()
+        writer = ProtocolWriter(SID, stream, async_writer=True)
+        manager = FakeManager()
+        manager.ctx = RuntimeContext(cfg=config.LoadConfig(overrides={"DEBUG": True, "LOG_INTERVAL": .1}),
+                                     event_sink=writer, db=fake_database())
+        session = SessionController(manager, writer, source=source)
+        pipeline = CapturePipeline(source, session)
+        session.Start()
+        errors = []
+        def run():
+            try:
+                pipeline.Run()
+            except Exception as exc:
+                errors.append(exc)
+        worker = threading.Thread(target=run)
+        worker.start()
+        try:
+            self.assertTrue(source.started.wait(1))
+            stream.Wait(lambda messages: any(m["payload"].get("info") == "LiveCaptureTiming" for m in messages))
+            with socket.create_connection(("127.0.0.1", session.server.port), timeout=1) as conn:
+                for name in ("status", "pause", "resume", "stop"):
+                    conn.sendall((command(name).Encode() + "\n").encode("utf-8"))
+                    stream.Wait(lambda messages: any(m["kind"] == "ack" and m["request_id"] == name
+                                and m["payload"]["stage"] in {"applied", "completed"} for m in messages))
+            worker.join(1.5)
+            self.assertFalse(worker.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(manager.frames, [])
+            self.assertFalse(any(m["kind"] == "telemetry" for m in stream.messages))
+        finally:
+            session.Close()
+            worker.join(2)
+            self.assertTrue(writer.Close())
+
+    def TestPacingLeavesPendingFrameCancellableAndServicesMaintenance(self):
+        source = ControlledSource()
+        writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
+        manager = FakeManager()
+        manager.ctx = RuntimeContext(cfg=config.LoadConfig(overrides={"frame_limit": 1}), db=fake_database())
+        session = SessionController(manager, writer, source=source)
+        pipeline = CapturePipeline(source, session)
+        pixels = np.zeros((2, 3, 4), np.uint8)
+        maintained = threading.Event()
+        pipeline.Maintain = lambda now: maintained.set()
+        def capture(hwnd, publish, resize):
+            publish(pixels)
+            publish(pixels)
+        source.Start = capture
+        errors = []
+        def run():
+            try:
+                pipeline.Run()
+            except Exception as exc:
+                errors.append(exc)
+        worker = threading.Thread(target=run)
+        worker.start()
+        try:
+            self.assertTrue(maintained.wait(1))
+            self.assertEqual(session.last_frame, 1)
+            self.assertEqual(pipeline.mailbox.generation, 2)
+            self.assertIs(manager.frames[0], pixels)
+            session.Stop("command")
+            worker.join(.5)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(pipeline.thread.is_alive())
+            self.assertEqual(errors, [])
+            self.assertEqual(session.last_frame, 1)
+        finally:
+            session.Close()
+            worker.join(2)
             writer.Close()
 
 
 class EntrypointTests(unittest.TestCase):
+    def TestRecoverableDpiAndConfigWarningsFollowReady(self):
+        from watcher.protocol.schema import InitConfig
+        with workspace() as root:
+            user = root / "user.json"
+            user.write_text('{"DEBUG":true,"frame_limit":-1}', encoding="utf-8")
+            params = InitConfig(1, "YuanShen", "BitBlt", session_id=SID, user_config_path=str(user))
+            database = fake_database()
+            database.Load = lambda: None
+            database.Close = lambda: None
+            context_type = RuntimeContext
+            def context(**kwargs):
+                return context_type(db=database, **kwargs)
+            def fail_dpi(value):
+                raise OSError("DPI setup failed")
+            stream = RecordingStream()
+            writer = ProtocolWriter(SID, stream, async_writer=True, defer_diagnostics_until_ready=True)
+            source = SyntheticFrameSource(frames=[])
+            source.OnStart = lambda hwnd: self.assertTrue(writer.Flush())
+            try:
+                with patch("watcher.context.RuntimeContext", side_effect=context), \
+                        patch("watcher.window_watcher.ctypes.windll",
+                              SimpleNamespace(shcore=SimpleNamespace(SetProcessDpiAwareness=fail_dpi))):
+                    self.assertTrue(WindowWatcher().Run(params, source, writer))
+                self.assertTrue(writer.Flush())
+                self.assertEqual(stream.messages[0]["payload"]["event"], "ready")
+                self.assertEqual(stream.messages[0]["seq"], 1)
+                diagnostics = [item["payload"].get("info", "") for item in stream.messages if item["kind"] == "diagnostic"]
+                self.assertTrue(any("frame_limit" in text for text in diagnostics))
+                self.assertTrue(any("DPI setup failed" in text for text in diagnostics))
+            finally:
+                self.assertTrue(writer.Close())
+
     def TestStartupFailureExactlyOnceAndCloseFailureExitCode(self):
         with workspace() as root:
             init = root / "init.json"
             init.write_text(json.dumps(dict(hwnd=0, client_type="YuanShen", capture_type="Synthetic", session_id=SID)), encoding="utf-8")
             stream = RecordingStream()
-            writer = ProtocolWriter(SID, stream, async_writer=True)
+            writer = ProtocolWriter(SID, stream, async_writer=True, defer_diagnostics_until_ready=True)
             with patch("watcher.window_watcher.ProtocolWriter", return_value=writer), \
                     patch("watcher.db.CardDatabase.Load", side_effect=ValueError("Missing database")):
                 self.assertEqual(main([str(init)]), 1)
             self.assertEqual(len([message for message in stream.messages if message["payload"].get("event") == "error"]), 1)
+            self.assertFalse(any(message["payload"].get("event") == "ready" for message in stream.messages))
+            self.assertEqual(stream.messages[0]["seq"], 1)
             writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
             with patch("watcher.window_watcher.ProtocolWriter", return_value=writer), \
                     patch.object(WindowWatcher, "Run", return_value=True), patch.object(writer, "Close", return_value=False):

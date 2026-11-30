@@ -46,11 +46,14 @@ class FrameMailbox:
             return not self._closed
 
     def Pop(self, timeout=None):
+        """Return None only on close; an expired wait raises TimeoutError."""
         with self._condition:
             ready = self._condition.wait_for(
                 lambda: self._closed or (self._packet is not None and not self._taken), timeout)
-            if self._closed or not ready:
+            if self._closed:
                 return None
+            if not ready:
+                raise TimeoutError("No frame arrived before the mailbox deadline")
             self._taken = True
             return self._packet
 

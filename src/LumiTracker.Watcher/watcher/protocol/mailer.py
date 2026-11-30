@@ -12,7 +12,8 @@ from .schema import Envelope, MAX_FRAME_BYTES, ProtocolError, monotonic_ms
 
 class ProtocolWriter:
     def __init__(self, session_id, stream=None, clock=None, async_writer=False,
-                 max_reliable=512, max_disposable=256, reliable_timeout=0.5, on_failure=None):
+                 max_reliable=512, max_disposable=256, reliable_timeout=0.5, on_failure=None,
+                 defer_diagnostics_until_ready=False):
         if max_reliable < 1 or max_disposable < 1 or reliable_timeout < 0:
             raise ValueError("Invalid writer capacity or timeout")
         self.session_id = session_id
@@ -21,6 +22,9 @@ class ProtocolWriter:
         self.lock = threading.RLock()
         self.condition = threading.Condition(self.lock)
         self.async_writer = async_writer
+        if defer_diagnostics_until_ready and not async_writer:
+            raise ValueError("Startup diagnostic deferral requires an asynchronous writer")
+        self._ready_serialized = not defer_diagnostics_until_ready
         self.max_reliable = max_reliable
         self.max_disposable = max_disposable
         self.reliable_timeout = reliable_timeout
@@ -165,7 +169,8 @@ class ProtocolWriter:
     def _Drain(self):
         while True:
             with self.condition:
-                self.condition.wait_for(lambda: self.state != "OPEN" or self._reliable or self._disposable)
+                self.condition.wait_for(lambda: self.state != "OPEN" or self._reliable
+                                        or (self._ready_serialized and self._disposable))
                 if self.state == "FAILED":
                     return
                 queue = self._reliable if self._reliable else self._disposable
@@ -194,6 +199,8 @@ class ProtocolWriter:
                 return
             with self.condition:
                 self._pending.discard(token)
+                if envelope.kind == "lifecycle" and envelope.payload.get("event") == "ready":
+                    self._ready_serialized = True
                 if envelope.kind == "lifecycle" and (envelope.payload.get("event") == "stopped"
                         or (envelope.payload.get("event") == "error" and envelope.payload.get("fatal") is True)):
                     self._terminal = True

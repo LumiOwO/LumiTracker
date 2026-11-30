@@ -10,7 +10,6 @@ import numpy as np
 
 from ..config import cfg, override, LogWarning
 from .base import CaptureBase
-from ..pacer import FramePacer
 from ..clock import FrameTimings
 
 
@@ -65,26 +64,27 @@ class BitBlt(CaptureBase):
 
     @override
     def MainLoop(self):
-        with FramePacer(1.0 / self.frame_interval) as pacer:
-            while not self._stop.is_set():
-                start_time = time.perf_counter()
-                self.BeforeFrameArrived()
-                frame_buffer, status = self.CaptureWindow()
-                captured = time.perf_counter()
-                self.timings.Add("capture", captured - start_time)
-                if status == BitBlt.SUCCESS:
-                    self.OnFrameArrived(frame_buffer)
-                    self.timings.Add("handoff", time.perf_counter() - captured)
-                elif status == BitBlt.FAILED:
-                    break
-                elif status != BitBlt.MINIMIZED:
-                    raise NotImplementedError()
+        while not self._stop.is_set():
+            start_time = time.perf_counter()
+            self.BeforeFrameArrived()
+            frame_buffer, status = self.CaptureWindow()
+            captured = time.perf_counter()
+            self.timings.Add("capture", captured - start_time)
+            if status == BitBlt.SUCCESS:
+                self.OnFrameArrived(frame_buffer)
+                self.timings.Add("handoff", time.perf_counter() - captured)
+            elif status == BitBlt.FAILED:
+                break
+            elif status == BitBlt.MINIMIZED:
+                # No packet reaches MainLoop while minimized, so back off here.
                 before_wait = time.perf_counter()
-                elapsed = before_wait - start_time
-                self.timings.Add("pacing_requested", max(0, self.frame_interval - elapsed))
-                pacer.WaitRemaining(elapsed, self._stop)
-                self.timings.Add("pacing_actual", time.perf_counter() - before_wait)
-                self.timings.Report(size=[self.width, self.height])
+                remaining = max(0, self.frame_interval - (before_wait - start_time))
+                self.timings.Add("backoff_requested", remaining)
+                self._stop.wait(remaining)
+                self.timings.Add("backoff_actual", time.perf_counter() - before_wait)
+            else:
+                raise NotImplementedError()
+            self.timings.Report(size=[self.width, self.height])
     
     @override
     def OnResize(self, width, height):

@@ -37,7 +37,8 @@ class WindowWatcher:
         from .capture.synthetic import SyntheticFrameSource
 
         owns_writer = writer is None
-        writer = ProtocolWriter(params.session_id, async_writer=True) if owns_writer else writer
+        writer = ProtocolWriter(params.session_id, async_writer=True,
+                                defer_diagnostics_until_ready=True) if owns_writer else writer
         ctx = None
         drained = True
         SetLogListener(writer.Receive, suppress_logging=True)
@@ -61,12 +62,12 @@ class WindowWatcher:
                 else:
                     capture = SyntheticFrameSource(ctx=ctx)
             self.capture = capture
-            ctx.LogDebug(info="LiveCaptureStart", source=type(capture).__name__,
-                         frame_limit=ctx.cfg.frame_limit, session_mode=params.session_mode)
             self.session = SessionController(manager, writer, params.session_mode, capture)
             if not isinstance(capture, SyntheticFrameSource) and params.session_mode != "replay":
                 self.pipeline = CapturePipeline(capture, self.session)
             self.session.Start(params.port)
+            ctx.LogDebug(info="LiveCaptureStart", source=type(capture).__name__,
+                         frame_limit=ctx.cfg.frame_limit, session_mode=params.session_mode)
             if self.pipeline is None:
                 capture.Start(params.hwnd, self.session.OnFrameArrived, self.session.Resize)
                 self.session.Stop("source_closed")
@@ -124,7 +125,7 @@ def main(argv=None):
         if len(argv) != 1:
             raise ValueError("Expected the init.json path")
         params = InitConfig.Load(argv[0])
-        writer = ProtocolWriter(params.session_id, async_writer=True)
+        writer = ProtocolWriter(params.session_id, async_writer=True, defer_diagnostics_until_ready=True)
         if not watcher.Run(params, writer=writer):
             result = 1
     except Exception as exc:

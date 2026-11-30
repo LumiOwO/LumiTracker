@@ -62,3 +62,21 @@ Operating Roles: `Gemini 4 Neon xHigh` (Lead Architect / Integrator / Final Gate
 - [x] Keep capture changes separate from client changes, including hidden Video mode; retain log diagnostics without adding UI hint text.
 - [ ] After the maintainer builds: verify Video default/override persistence, Video-to-game/cloud switching, one restart per change, effective-source logs and Capture Test output.
 - [ ] Deferred: isolate the PotPlayer/WGC 2K callback-gap slowdown using the spec's controlled comparisons. Root cause remains unproven.
+
+## Final review corrections (2026-11-30)
+
+- [x] Implement committed-version hotfix activation, legacy package-identity idempotence and predecessor regression coverage.
+- [x] Separate orderly exit forwarding from client retirement; add bounded OB drain and Main composition/loopback regression sources.
+- [x] Defer production startup diagnostics until ready; cover configuration/DPI warnings, fatal initialization and close/failure paths.
+- [x] Record accepted real-Genshin/UI evidence and correct release documentation without changing capture topology or UI wording.
+- [ ] Maintainer: compile Debug/Release and run focused regressions plus the complete gate with an explicit verified develop baseline.
+- [ ] Revalidate final match persistence, final OB receipt, switching and capture lifecycle scenarios after these fixes.
+- [ ] Complete isolated package/extraction/resource checks, actual installer compilation and previous-version/hotfix/rollback acceptance.
+
+## MainLoop scheduling follow-up (2026-11-30)
+
+- [x] Move normal-frame pacing and its timer lease into MainLoop; retain adapter no-frame backoff.
+- [x] Service maintenance on timed waits without stale-frame recognition or synthetic FPS ticks.
+- [x] Preserve one borrowed frame, cancellation and independent command/message workers.
+- [x] Run focused Python threading and protocol checks; review the full unstaged source diff.
+- [ ] Maintainer: verify live frame age, useful FPS, pause/step/stop and resize/minimize behavior after rebuilding.

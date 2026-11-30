@@ -7,6 +7,32 @@ namespace LumiTracker.Tests.Updating;
 public sealed class ReleaseInstallerTests
 {
     [Theory]
+    [InlineData("AfterMove")]
+    [InlineData("BeforeLauncherCopy")]
+    [InlineData("BeforeIniSwap")]
+    public async Task FailedStaleProcessHotfixPreservesCommittedAndRunningInstallations(string failureStep)
+    {
+        using var workspace = new UpdateWorkspace("1.3.14");
+        workspace.AddInstallation("1.3.15");
+        File.WriteAllText(workspace.Paths.IniFilePath,
+            "[Application]\nVersion = 1.3.15\nPatch = previous\nAssets = assets\nPython = python\n");
+        File.WriteAllText(workspace.Paths.IniFilePath + ".bak", "[Application]\nVersion = 1.3.14\n");
+        var package = workspace.Package();
+        var before = UpdateWorkspace.Snapshot(workspace.Root);
+        var installer = new ReleaseInstaller(workspace.Paths, beforeStep: step =>
+        {
+            if (step == failureStep) throw new IOException("Injected hotfix activation failure.");
+        });
+        var committed = AppVersion.Parse("1.3.15");
+        var target = AppVersion.Parse("1.3.15-Patch1");
+        string staging = await installer.StageAsync(committed, target, [package],
+            reuseAppDir: Path.Combine(workspace.Root, "LumiTrackerApp-1.3.15"));
+        Assert.Throws<IOException>(() => installer.Activate(staging, committed, target, workspace.Ids));
+        Assert.Equal(before.OrderBy(x => x.Key), UpdateWorkspace.Snapshot(workspace.Root).OrderBy(x => x.Key));
+        Assert.False(Directory.Exists(Path.Combine(workspace.Root, "LumiTrackerApp-1.3.15-Patch1")));
+    }
+
+    [Theory]
     [InlineData("1.3.14", "1.3.15", "1.3.15")]
     [InlineData("1.3.14", "1.3.15-Beta1", "1.3.15-Beta1")]
     [InlineData("1.3.14", "1.3.15-Patch1", "1.3.15")]

@@ -4,7 +4,6 @@ from windows_capture import Frame, InternalCaptureControl
 import time
 from ..config import override, LogDebug
 from .base import CaptureBase
-from ..pacer import FramePacer
 from ..clock import FrameTimings
 
 class WindowsCapture(CaptureBase):
@@ -23,7 +22,6 @@ class WindowsCapture(CaptureBase):
 
         self._last_wgc_frame = None
         self._callback_error = None
-        self._pacer = None
         self._prev_frame_time = time.perf_counter()
         self.timings = FrameTimings(ctx, "WindowsCapture")
 
@@ -45,14 +43,11 @@ class WindowsCapture(CaptureBase):
     @override
     def MainLoop(self):
         try:
-            with FramePacer(1.0 / self.frame_interval) as pacer:
-                self._pacer = pacer
-                self._prev_frame_time = time.perf_counter()
-                self.capture.start()
+            self._prev_frame_time = time.perf_counter()
+            self.capture.start()
             if self._callback_error is not None:
                 raise self._callback_error
         finally:
-            self._pacer = None
             self.RequestStop()
 
     @override
@@ -76,6 +71,7 @@ class WindowsCapture(CaptureBase):
     # Called Every Time A New Frame Is Available
     def on_frame_arrived(self, frame: Frame, capture_control: InternalCaptureControl):
         unique_frame = False
+        rejected_crop = False
         started = time.perf_counter()
         try:
             if self._stop.is_set():
@@ -95,6 +91,7 @@ class WindowsCapture(CaptureBase):
                 # Reset cached size so the next frame refreshes GetClientRect() after transient resize/restore.
                 self.window_size = (0, 0)
                 self.timings.Count("rejected_crops")
+                rejected_crop = True
                 return
             cropped = frame.crop(left, top, right, bottom)
             prepared = time.perf_counter()
@@ -107,14 +104,14 @@ class WindowsCapture(CaptureBase):
                 self._callback_error = exc
             self.RequestStop()
         finally:
-            if unique_frame and self._pacer is not None:
+            if rejected_crop:
                 before_wait = time.perf_counter()
-                elapsed = before_wait - self._prev_frame_time
-                self.timings.Add("pacing_requested", max(0, self.frame_interval - elapsed))
-                self._pacer.WaitRemaining(elapsed, self._stop)
-                self._prev_frame_time = time.perf_counter()
-                self.timings.Add("pacing_actual", self._prev_frame_time - before_wait)
+                remaining = max(0, self.frame_interval - (before_wait - started))
+                self.timings.Add("backoff_requested", remaining)
+                self._stop.wait(remaining)
+                self.timings.Add("backoff_actual", time.perf_counter() - before_wait)
             if unique_frame:
+                self._prev_frame_time = time.perf_counter()
                 self.timings.Count("unique_callbacks")
                 self.timings.Report(size=list(self.client_size))
             if self._stop.is_set():

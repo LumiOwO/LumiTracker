@@ -64,7 +64,7 @@ namespace LumiTracker.Models
         {
             Opacity = (Count == 0) ? 0.3 : 1.0;
 
-            if (Parent != null) 
+            if (Parent != null)
             {
                 OperationIndex = Parent.OperationCount + 1;
                 NotifiedTime = DateTime.Now;

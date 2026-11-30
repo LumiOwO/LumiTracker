@@ -116,12 +116,19 @@ Current limitations to check:
 - The packager rejects zero or ambiguous `LumiTrackerApp*` directories. Use `--version <version>` to select exactly `LumiTrackerApp-<version>`. Version parsing uses the basename, so hyphenated worktree paths are supported.
 - Old artifacts can remain in `publish/`. Their presence alone does not show that the current run succeeded.
 - `--repo-root` defaults to the packager's repository root and locates `cicd/packaging/setup.iss`; it is independent of the staging directory. `--python-baseline` accepts any concrete file path.
-- The card updater has no transactional rollback, and the release workflow has no comprehensive automated artifact/acceptance verification.
+- Card-data updates restore CSV/art changes after reported Python failures; this is not recovery from process termination or power loss. Application updates restore pre-commit installation state after handled failures. Packaging checks do not replace actual installer and human upgrade/rollback acceptance.
 - Database debug modes use legacy local fixtures. Follow the card guide's debug-setting handling rather than treating generation as a read-only test.
 
 ## Manual Upload and Client Expectations
 
-The maintainer confirmed upload is currently manual. The following mapping is read from [UpdateService.cs](../src/LumiTracker/Services/UpdateService.cs); it is not a verification of live hosted releases.
+The maintainer confirmed upload is currently manual. The following mapping is read from [UpdateService.cs](../src/LumiTracker.UI/Services/UpdateService.cs) and Core's update feed provider; it is not a verification of live hosted releases.
+
+Update activation uses the verified committed INI version under the installation
+lock, while separately protecting the actual running directory. A stale running
+process applying a same-base hotfix must preserve the committed predecessor and
+its backup INI. Legacy cross-base directory naming remains compatible; validated
+package identities prevent reinstalling an identical hotfix whose INI omits the
+patch suffix. Exercise these cases with packaged updates before release.
 
 | Channel | Latest release metadata | Update ZIP location |
 | --- | --- | --- |

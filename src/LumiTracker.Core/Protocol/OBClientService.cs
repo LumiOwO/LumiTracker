@@ -4,6 +4,7 @@ using Microsoft.Extensions.Logging;
 using System.IO;
 using System.Net.Sockets;
 using System.Threading.Channels;
+using System.Diagnostics;
 
 namespace LumiTracker.Core.Protocol
 {
@@ -21,6 +22,8 @@ namespace LumiTracker.Core.Protocol
         private Task? writer;
         private Task? monitor;
         private int closed;
+        private int completing;
+        private int outboundDrained;
         public event OnServerDisconnectedCallback? ServerDisconnected;
 
         public OBClientService(string host, int port)
@@ -31,6 +34,7 @@ namespace LumiTracker.Core.Protocol
 
         public async Task<bool> ConnectAsync()
         {
+            if (Volatile.Read(ref closed) != 0 || Volatile.Read(ref completing) != 0) return false;
             try
             {
                 client = new TcpClient { NoDelay = true };
@@ -39,18 +43,20 @@ namespace LumiTracker.Core.Protocol
                 await client.ConnectAsync(host, port, timeout.Token).ConfigureAwait(false);
                 stream = client.GetStream();
                 await OBHandshake.WriteClientGuidAsync(stream, Configuration.GetOrCreateGuid(out _), timeout.Token).ConfigureAwait(false);
-                if (!await OBHandshake.ReadAckAsync(stream, ct: timeout.Token).ConfigureAwait(false))
+                if (!await OBHandshake.ReadAckAsync(stream, ct: timeout.Token).ConfigureAwait(false)
+                    || Volatile.Read(ref closed) != 0 || Volatile.Read(ref completing) != 0)
                 {
                     Close();
                     return false;
                 }
                 writer = WriteAsync();
                 monitor = CheckConnectionStatusAsync();
-                return true;
+                return Connected();
             }
             catch (Exception ex)
             {
                 Configuration.Logger.LogError(ex, "OB connection failed.");
+                client?.Dispose();
                 Close();
                 return false;
             }
@@ -83,6 +89,7 @@ namespace LumiTracker.Core.Protocol
                 {
                     await OBTransportCodec.WriteEventAsync(stream!, message, lifetime.Token).ConfigureAwait(false);
                 }
+                Volatile.Write(ref outboundDrained, 1);
             }
             catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
             {
@@ -116,7 +123,50 @@ namespace LumiTracker.Core.Protocol
             }
         }
 
-        public bool Connected() => Volatile.Read(ref closed) == 0 && stream != null && client?.Connected == true;
+        public bool Connected() => Volatile.Read(ref closed) == 0 && Volatile.Read(ref completing) == 0
+            && stream != null && client?.Connected == true;
+
+        public async Task<bool> CloseGracefullyAsync(TimeSpan timeout)
+        {
+            var elapsed = Stopwatch.StartNew();
+            TimeSpan Remaining() => TimeSpan.FromMilliseconds(Math.Max(0, (timeout - elapsed.Elapsed).TotalMilliseconds));
+            Interlocked.Exchange(ref completing, 1);
+            outbound.Writer.TryComplete();
+            try
+            {
+                if (writer != null)
+                {
+                    await writer.WaitAsync(Remaining()).ConfigureAwait(false);
+                }
+                if (Volatile.Read(ref outboundDrained) == 0)
+                {
+                    Configuration.Logger.LogWarning("OB connection closed before orderly outbound drain completed.");
+                    return false;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogWarning(ex, "OB outbound drain failed or exceeded the shutdown budget.");
+                return false;
+            }
+            finally
+            {
+                // A completed write confirms transport handoff, not remote application receipt.
+                Close();
+                if (monitor != null)
+                {
+                    try
+                    {
+                        await monitor.WaitAsync(Remaining()).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        Configuration.Logger.LogDebug(ex, "OB monitor did not finish within the shutdown budget.");
+                    }
+                }
+            }
+        }
 
         public void Close(bool fromCheckTask = false)
         {
@@ -127,7 +177,14 @@ namespace LumiTracker.Core.Protocol
             outbound.Writer.TryComplete();
             lifetime.Cancel();
             client?.Dispose();
-            ServerDisconnected?.Invoke();
+            try
+            {
+                ServerDisconnected?.Invoke();
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "OB disconnect callback failed.");
+            }
         }
     }
 }

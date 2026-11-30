@@ -63,8 +63,8 @@ Monotonic `seq` (`1, 2, 3, ...`) and `last_event_seq` SHALL be assigned exclusiv
 This section supersedes the earlier copied latest-frame mailbox description for the
 current implementation. Capture -> FrameMailbox -> CapturePipeline.MainLoop remains
 the topology. One borrowed frame is in flight; publication waits for Complete(),
-including during stop when recognition still reads the pixels. Capture owns pacing;
-MainLoop blocks for delivery. There is no additional full-frame handoff copy.
+including during stop when recognition still reads the pixels. The 2026-11-30 scheduling
+adjustment below moves pacing into MainLoop. There is no additional full-frame handoff copy.
 
 ### Requirement: Explicit Video capture selection
 
@@ -128,9 +128,66 @@ Resume investigation with the same clip segment, monitor and window geometry:
 
 Acceptance requires useful frames and expected events during moving playback, not
 repeated recognition of stale pixels to inflate FPS. Preserve borrowed-buffer lifetime,
-pause/step/stop semantics and the single capture pacing owner. Keep raw local logs and
+pause/step/stop semantics and the single MainLoop pacing owner. Keep raw local logs and
 probe output under agent/temp; do not put machine-local paths in this spec.
 
-The successful game sessions are live evidence, not blanket acceptance of every
-capture lifecycle or UI case. This follow-up's UI/selection changes still require a
+The successful game sessions and cleared UI binding errors are accepted manual
+evidence for those scenarios, not blanket acceptance of every capture lifecycle.
+Video preference/client switching and the final review fixes still require a
 maintainer build and runtime verification.
+
+### Final review corrections (2026-11-30)
+
+Successful production startup SHALL serialize ready before nonfatal diagnostics.
+The existing bounded disposable lane holds startup diagnostics without busy waiting;
+fatal initialization errors remain deliverable without ready. Close and writer failure
+SHALL release or discard deferred diagnostics within the existing shutdown deadline.
+Generic protocol writer behavior remains unchanged unless startup deferral is enabled.
+
+Update staging and activation SHALL use the same verified committed installation
+version under the install lock. The running directory remains separately protected.
+Same-base hotfix activation SHALL preserve the committed predecessor and backup INI.
+Legacy cross-base directory naming remains unchanged. Validated requested package
+identities may establish idempotence when a legacy INI omits a hotfix suffix; a base
+version match alone is insufficient. Incomplete committed layouts SHALL fail safely.
+
+Application exit SHALL retain event and integrity forwarding through active backend
+drain, then detach, drain outbound OB messages within the remaining watcher deadline,
+and flush pending persistence before disposing services/logging. Forced stops SHALL
+report incomplete tracking before teardown. Client switching retains immediate
+retired-session isolation. OB transport drain is not a remote-processing acknowledgement.
+
+Regression sources cover startup diagnostics/failure, hotfix predecessor preservation,
+idempotence/rollback, real Main watcher-to-record-sink shutdown, and loopback OB receipt.
+Focused Python threading/protocol checks passed during the scheduling follow-up;
+the C# corrections have not been compiled or executed in the implementation session.
+Require a completed full verification invocation with an explicit comparable develop
+baseline. Report PASS/XFAIL/OBSERVED separately and retain measured performance deltas.
+Package/installer and human upgrade acceptance are separate release gates.
+
+### MainLoop scheduling adjustment (2026-11-30)
+
+MainLoop SHALL own the sole normal-frame pacer and its balanced timer lease. Packet
+admission starts are spaced by at least 1 / frame_limit, including paused/skipped
+packets; slow recognition does not create catch-up ticks. Waiting for a packet SHALL
+distinguish timeout from mailbox closure. A 100 ms maintenance deadline services debug
+timing summaries during source silence or low configured FPS without running detectors
+or emitting synthetic LogFps events. Commands and outbound delivery retain their workers.
+
+MainLoop SHALL release each borrowed packet in finally after its final pixel read,
+before waiting for the next admission. Capture may then publish one early packet and
+wait for its completion; pending packets remain cancellable on stop. No pixel copy,
+frame overwrite, retained old-frame recognition or new worker is introduced. This is
+independent scheduling, not nonblocking native-buffer ownership. Recognition hangs can
+still block MainLoop; the external process timeout remains necessary.
+
+WGC SHALL back off only after rejected crops, and BitBlt only while minimized. These
+paths cannot rely on consumer pacing because they publish no packet. Successful capture
+delivery is paced by MainLoop backpressure; replay/synthetic clock behavior is unchanged.
+Debug pacing metrics now belong to recognition; capture no-frame waits use backoff metrics.
+
+Focused coverage includes 24/144 Hz sources, slow recognition, no-frame maintenance and
+socket commands, cancellation during low-FPS pacing, pause/step geometry, borrowed-buffer
+lifetime, adapter backoff and balanced leases. Live acceptance must compare frame age,
+callback gaps, useful FPS and event correctness on real Genshin and video sources; these
+unit checks do not establish a PotPlayer fix or performance parity.

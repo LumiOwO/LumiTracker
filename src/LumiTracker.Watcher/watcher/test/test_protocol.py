@@ -317,11 +317,16 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(self.Messages(stream)[-1]["payload"], {"event": "stopped", "reason": "command", "last_frame": 1})
 
     def TestInitLoaderAndRealSyntheticEntrypoint(self):
+        for debug, extra in ((False, {}), (True, {}), (True, {"frame_limit": -1})):
+            with self.subTest(debug=debug, config=extra):
+                self.CheckRealSyntheticEntrypoint(debug, extra)
+
+    def CheckRealSyntheticEntrypoint(self, debug, extra):
         from pipeline.test_pipeline import workspace
         with workspace() as root:
             init = root / "init.json"
             user = root / "user.json"
-            user.write_text('{"DEBUG":true,"strict_threshold":18}', encoding="utf-8")
+            user.write_text(json_text({"DEBUG": debug, "strict_threshold": 18, **extra}), encoding="utf-8")
             values = dict(hwnd=0, client_type="YuanShen", capture_type="Synthetic", port=0,
                           user_config_path=str(user), session_mode="live", session_id=SID)
             init.write_text(json_text(values), encoding="utf-8")

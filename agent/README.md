@@ -21,7 +21,12 @@ Game window -> Python capture -> FrameManager -> states/tasks -> JSON events
 Live capture uses `capture -> FrameMailbox -> CapturePipeline.MainLoop -> SessionController
 -> FrameManager`. The mailbox transfers a borrowed frame reference and geometry, not a
 full-frame copy. Capture waits for `Complete()` before returning to native WGC or
-acquiring another BitBlt frame. Only capture owns pacing; MainLoop blocks for deliveries.
+acquiring another BitBlt frame. MainLoop alone paces packet admission at `frame_limit`,
+including skipped/paused deliveries. Between admissions it services maintenance every
+100 ms; timed mailbox waits distinguish capture silence from closure. Only fresh frames
+run recognition. Capture retains backoff for minimized BitBlt and rejected WGC crops.
+After Complete(), capture may publish one early frame that waits for the next admission;
+this preserves ownership but can increase frame age, which requires live verification.
 Stop cancels pending deliveries but cannot release a buffer while recognition reads it.
 The C# subprocess timeout remains the escape for hung native capture or recognition.
 Termination without a completed stop acknowledgement marks tracking incomplete;
@@ -36,16 +41,36 @@ arrive approximately every `LOG_INTERVAL` seconds without saving images:
 - `handoff` includes delivery, recognition and producer wakeup; compare it with the
   recognition component's `delivery_wait` and `recognition` timings. These overlap and
   must not be added together as independent stages.
-- `pacing_requested` and `pacing_actual` distinguish intended throttling from oversleep.
+- MainLoop `pacing_requested` and `pacing_actual` distinguish intended throttling from
+  oversleep; capture reports `backoff_requested` / `backoff_actual` only for no-frame
+  recovery paths. `since_last_admission_ms` diagnoses gaps between MainLoop admissions,
+  including paused packets; it is not a native frame timestamp or a hang verdict.
   BitBlt additionally reports its `capture` duration. Values are mean/max milliseconds
   and sample counts; counters include rejected crops, duplicate callbacks and skipped
   recognition deliveries. Each component reports on its own interval, which may span
   a resize; the size shown is the most recent delivery.
 
-Live checks for the borrowed-frame handoff are still required: small/2K video playback,
-draw/create events, pause/step/resume, static zero-FPS stop, resize/minimize/restore,
-client switching and app exit. The native buffer and diagnostic changes do not by
-themselves establish that the remaining 2K slowdown is fixed.
+The maintainer accepted real 2K Genshin capture and the reported UI binding-error
+scenarios. Remaining lifecycle checks include close at match end, final OB delivery,
+pause/step/resume, static zero-FPS stop, resize/minimize/restore and client switching.
+PotPlayer/WGC 2K slowdown remains unresolved; offline replay comparisons do not
+establish live WGC performance.
+
+On application exit, GameWatcher prevents new sessions, retains event/integrity
+forwarding through backend drain, then detaches and drains OB within the same
+bounded watcher shutdown budget. App takes persistence flush snapshots afterward,
+before disposing services and logging. Client switching detaches the retired
+session immediately. OB drain confirms transport writes, not remote processing.
+Main's existing resource smoke now includes the real watcher-to-record-sink path;
+the non-WPF tests include loopback OB receipt and updater hotfix regression cases.
+The production Python writer defers bounded startup diagnostics until ready is
+serialized; initialization failures can still emit fatal output without ready.
+
+Final-review fixes require a fresh maintainer build and verification. Run the
+comprehensive gate with `-Suite all -Benchmark -Repeat 3 -Jobs 1 -BaselineReport`
+and the verified, input-compatible develop report path. Preserve separate
+PASS/XFAIL/OBSERVED counts and report measured latency changes. Installer/package
+and human upgrade/rollback acceptance remain separate release gates.
 
 `App.xaml.cs` registers the main app's services and view models. `Models/GameWatcher.cs` manages the watcher lifecycle. `LumiTracker.Watcher/PythonBackend.cs` launches bundled Python with `-m watcher.window_watcher`: Python emits framed NDJSON through stderr, while C# sends commands through a loopback TCP socket. `GameEventHook.cs` dispatches recognized events and implements Core's `ITrackingIntegritySource`; `MainMatchService` binds integrity signals through `MatchEventCoordinator.ObserveIntegrity`. Keep event names and payloads compatible across both languages.
 
@@ -171,7 +196,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\cicd\verify.ps1
 dotnet test tests/LumiTracker.Tests/LumiTracker.Tests.csproj -p:Configuration=Debug -p:Platform=x64 -p:LumiTestBuild=true
 ```
 
-`verify.ps1` discovers VS 2022 MSBuild, builds Debug/Release x64, checks test output isolation, runs both EXEs with `--smoke-resources` in both configurations, then runs the backend unit suites, tooling Python card-script tests and `cicd/tests/`, Stage 1A `validate --all`, and the selected suite (default `fast`). Any unit-test failure fails verification. Smoke mode initializes resources/configuration and exits without windows, watchers, or network activity. Temporary user roots are created and removed under `agent/temp/smoke-resources/`.
+`verify.ps1` discovers VS 2022 MSBuild, builds Debug/Release x64, checks test output isolation, runs both EXEs with `--smoke-resources` in both configurations, then runs the backend unit suites, tooling Python card-script tests and `cicd/tests/`, Stage 1A `validate --all`, and the selected suite (default `fast`). Any unit-test failure fails verification. Smoke mode initializes resources/configuration and exercises Main shutdown with injected backends, without opening windows or launching capture processes. Temporary user roots are created and removed under `agent/temp/smoke-resources/`.
 
 Use `-Suite all -Benchmark -Repeat 3 -BaselineReport <report.json>` for benchmark comparison. `cicd/compare_runs.py` enforces identical case sets unless `--allow-subset` is explicit, preserves PASS/XFAIL/OBSERVED status and normalized semantics, and limits p95 regression to the larger of 25% or 2 ms. Verification enables subset comparison for `fast` (or `-CompareSubset`) and skips latency unless `-Benchmark` is set. `-SkipBuild` reuses existing EXEs; `-CheckClean` requires an empty Git status.
 

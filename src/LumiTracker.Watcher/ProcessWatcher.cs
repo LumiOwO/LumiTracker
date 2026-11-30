@@ -209,10 +209,12 @@ namespace LumiTracker.Watcher
             }
         }
 
-        public void Start(CaptureInfo info)
+        public void Start(CaptureInfo info, bool findWindow = true)
         {
             // Lifecycle continuations must remain runnable while App.OnExit waits on the UI thread.
-            _processWatcherTask = Task.Run(() => StartProcessWatcher(info));
+            _processWatcherTask = Task.Run(() => findWindow
+                ? StartProcessWatcher(info)
+                : RunBackend(info, 10));
         }
 
         public void ForceStop()
@@ -263,6 +265,7 @@ namespace LumiTracker.Watcher
 
         public async Task RunBackend(CaptureInfo info, int interval)
         {
+            if (ShouldCancel) return;
             Configuration.Logger.LogInformation($"Begin to start window watcher, hwnd = {info.hwnd}");
             logInterval = PythonBackend.ResolveLogInterval();
             info.LogInterval = logInterval;
@@ -308,24 +311,36 @@ namespace LumiTracker.Watcher
             }
             finally
             {
-                if (running is IAsyncDisposable disposable)
+                try
                 {
-                    await disposable.DisposeAsync().ConfigureAwait(false);
+                    if (running is IAsyncDisposable disposable)
+                    {
+                        await disposable.DisposeAsync().ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        running.Kill();
+                    }
                 }
-                else
+                catch
                 {
+                    InvokeTrackingIncomplete();
                     running.Kill();
+                    throw;
                 }
-                running.MessageReceived -= BackendMessageHandler;
-                if (running is PythonBackend stopped)
+                finally
                 {
-                    stopped.SequenceGapDetected -= InvokeSequenceGapDetected;
-                    stopped.FatalErrorDetected -= InvokeTrackingIncomplete;
-                }
-                backend = null;
-                if (started)
-                {
-                    InvokeWindowWatcherExit();
+                    running.MessageReceived -= BackendMessageHandler;
+                    if (running is PythonBackend stopped)
+                    {
+                        stopped.SequenceGapDetected -= InvokeSequenceGapDetected;
+                        stopped.FatalErrorDetected -= InvokeTrackingIncomplete;
+                    }
+                    backend = null;
+                    if (started)
+                    {
+                        InvokeWindowWatcherExit();
+                    }
                 }
             }
         }

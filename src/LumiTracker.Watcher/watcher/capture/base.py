@@ -6,7 +6,7 @@ from abc import ABC, abstractmethod
 from ..config import cfg, LogDebug, LogInfo
 import threading
 
-from ..pacer import FramePacer, kernel32, winmm
+from ..pacer import winmm
 
 
 class IFrameSource(ABC):
@@ -101,13 +101,6 @@ class CaptureBase(IFrameSource):
         if not self._stop.is_set() and self.on_frame is not None:
             return self.on_frame(frame_buffer)
         return False
-
-    def WaitForFrameRateLimit(self, elapsed_time):
-        # use Windows native api to get accurate sleep interval
-        # should call winmm.timeBeginPeriod() to set timer resolution
-        dt = self.frame_interval - elapsed_time
-        if dt > 0:
-            kernel32.Sleep(int(dt * 1000))
 
     def GetClientRect(self):
         # Get window rect

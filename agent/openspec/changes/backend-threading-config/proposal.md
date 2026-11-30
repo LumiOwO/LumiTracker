@@ -1,5 +1,10 @@
 # Proposal: Backend Threading Model, Async Message Mailer, Typed Event API, and Internal Config Separation (M5)
 
+Current implementation note (2026-11-30): see the live-capture and MainLoop scheduling
+follow-ups in [the spec](specs/backend-threading-config/spec.md). MainLoop owns pacing
+and no-frame maintenance. The original nonblocking owned-copy mailbox proposal below
+was replaced with borrowed-frame completion to avoid an extra full-frame copy.
+
 ## Why
 
 Milestones 1 through 4 (`agent/openspec/changes/code-structure-refactor/`) established clean project boundaries, a read-only runtime database, a frozen v1 IPC contract, and a decoupled Python runtime (`RuntimeContext`, `TaskRegistry`, `SessionController`). During maintainer architectural review of M1-M4, four remaining structural couplings in the Python backend and configuration layout were identified:

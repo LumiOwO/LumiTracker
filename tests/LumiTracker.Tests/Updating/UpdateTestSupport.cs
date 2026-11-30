@@ -49,6 +49,18 @@ internal sealed class UpdateWorkspace : IDisposable
         };
     }
 
+    public string AddInstallation(string version)
+    {
+        string directory = Path.Combine(Root, "LumiTrackerApp-" + version);
+        foreach (var (name, contents) in DefaultPatchEntries())
+        {
+            Write(Path.Combine(directory, name), contents);
+        }
+        Write(Path.Combine(directory, "assets", "images", "card.png"), "installed-image");
+        Write(Path.Combine(directory, "python", "python.exe"), "installed-python");
+        return directory;
+    }
+
     public static Dictionary<string, string> DefaultPatchEntries() => new()
     {
         ["LumiTrackerApp.exe"] = "new-app",

@@ -2,12 +2,88 @@ using LumiTracker.Core.Protocol;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System.Text;
+using System.Net;
+using System.Net.Sockets;
+using LumiTracker.Config;
 using Xunit;
 
 namespace LumiTracker.Tests
 {
     public sealed class ProtocolVectorsTests
     {
+        [Fact]
+        public async Task OrderlyObCloseDeliversFinalEventsToLoopbackInOrder()
+        {
+            using var workspace = new TestWorkspace();
+            workspace.InitializeConfiguration();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var client = new OBClientService("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
+            async Task<List<EGameEvent>> ReceiveAsync()
+            {
+                using var accepted = await listener.AcceptTcpClientAsync(deadline.Token);
+                using var stream = accepted.GetStream();
+                await OBHandshake.ReadClientGuidExactAsync(stream, ct: deadline.Token);
+                await OBHandshake.WriteAckAsync(stream, true, deadline.Token);
+                var received = new List<EGameEvent>();
+                await foreach (var message in OBTransportCodec.ReadEventsAsync(stream, ct: deadline.Token))
+                {
+                    received.Add(message.Event);
+                }
+                return received;
+            }
+            var receiver = ReceiveAsync();
+            try
+            {
+                Assert.True(await client.ConnectAsync());
+                client.Enqueue(new GameEventMessage { Event = EGameEvent.GameStart });
+                for (int index = 0; index < 100; index++)
+                {
+                    client.Enqueue(new GameEventMessage { Event = EGameEvent.Round, Data = new() { ["round"] = index } });
+                }
+                client.Enqueue(new GameEventMessage { Event = EGameEvent.GameOver });
+                Assert.True(await client.CloseGracefullyAsync(TimeSpan.FromSeconds(3)));
+                Assert.True(await client.CloseGracefullyAsync(TimeSpan.FromSeconds(1)));
+                var received = await receiver.WaitAsync(deadline.Token);
+                Assert.Equal(102, received.Count);
+                Assert.Equal(EGameEvent.GameStart, received[0]);
+                Assert.All(received.Skip(1).Take(100), value => Assert.Equal(EGameEvent.Round, value));
+                Assert.Equal(EGameEvent.GameOver, received[^1]);
+                Assert.False(client.Connected());
+            }
+            finally
+            {
+                client.Close();
+                listener.Stop();
+            }
+        }
+
+        [Fact]
+        public async Task ObCloseDuringHandshakeCancelsConnectionWithoutWaitingForAck()
+        {
+            using var workspace = new TestWorkspace();
+            workspace.InitializeConfiguration();
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var client = new OBClientService("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port);
+            try
+            {
+                var connect = client.ConnectAsync();
+                using var accepted = await listener.AcceptTcpClientAsync(deadline.Token);
+                await OBHandshake.ReadClientGuidExactAsync(accepted.GetStream(), ct: deadline.Token);
+                Assert.False(await client.CloseGracefullyAsync(TimeSpan.FromMilliseconds(100)));
+                Assert.False(await connect.WaitAsync(deadline.Token));
+                Assert.False(client.Connected());
+            }
+            finally
+            {
+                client.Close();
+                listener.Stop();
+            }
+        }
+
         private static JObject Vectors => JObject.Parse(File.ReadAllText(Path.Combine(
             TestWorkspace.RepoRoot, "tests", "fixtures", "protocol_vectors.json")));
 

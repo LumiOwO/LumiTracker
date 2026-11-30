@@ -108,6 +108,18 @@ public sealed class ReleaseInstaller
         }
     }
 
+    internal static void ValidateInstalledLayout(string directory)
+    {
+        // Older releases predate Core/UI; require only the shared runtime layout.
+        if (!File.Exists(Path.Combine(directory, "LumiTrackerApp.exe"))
+            || !File.Exists(Path.Combine(directory, "LumiTrackerOB.exe"))
+            || !File.Exists(Path.Combine(directory, "python", "python.exe"))
+            || !Directory.Exists(Path.Combine(directory, "assets", "images")))
+        {
+            throw new InvalidDataException("Committed installation layout is incomplete: " + directory);
+        }
+    }
+
     private static async Task ExtractAsync(string zipPath, string destination, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(destination);

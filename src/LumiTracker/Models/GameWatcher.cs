@@ -28,9 +28,20 @@ namespace LumiTracker.Models
         private CaptureInfo? info = null;
         private ProcessWatcher? processWatcher = null;
         private readonly List<(ProcessWatcher Watcher, Task Disposal)> stoppingWatchers = [];
+        private readonly CancellationTokenSource lifetime = new();
+        private readonly Func<ProcessWatcher> watcherFactory;
+        private readonly bool findWindow;
+        private Task? closeTask;
+        private bool connectingToServer;
 
-        public GameWatcher()
+        public GameWatcher() : this(() => new ProcessWatcher(), true)
         {
+        }
+
+        internal GameWatcher(Func<ProcessWatcher> watcherFactory, bool findWindow)
+        {
+            this.watcherFactory = watcherFactory;
+            this.findWindow = findWindow;
         }
 
         public void EnqueueServerEvent(GameEventMessage message)
@@ -40,61 +51,71 @@ namespace LumiTracker.Models
 
         public void Start(EClientType clientType, ECaptureType captureType)
         {
-            _closed = false;
             using (new SpinLockGuard(ref mLock))
             {
+                if (_closed || MainLoopTask != null) return;
                 info = new CaptureInfo 
                 { 
                     ClientType = clientType, 
                     CaptureType = captureType,
                 };
+                MainLoopTask = Task.Run(MainLoop);
             }
-            MainLoopTask = MainLoop();
         }
 
-        public void Close()
+        public void Close() => CloseAsync().GetAwaiter().GetResult();
+
+        public Task CloseAsync(TimeSpan? timeout = null)
         {
-            List<(ProcessWatcher Watcher, Task Disposal)> pending;
             using (new SpinLockGuard(ref mLock))
             {
+                if (closeTask != null) return closeTask;
                 _closed = true;
-                RetireCurrentWatcher();
-                pending = [.. stoppingWatchers];
+                RetireCurrentWatcher(forwardUntilStopped: true);
+                var pending = stoppingWatchers.ToArray();
+                closeTask = Task.Run(() => CloseCoreAsync(pending, timeout ?? TimeSpan.FromSeconds(6)));
+                return closeTask;
             }
+        }
 
-            if (pending.Count > 0)
+        private async Task CloseCoreAsync((ProcessWatcher Watcher, Task Disposal)[] pending, TimeSpan timeout)
+        {
+            var elapsed = Stopwatch.StartNew();
+            TimeSpan Remaining() => TimeSpan.FromMilliseconds(Math.Max(0, (timeout - elapsed.Elapsed).TotalMilliseconds));
+            lifetime.Cancel();
+            try
             {
+                var tasks = pending.Select(item => item.Disposal).Append(MainLoopTask ?? Task.CompletedTask);
+                // Reserve part of the same budget for force-stop and outbound delivery.
+                await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromMilliseconds(Remaining().TotalMilliseconds * 0.8))
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Configuration.Logger.LogError(ex, "Game watcher did not finish orderly shutdown.");
+                InvokeTrackingIncomplete();
+                foreach (var item in pending.Where(item => !item.Disposal.IsCompleted))
+                {
+                    item.Watcher.ForceStop();
+                }
                 try
                 {
-                    // Allow the backend's graceful-stop and reader-drain budgets to finish.
-                    Task disposal = Task.WhenAll(pending.Select(item => item.Disposal));
-                    if (!disposal.Wait(TimeSpan.FromSeconds(5)))
-                    {
-                        Configuration.Logger.LogWarning("Watcher shutdown timed out; forcing backend termination.");
-                        foreach (var item in pending.Where(item => !item.Disposal.IsCompleted))
-                        {
-                            item.Watcher.ForceStop();
-                        }
-                        if (!disposal.Wait(TimeSpan.FromSeconds(1)))
-                        {
-                            Configuration.Logger.LogError("Watcher cleanup did not finish after backend termination.");
-                        }
-                    }
+                    await Task.WhenAll(pending.Select(item => item.Disposal)).WaitAsync(Remaining()).ConfigureAwait(false);
                 }
-                catch (Exception ex)
+                catch (Exception cleanupError)
                 {
-                    Configuration.Logger.LogError(ex, "Failed to stop the game watcher.");
-                    foreach (var item in pending)
-                    {
-                        item.Watcher.ForceStop();
-                    }
+                    Configuration.Logger.LogError(cleanupError, "Game watcher cleanup exceeded shutdown budget.");
                 }
             }
-
-            if (client != null)
+            finally
             {
-                client.Close();
-                client = null;
+                foreach (var item in pending) this.UnhookFrom(item.Watcher);
+            }
+
+            var closingClient = Interlocked.Exchange(ref client, null);
+            if (closingClient != null)
+            {
+                await closingClient.CloseGracefullyAsync(Remaining()).ConfigureAwait(false);
             }
         }
 
@@ -102,13 +123,14 @@ namespace LumiTracker.Models
         {
             using (new SpinLockGuard(ref mLock))
             {
+                if (_closed) return;
                 info = new CaptureInfo
                 {
                     ClientType = clientType,
                     CaptureType = captureType,
                 };
+                RetireCurrentWatcher();
             }
-            StopCurrentProcessWatcher();
         }
 
         public EClientType? ClientType
@@ -122,7 +144,7 @@ namespace LumiTracker.Models
 
         public async Task DumpToBackend(object message_obj)
         {
-            var watcher = SpinLockGuard.Scope(ref mLock, () => processWatcher);
+            var watcher = SpinLockGuard.Scope(ref mLock, () => _closed ? null : processWatcher);
             if (watcher != null)
             {
                 await watcher.DumpToBackend(message_obj);
@@ -131,9 +153,37 @@ namespace LumiTracker.Models
 
         public async Task<bool> ConnectToServer(string host, int port)
         {
-            client = new OBClientService(host, port);
-            bool success = await client.ConnectAsync();
-            return success;
+            var connecting = new OBClientService(host, port);
+            bool admitted = SpinLockGuard.Scope(ref mLock, () =>
+            {
+                if (_closed || connectingToServer) return false;
+                if (client?.Connected() == true) return false;
+                connectingToServer = true;
+                client = connecting;
+                return true;
+            });
+            if (!admitted)
+            {
+                return false;
+            }
+            try
+            {
+                bool success = await connecting.ConnectAsync().ConfigureAwait(false);
+                if (!success || _closed)
+                {
+                    Interlocked.CompareExchange(ref client, null, connecting);
+                    connecting.Close();
+                    return false;
+                }
+                return true;
+            }
+            finally
+            {
+                SpinLockGuard.Scope(ref mLock, () =>
+                {
+                    connectingToServer = false;
+                });
+            }
         }
 
         public void AddServerDisconnectedCallback(OnServerDisconnectedCallback callback)
@@ -155,47 +205,43 @@ namespace LumiTracker.Models
         private async Task MainLoop()
         {
             int interval = Configuration.Get<int>("proc_watch_interval") * 1000;
-            while (!_closed)
+            try
             {
-                ProcessWatcher? watcher = null;
                 while (!_closed)
                 {
-                    watcher = SpinLockGuard.Scope(ref mLock, () => processWatcher);
-                    if (watcher == null) break;
+                    ProcessWatcher? watcher = null;
+                    while (!_closed)
+                    {
+                        watcher = SpinLockGuard.Scope(ref mLock, () => processWatcher);
+                        if (watcher == null) break;
+                        await Task.Delay(interval, lifetime.Token).ConfigureAwait(false);
+                    }
+                    if (_closed) break;
 
-                    await Task.Delay(interval);
+                    watcher = watcherFactory();
+                    this.HookTo(watcher);
+                    var curInfo = SpinLockGuard.Scope(ref mLock, () =>
+                    {
+                        if (_closed) return null;
+                        Debug.Assert(info != null);
+                        processWatcher = watcher;
+                        watcher.Start(info, findWindow);
+                        return info;
+                    });
+                    if (curInfo == null)
+                    {
+                        this.UnhookFrom(watcher);
+                        await watcher.DisposeAsync().ConfigureAwait(false);
+                        break;
+                    }
                 }
-                if (_closed) break;
-
-                watcher = new ProcessWatcher();
-                this.HookTo(watcher);
-
-                var curInfo = SpinLockGuard.Scope(ref mLock, () =>
-                {
-                    if (_closed) return null;
-                    Debug.Assert(info != null);
-                    processWatcher = watcher;
-                    return info;
-                });
-                if (curInfo == null)
-                {
-                    this.UnhookFrom(watcher);
-                    await watcher.DisposeAsync();
-                    break;
-                }
-                watcher.Start(curInfo);
             }
-        }
-
-        private void StopCurrentProcessWatcher()
-        {
-            using (new SpinLockGuard(ref mLock))
+            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
             {
-                RetireCurrentWatcher();
             }
         }
 
-        private void RetireCurrentWatcher()
+        private void RetireCurrentWatcher(bool forwardUntilStopped = false)
         {
             // Called under mLock; retain switching sessions until their cleanup completes.
             stoppingWatchers.RemoveAll(item => item.Disposal.IsCompletedSuccessfully);
@@ -203,7 +249,7 @@ namespace LumiTracker.Models
             processWatcher = null;
             if (watcher != null)
             {
-                this.UnhookFrom(watcher);
+                if (!forwardUntilStopped) this.UnhookFrom(watcher);
                 Task disposal = Task.Run(async () =>
                 {
                     try
@@ -213,7 +259,12 @@ namespace LumiTracker.Models
                     catch (Exception ex)
                     {
                         Configuration.Logger.LogError(ex, "Failed to dispose a retired game watcher.");
+                        if (forwardUntilStopped) InvokeTrackingIncomplete();
                         watcher.ForceStop();
+                    }
+                    finally
+                    {
+                        if (forwardUntilStopped) this.UnhookFrom(watcher);
                     }
                 });
                 stoppingWatchers.Add((watcher, disposal));

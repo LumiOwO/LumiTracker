@@ -19,6 +19,7 @@ public sealed class UpdateCoordinator(IReleaseFeedProvider feed, IMirrorSelector
         // Revalidate live INI under the lock so concurrent/stale dialogs never overwrite a newer install.
         var liveIni = ReleaseInstaller.ReadIniApplicationSection(paths.IniFilePath);
         string? reuseAppDir = null;
+        var committedVersion = currentVersion;
         if (liveIni.TryGetValue("Version", out string? liveToken) && !string.IsNullOrWhiteSpace(liveToken))
         {
             UpdatePaths.ValidateToken(liveToken);
@@ -27,6 +28,8 @@ public sealed class UpdateCoordinator(IReleaseFeedProvider feed, IMirrorSelector
                 string liveDir = Path.Combine(paths.InstallRoot, "LumiTrackerApp-" + liveToken);
                 if (Directory.Exists(liveDir))
                 {
+                    ReleaseInstaller.ValidateInstalledLayout(liveDir);
+                    committedVersion = liveVersion;
                     if (liveVersion >= release.version)
                     {
                         stages?.Report(EUpdateState.ReadyToRestart);
@@ -57,6 +60,16 @@ public sealed class UpdateCoordinator(IReleaseFeedProvider feed, IMirrorSelector
                 throw new InvalidDataException($"No verified installation or download is available for {type}.");
             }
         }
+        // Legacy cross-version installs may store only InfoName, even for a hotfix.
+        if (reuseAppDir != null && string.Equals(committedVersion.InfoName, release.version.InfoName,
+                StringComparison.OrdinalIgnoreCase)
+            && packages.Count > 0 && packages.All(package =>
+                effectiveInstalled.TryGetValue(package.Package.ToString(), out string? id)
+                && string.Equals(id, package.PackageId, StringComparison.OrdinalIgnoreCase)))
+        {
+            stages?.Report(EUpdateState.ReadyToRestart);
+            return new UpdateInstallResult(liveToken!, AlreadyInstalledByAnotherProcess: true);
+        }
         var rankedMirrors = await mirrors.RankAsync(release.version.IsBeta, cancellationToken).ConfigureAwait(false);
         stages?.Report(EUpdateState.Download);
         await downloader.DownloadAsync(packages, rankedMirrors, progress, cancellationToken).ConfigureAwait(false);
@@ -66,7 +79,7 @@ public sealed class UpdateCoordinator(IReleaseFeedProvider feed, IMirrorSelector
             ids[package.Package.ToString()] = package.PackageId;
         }
         stages?.Report(EUpdateState.UnzipAndCopy);
-        string staging = await installer.StageAsync(currentVersion, release.version, packages, cancellationToken, reuseAppDir).ConfigureAwait(false);
+        string staging = await installer.StageAsync(committedVersion, release.version, packages, cancellationToken, reuseAppDir).ConfigureAwait(false);
         try
         {
             stages?.Report(EUpdateState.UpdateLauncher);
@@ -77,7 +90,7 @@ public sealed class UpdateCoordinator(IReleaseFeedProvider feed, IMirrorSelector
             throw;
         }
         // Activate also owns cancellation cleanup after staging has completed.
-        var result = installer.Activate(staging, currentVersion, release.version, ids, cancellationToken);
+        var result = installer.Activate(staging, committedVersion, release.version, ids, cancellationToken);
         stages?.Report(EUpdateState.ReadyToRestart);
         return result;
     }
