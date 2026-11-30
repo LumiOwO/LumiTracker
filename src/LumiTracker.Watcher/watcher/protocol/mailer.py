@@ -8,6 +8,7 @@ import time
 from collections import deque
 
 from .schema import Envelope, MAX_FRAME_BYTES, ProtocolError, monotonic_ms
+from ..threading_utils import SetCurrentThreadName
 
 
 class ProtocolWriter:
@@ -42,7 +43,7 @@ class ProtocolWriter:
         self.dropped_diagnostics = 0
         self.thread = None
         if async_writer:
-            self.thread = threading.Thread(target=self._Drain, name="backend-event-writer", daemon=True)
+            self.thread = threading.Thread(target=self._Drain, name="message-out", daemon=True)
             self.thread.start()
 
     def _Encode(self, envelope):
@@ -167,6 +168,7 @@ class ProtocolWriter:
         raise failure
 
     def _Drain(self):
+        SetCurrentThreadName("message-out")
         while True:
             with self.condition:
                 self.condition.wait_for(lambda: self.state != "OPEN" or self._reliable

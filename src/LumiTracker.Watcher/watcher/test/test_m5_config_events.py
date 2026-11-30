@@ -183,7 +183,7 @@ class TypedEventTests(unittest.TestCase):
                     env = dict(self=self_stub, EGameEvent=EGameEvent, EGameResult=EGameResult,
                                event_type=event_type, cards=[1, 2, 3, 4, 5, 6], card_id=10, drawn=[10, 11], create=[12],
                                my_card_id=2, op_card_id=5, dists=[7], dist=8, res=EGameResult.Win, duration=123.5,
-                               game_end_time=datetime(2020, 1, 2, 3, 4, 5), starts_first=True, fps=24.0,
+                               game_end_time=datetime(2020, 1, 2, 3, 4, 5), starts_first=True, logic_fps=24.0,
                                filename="capture.png", image=np.zeros((360, 640, 4)),
                                CardName=lambda card, db: "card:" + str(card), ChracterName=lambda card, db: "character:" + str(card))
                     eval(compile(ast.Expression(nodes[fixture["index"]]), fixture["site"], "eval"), env)

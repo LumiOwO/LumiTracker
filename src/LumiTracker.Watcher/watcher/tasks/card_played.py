@@ -33,12 +33,16 @@ class CardPlayedTask(TaskBase):
         self.card_handler.OnResize(CropBox(left, top, left + width, top + height))
 
     def DetectCard(self):
+        self._updated_this_tick = False
         if (self.event_type == EGameEvent.OpPlayed) and (self.fm.turn != ETurn.Op):
+            self.card_handler.region_buffer = None
             return -1, 100
         if (self.event_type == EGameEvent.MyPlayed) and (self.fm.turn != ETurn.My):
+            self.card_handler.region_buffer = None
             return -1, 100
 
         card_id, dist, dists = self.card_handler.Update(self.frame_buffer, self.db)
+        self._updated_this_tick = True
         if self.ctx.cfg.DEBUG and False:
             # if (self.event_type == EGameEvent.MyPlayed) and True: #(card_id != -1):
                 # SaveImage(self.card_handler.region_buffer, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}{self.fm.frame_count}.png"))
@@ -58,6 +62,6 @@ class CardPlayedTask(TaskBase):
                 name=CardName(card_id, self.db),
                 )
 
-        if self.ctx.cfg.DEBUG_SAVE:
+        if self.ctx.cfg.DEBUG_SAVE and self._updated_this_tick:
             image = self.card_handler.region_buffer
             SaveImage(image, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}{self.fm.frame_count}.png"))

@@ -38,6 +38,8 @@ class FrameManager:
         self.prev_frame_time = self.prev_log_time
         self.frame_count     = 0
         self.fps_interval    = self.ctx.cfg.LOG_INTERVAL / 10
+        self._live_metrics_provider = None
+        self._on_live_fps_window = None
         self.test_on_resize  = test_on_resize
         self.need_capture    = False
         self.log_dir         = log_dir
@@ -153,16 +155,32 @@ class FrameManager:
 
         # Logs
         self.frame_count += 1
+        self.EmitFpsIfDue()
+
+    def SetLiveFpsHooks(self, metrics_provider, on_window_emitted=None):
+        self._live_metrics_provider = metrics_provider
+        self._on_live_fps_window = on_window_emitted
+
+    def EmitFpsIfDue(self):
         cur_time = self.ctx.clock.PerfCounter()
-
-        if cur_time - self.prev_log_time >= self.fps_interval:
-            fps = self.frame_count / (cur_time - self.prev_log_time)
-            self.ctx.EmitTelemetry(EGameEvent.LogFps,
-                fps=f"{fps}"
-                )
-
-            self.frame_count   = 0
+        elapsed = cur_time - self.prev_log_time
+        if elapsed < self.fps_interval:
+            return None
+        processed_frames = self.frame_count
+        logic_fps = processed_frames / elapsed
+        if self._live_metrics_provider is None:
+            self.ctx.EmitTelemetry(EGameEvent.LogFps, fps=f"{logic_fps}")
+            self.frame_count = 0
             self.prev_log_time = cur_time
+            return None
+
+        published, dropped = self._live_metrics_provider()
+        self.ctx.EmitTelemetry(EGameEvent.LogFps, fps=f"{logic_fps}",
+                               capture_fps=f"{published / elapsed}", dropped=dropped)
+        self.frame_count = 0
+        self.prev_log_time = cur_time
+        if self._on_live_fps_window is not None:
+            self._on_live_fps_window(elapsed, processed_frames, published, dropped)
 
     def FindContentBox(self, frame_buffer):
         self.cropper.FindContentBox(frame_buffer)

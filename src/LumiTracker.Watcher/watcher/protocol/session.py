@@ -22,6 +22,7 @@ class SessionController:
         self.frame_manager, self.writer, self.mode = frame_manager, writer, mode
         self.source = source
         self.state = "running" if mode == "live" else "idle"
+        self.state_version = 0
         self.last_frame = 0
         self.lock = threading.RLock()
         self.frame_lock = threading.Lock()
@@ -177,6 +178,7 @@ class SessionController:
                 if self._stopping or self.state == "stopped":
                     return
                 self.state = "running"
+                self.state_version += 1
                 if self.mode == "replay" and self.source is not None:
                     self.source.Resume()
                 self._Ack(envelope, "applied")
@@ -185,6 +187,7 @@ class SessionController:
                 if self._stopping or self.state == "stopped":
                     return
                 self.state = "paused"
+                self.state_version += 1
                 if self.mode == "replay" and self.source is not None:
                     self.source.Pause()
                 self._Ack(envelope, "applied")
@@ -207,6 +210,13 @@ class SessionController:
     def OnPacketArrived(self, packet):
         return self._ProcessFrame(packet.frame, size=(packet.width, packet.height),
                                   generation=packet.generation)
+
+    def RunIfRunning(self, action):
+        with self.lock:
+            if self.state != "running" or self._stopping:
+                return False
+            action()
+            return True
 
     def _ProcessFrame(self, frame, size=None, generation=None):
         with self.frame_lock:

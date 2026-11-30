@@ -67,6 +67,7 @@ class WindowsCapture(CaptureBase):
     # Called Every Time A New Frame Is Available
     def on_frame_arrived(self, frame: Frame, capture_control: InternalCaptureControl):
         rejected_crop = False
+        published = False
         started = time.perf_counter()
         try:
             if self._stop.is_set():
@@ -87,12 +88,13 @@ class WindowsCapture(CaptureBase):
             cropped = frame.crop(left, top, right, bottom)
             # The native buffer is borrowed until this callback returns.
             self.OnFrameArrived(cropped.frame_buffer)
+            published = True
         except Exception as exc:
             if self._callback_error is None:
                 self._callback_error = exc
             self.RequestStop()
         finally:
-            if rejected_crop:
+            if rejected_crop or published:
                 remaining = max(0, self.frame_interval - (time.perf_counter() - started))
                 self._stop.wait(remaining)
             if self._stop.is_set():

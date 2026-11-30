@@ -1,31 +1,54 @@
+import ctypes
+from ctypes import wintypes
 import time
 import threading
-import logging
 
 import win32gui
-import win32ui
 import win32con
-
 import numpy as np
 
-from ..config import cfg, override, LogWarning
+from ..config import override, LogWarning
+from ..mailbox import FrameSlot
 from .base import CaptureBase
 
 
+class BitmapInfoHeader(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
+        ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
+        ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+class BitmapInfo(ctypes.Structure):
+    _fields_ = [("bmiHeader", BitmapInfoHeader), ("bmiColors", wintypes.DWORD * 1)]
+
+
+gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
+gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.POINTER(BitmapInfo), wintypes.UINT,
+                                   ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
+gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+
+
 class BitBlt(CaptureBase):
-    SUCCESS   = 0
-    FAILED    = 1
+    SUCCESS = 0
+    FAILED = 1
     MINIMIZED = 2
 
     def __init__(self, ctx=None):
         super().__init__(ctx=ctx, timer_lease=False)
-
-        self.hdc     = None
-        self.memdc   = None
-        self.bitmap  = None
-        self.width   = 0
-        self.height  = 0
+        self.hdc = None
+        self.memdc = None
+        self.width = 0
+        self.height = 0
         self._owner = None
+        self._default_bmp = None
+        self._local_slot = None
+        self._mailbox = None
+        self._pacer = None
 
     def Close(self):
         if self._owner is not None and self._owner is not threading.current_thread() and self._owner.is_alive():
@@ -39,84 +62,115 @@ class BitBlt(CaptureBase):
     @override
     def OnStart(self, hwnd):
         self._owner = threading.current_thread()
-        # Get window device context
-        self.hdc   = win32gui.GetWindowDC(hwnd)
+        self.hdc = win32gui.GetWindowDC(hwnd)
         self.memdc = win32gui.CreateCompatibleDC(self.hdc)
+
+    def AllocateSlot(self, shape, dtype):
+        if len(shape) != 3 or shape[2] != 4 or np.dtype(dtype) != np.dtype(np.uint8):
+            raise ValueError("BitBlt requires 32-bit BGRA pixels")
+        height, width = shape[:2]
+        info = BitmapInfo()
+        info.bmiHeader.biSize = ctypes.sizeof(BitmapInfoHeader)
+        info.bmiHeader.biWidth = width
+        info.bmiHeader.biHeight = -height
+        info.bmiHeader.biPlanes = 1
+        info.bmiHeader.biBitCount = 32
+        info.bmiHeader.biCompression = win32con.BI_RGB
+        bits = ctypes.c_void_p()
+        bitmap = gdi32.CreateDIBSection(self.hdc, ctypes.byref(info), win32con.DIB_RGB_COLORS,
+                                       ctypes.byref(bits), None, 0)
+        if not bitmap:
+            raise ctypes.WinError()
+        try:
+            if not bits.value:
+                raise OSError("CreateDIBSection returned no pixel buffer")
+            pixels = (ctypes.c_uint8 * (width * height * 4)).from_address(bits.value)
+            frame = np.ctypeslib.as_array(pixels).reshape((height, width, 4))
+            return FrameSlot(frame, bitmap)
+        except Exception:
+            win32gui.DeleteObject(bitmap)
+            raise
+
+    def ReleaseSlot(self, slot):
+        win32gui.DeleteObject(slot.resource)
 
     @override
     def OnClosed(self):
-        # Clean up
-        self.DestroyBitmap()
-        
+        if self._mailbox is not None:
+            remaining = 0.4 if self.shutdown_deadline is None else max(0, self.shutdown_deadline - time.monotonic())
+            self._mailbox.CloseAndReleaseOwnedSlots(timeout=remaining)
+        elif self._local_slot is not None:
+            self.ReleaseSlot(self._local_slot)
+            self._local_slot = None
         try:
             if self.memdc is not None:
                 win32gui.DeleteDC(self.memdc)
-        except win32ui.error as e:
-            self.LogWarning(info=f"Error deleting memdc, maybe the reason is the closed hwnd")
-    
-        try:
+                self.memdc = None
+        except win32gui.error:
+            self.LogWarning(info="Error deleting capture memory DC")
+        finally:
             if self.hdc is not None:
-                win32gui.ReleaseDC(self.hwnd, self.hdc)
-        except win32ui.error as e:
-            self.LogWarning(info=f"Error releasing hdc, maybe the reason is the closed hwnd")
+                try:
+                    win32gui.ReleaseDC(self.hwnd, self.hdc)
+                    self.hdc = None
+                except win32gui.error:
+                    self.LogWarning(info="Error releasing window DC")
 
     @override
     def MainLoop(self):
         while not self._stop.is_set():
-            start_time = time.perf_counter()
+            started = time.perf_counter()
             self.BeforeFrameArrived()
             frame_buffer, status = self.CaptureWindow()
             if status == BitBlt.SUCCESS:
-                self.OnFrameArrived(frame_buffer)
+                if self._mailbox is None:
+                    self.OnFrameArrived(frame_buffer)
             elif status == BitBlt.FAILED:
                 break
-            elif status == BitBlt.MINIMIZED:
-                # No packet reaches MainLoop while minimized, so back off here.
-                remaining = max(0, self.frame_interval - (time.perf_counter() - start_time))
-                self._stop.wait(remaining)
-            else:
+            elif status != BitBlt.MINIMIZED:
                 raise NotImplementedError()
-    
+            next_frame = started + self.frame_interval
+            if self._pacer is not None:
+                self._pacer.WaitUntil(next_frame, self._stop)
+            else:
+                self._stop.wait(max(0, next_frame - time.perf_counter()))
+
     @override
     def OnResize(self, width, height):
-        client_width, client_height = width, height
-        self.DestroyBitmap()
-        self.CreateBitmap(client_width, client_height)
-        super().OnResize(client_width, client_height)
-    
-    def CreateBitmap(self, width, height):
-        hbitmap = win32gui.CreateCompatibleBitmap(self.hdc, width, height)
-        self.bitmap = win32ui.CreateBitmapFromHandle(hbitmap)
-        oldbmp = win32gui.SelectObject(self.memdc, hbitmap)
-
-        self.width  = width
-        self.height = height
-
-    def DestroyBitmap(self):
-        if self.bitmap is None:
-            return
-        win32gui.DeleteObject(self.bitmap.GetHandle())
-        self.bitmap = None
+        self.width, self.height = width, height
+        super().OnResize(width, height)
 
     def CaptureWindow(self):
         try:
-            (client_left, client_top, client_right, client_bot), offset = self.GetClientRect()
-            client_width  = client_right - client_left
-            client_height = client_bot   - client_top
-            if client_width == 0 or client_height == 0:
-                return (None, BitBlt.MINIMIZED)
+            (left, top, right, bottom), offset = self.GetClientRect()
+            width, height = right - left, bottom - top
+            if width == 0 or height == 0:
+                return None, BitBlt.MINIMIZED
+            if (width, height) != (self.width, self.height):
+                self.OnResize(width, height)
+            shape = (height, width, 4)
+            if self._mailbox is not None:
+                slot = self._mailbox.AcquireWriteSlot(shape)
+                if slot is None:
+                    return None, BitBlt.FAILED
+            else:
+                if self._local_slot is None or self._local_slot.frame.shape != shape:
+                    slot = self.AllocateSlot(shape, np.uint8)
+                    if self._local_slot is not None:
+                        self.ReleaseSlot(self._local_slot)
+                    self._local_slot = slot
+                slot = self._local_slot
 
-            if client_width != self.width or client_height != self.height:
-                self.OnResize(client_width, client_height)
-
-            # BitBlt to capture the window frame
-            win32gui.BitBlt(self.memdc, 0, 0, client_width, client_height, self.hdc, offset[0], offset[1], win32con.SRCCOPY)
-
-            # Get the bitmap data
-            bitmap_bits = self.bitmap.GetBitmapBits(True)
-            frame_buffer = np.frombuffer(bitmap_bits, dtype=np.uint8)
-            frame_buffer = frame_buffer.reshape((client_height, client_width, 4))
-
-            return (frame_buffer, BitBlt.SUCCESS)
+            old_bitmap = win32gui.SelectObject(self.memdc, slot.resource)
+            if self._default_bmp is None:
+                self._default_bmp = old_bitmap
+            try:
+                win32gui.BitBlt(self.memdc, 0, 0, width, height, self.hdc,
+                               offset[0], offset[1], win32con.SRCCOPY)
+            finally:
+                win32gui.SelectObject(self.memdc, self._default_bmp)
+            if self._mailbox is not None:
+                self._mailbox.CommitWriteSlot(slot)
+            return slot.frame, BitBlt.SUCCESS
         except win32gui.error:
-            return (None, BitBlt.FAILED)
+            return None, BitBlt.FAILED
