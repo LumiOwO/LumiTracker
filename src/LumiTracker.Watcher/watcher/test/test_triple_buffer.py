@@ -26,7 +26,7 @@ from watcher.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
 from watcher.enums import EClientType, ETurn
 from watcher.mailbox import FrameMailbox, FramePacket, FrameSlot
-from watcher.main_loop import CapturePipeline
+from watcher.main import CapturePipeline
 from watcher.pacer import FramePacer
 from watcher.protocol.mailer import ProtocolWriter
 from watcher.protocol.session import SessionController
@@ -332,12 +332,10 @@ class MailboxTests(unittest.TestCase):
         class CountingAsyncWriter(ProtocolWriter):
             def __init__(self):
                 self._counting_lock = CountingLock(reentrant=True)
-                super().__init__(SID, RecordingStream(), async_writer=False)
+                super().__init__(SID, RecordingStream(), async_writer=True, auto_start=False)
                 self.lock = self._counting_lock
                 self.condition = threading.Condition(self._counting_lock)
-                self.async_writer = True
-                self.thread = threading.Thread(target=self._Drain, name="message-out", daemon=True)
-                self.thread.start()
+                self.Start()
 
         aw = CountingAsyncWriter()
         self.addCleanup(aw.Close)
@@ -525,16 +523,20 @@ class NativeCaptureTests(unittest.TestCase):
         pixels = np.ones((2, 5, 4), np.uint8)
         frame = SimpleNamespace(width=3, height=2,
                                 crop=lambda *args: SimpleNamespace(frame_buffer=pixels[:, :3]))
+        next_frame = SimpleNamespace(width=3, height=2, crop=frame.crop)
         entered = threading.Event()
         stopped = threading.Event()
         wait = source._stop.wait
         def paced(timeout):
-            self.assertEqual(mailbox.generation, 1)
+            self.assertEqual(mailbox.generation, 2)
             entered.set()
             return wait(timeout)
         with patch.object(source._stop, "wait", side_effect=paced):
+            source.on_frame_arrived(frame, SimpleNamespace(stop=stopped.set))
+            self.assertEqual(mailbox.generation, 1)
+            self.assertFalse(entered.is_set())
             worker = threading.Thread(target=source.on_frame_arrived,
-                                      args=(frame, SimpleNamespace(stop=stopped.set)))
+                                      args=(next_frame, SimpleNamespace(stop=stopped.set)))
             worker.start()
             self.assertTrue(entered.wait(1))
             packet = mailbox.Pop(0)

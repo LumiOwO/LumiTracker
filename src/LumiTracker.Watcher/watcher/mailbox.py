@@ -3,7 +3,7 @@
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 import numpy as np
 
@@ -18,15 +18,17 @@ class FramePacket:
     width: int
     height: int
     generation: int
+    timestamp: Optional[float] = None
 
 
 class FrameSlot:
-    __slots__ = ("frame", "width", "height", "generation", "resource", "_retired")
+    __slots__ = ("frame", "width", "height", "generation", "timestamp", "resource", "_retired")
 
     def __init__(self, frame, resource=None):
         self.frame = frame
         self.height, self.width = frame.shape[:2]
         self.generation = 0
+        self.timestamp = None
         self.resource = resource
         self._retired = False
 
@@ -40,7 +42,7 @@ def release_slot(slot):
 
 
 class FrameMailbox:
-    def __init__(self, slot_allocator=allocate_slot, slot_releaser=release_slot):
+    def __init__(self, slot_allocator=allocate_slot, slot_releaser=release_slot, lossless=False):
         self._cond = threading.Condition(threading.Lock())
         self._slot_allocator = slot_allocator
         self._slot_releaser = slot_releaser
@@ -56,6 +58,8 @@ class FrameMailbox:
         self._published_count = 0
         self._dropped_count = 0
         self._closed = False
+        self._lossless = bool(lossless)
+        self._eof = False
 
     def _ReleaseSlots(self, slots):
         for slot in slots:
@@ -77,7 +81,7 @@ class FrameMailbox:
 
     def AcquireWriteSlot(self, shape, dtype=_UINT8):
         # Steady-state fast path: producer exclusively owns _write_slot and _spec.
-        if not self._closed and not self._retired_to_free and self._spec == (shape, dtype):
+        if not self._closed and not self._eof and not self._retired_to_free and self._spec == (shape, dtype):
             return self._write_slot
         return self._AcquireSlowPath(tuple(shape), np.dtype(dtype))
 
@@ -90,21 +94,23 @@ class FrameMailbox:
                 retired = self._retired_to_free
                 self._retired_to_free = []
             if retired is None:
-                if self._closed:
+                if self._closed or self._eof:
                     return None
                 if self._spec == (shape, dtype):
                     return self._write_slot
         if retired is not None:
             self._ReleaseSlots(retired)
             with self._cond:
-                if self._closed:
+                if self._closed or self._eof:
                     return None
                 if self._spec == (shape, dtype):
                     return self._write_slot
 
         slots = self._AllocateTriplet(shape, dtype)
         with self._cond:
-            if self._closed:
+            while self._lossless and self._has_new_frame and not (self._closed or self._eof):
+                self._cond.wait()
+            if self._closed or self._eof:
                 release = slots
                 result = None
             else:
@@ -125,14 +131,17 @@ class FrameMailbox:
         self._ReleaseSlots(release)
         return result
 
-    def CommitWriteSlot(self, slot):
+    def CommitWriteSlot(self, slot, timestamp=None):
         with self._cond:
-            if self._closed:
+            while self._lossless and self._has_new_frame and not (self._closed or self._eof):
+                self._cond.wait()
+            if self._closed or self._eof:
                 return False
             if slot is not self._write_slot:
                 raise RuntimeError("Write slot does not match active producer slot")
             self._generation += 1
             slot.generation = self._generation
+            slot.timestamp = timestamp
             self._published_count += 1
             if self._has_new_frame:
                 self._dropped_count += 1
@@ -141,7 +150,7 @@ class FrameMailbox:
             self._cond.notify()
             return True
 
-    def PublishFrame(self, frame, width=None, height=None):
+    def PublishFrame(self, frame, width=None, height=None, timestamp=None):
         if getattr(frame, "ndim", 0) < 2:
             raise ValueError("Frame must have two dimensions")
         actual_height, actual_width = frame.shape[:2]
@@ -153,7 +162,7 @@ class FrameMailbox:
         if slot is None:
             return False
         np.copyto(slot.frame, frame)
-        return self.CommitWriteSlot(slot)
+        return self.CommitWriteSlot(slot, timestamp=timestamp)
 
     def _CompleteLocked(self, slot):
         if not self._in_flight or slot is not self._read_slot:
@@ -165,23 +174,24 @@ class FrameMailbox:
             if self._spare_read_slot is not None:
                 self._retired_to_free.append(self._spare_read_slot)
             self._read_slot = self._spare_read_slot = None
-            self._cond.notify_all()
         elif slot._retired:
             self._retired_to_free.append(slot)
             self._read_slot = self._spare_read_slot
             self._spare_read_slot = None
+        if self._closed or (self._eof and not self._has_new_frame):
+            self._cond.notify_all()
 
     def CompleteAndPop(self, previous_slot=None, timeout=None):
         with self._cond:
             if previous_slot is not None:
                 self._CompleteLocked(previous_slot)
-            if not (self._closed or self._has_new_frame):
+            if not (self._closed or self._has_new_frame or self._eof):
                 if timeout is None:
-                    while not (self._closed or self._has_new_frame):
+                    while not (self._closed or self._has_new_frame or self._eof):
                         self._cond.wait()
                 elif timeout > 0:
                     deadline = time.monotonic() + timeout
-                    while not (self._closed or self._has_new_frame):
+                    while not (self._closed or self._has_new_frame or self._eof):
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             break
@@ -193,6 +203,8 @@ class FrameMailbox:
             self._read_slot, self._ready_slot = self._ready_slot, self._read_slot
             self._has_new_frame = False
             self._in_flight = True
+            if self._lossless:
+                self._cond.notify_all()
             return self._read_slot
 
     def Pop(self, timeout=None):
@@ -201,6 +213,18 @@ class FrameMailbox:
     def Complete(self, slot):
         with self._cond:
             self._CompleteLocked(slot)
+
+    def Finish(self, timeout=None):
+        with self._cond:
+            self._eof = True
+            self._cond.notify_all()
+            self._cond.wait_for(lambda: self._closed or (not self._has_new_frame and not self._in_flight),
+                                timeout=None if timeout is None else max(0.0, timeout))
+            if self._closed:
+                return "aborted"
+            if not self._has_new_frame and not self._in_flight:
+                return "drained"
+            return "timed_out"
 
     def Close(self):
         with self._cond:
@@ -237,3 +261,11 @@ class FrameMailbox:
     def closed(self):
         with self._cond:
             return self._closed
+
+    @property
+    def eof(self):
+        return self._eof
+
+    @property
+    def ended(self):
+        return self._closed or (self._eof and not self._has_new_frame)

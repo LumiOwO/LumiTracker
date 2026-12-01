@@ -1,6 +1,6 @@
 # Backend optimization roadmap
 
-Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, M6 `m6-ergonomics-polish`, Milestone A `backend-triple-buffer` (`d34c283`), Milestone B `backend-message-streamline` (`dd00524`), and the post-A/B `CaptureBase` & single-lock steady-state cleanup are implemented on frozen recognition logic. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain separate pending gates; live host verification and integrator review are still required.
+Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, M6 `m6-ergonomics-polish`, Milestone A `backend-triple-buffer` (`d34c283`), Milestone B `backend-message-streamline` (`dd00524`), the `CaptureBase` & single-lock steady-state cleanup (`4743926`), and `backend-runtime-unification` (`BackendThreadSlot`/`BackendThreadHost`, unified `watcher/main.py` + `__main__.py`, compiled C# `BackendEntrypoint.PythonModule`, Scheme A forward-compatible `ReleaseInstaller`, top-level `IPacer`, `PullCaptureBase`/`PushCaptureBase`, lossless `FrameMailbox` + `VirtualClock`, unified `SyntheticFrameSource`, and black-box `VideoFileCapture`) are implemented on frozen recognition logic. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain separate pending gates; live host verification and integrator review are still required.
 
 ## Goal
 
@@ -44,7 +44,7 @@ Stage 2a owns production messaging, unified session control (`start/pause/step/r
 
 - This document records direction, stage order, dependencies, and shared constraints; it is not one large implementation change.
 - Each stage uses independently reviewable OpenSpec changes with its own scope, tasks, and acceptance evidence. Split a stage further when its parts can be validated and delivered independently.
-- **Current detail status:** Stage 1A (`backend-test-pipeline`), M1-M4 (`code-structure-refactor`, implementing Stage 2a transport/decoupling), M5 (`backend-threading-config`), M6 (`m6-ergonomics-polish`), Milestone A (`backend-triple-buffer`, `d34c283`), Milestone B (`backend-message-streamline`, `dd00524`), and the post-A/B `CaptureBase` + single-lock cleanup are implemented. The historical `backend-message-control` draft records Stage 2a's original scope. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain pending; implementation does not satisfy those gates. Stages 2, 3, 4, and 5 remain directional until the gates produce baseline measurements (and current-version gameplay clips for Stage 4); do not freeze untested algorithms in requirements.
+- **Current detail status:** Stage 1A (`backend-test-pipeline`), M1-M4 (`code-structure-refactor`, implementing Stage 2a transport/decoupling), M5 (`backend-threading-config`), M6 (`m6-ergonomics-polish`), Milestone A (`backend-triple-buffer`, `d34c283`), Milestone B (`backend-message-streamline`, `dd00524`), the `CaptureBase` + single-lock cleanup (`4743926`), and `backend-runtime-unification` are implemented. The historical `backend-message-control` draft records Stage 2a's original scope. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain pending; implementation does not satisfy those gates. Stages 2, 3, 4, and 5 remain directional until the gates produce baseline measurements (and current-version gameplay clips for Stage 4); do not freeze untested algorithms in requirements.
 - Use proposed capability deltas under each change. Sync them into the main specifications under `agent/openspec/specs/` only after implementation and acceptance.
 - Update this roadmap only at milestone/gate transitions or scope changes, not on routine code commits.
 
@@ -110,11 +110,26 @@ Milestone A (`backend-triple-buffer`, commit `d34c283`) introduced the `FrameMai
 producer pacing, and event-driven logic with configurable `fps_interval` idle
 `LogFps("0.0")`. Milestone B (`backend-message-streamline`, commit `dd00524`) completes
 the four Python threads (`capture`, `logic`, `message-in`, `message-out`) with matching
-Windows `SetThreadDescription` names, plus WGC's native Rust callback thread. A
-post-A/B polish unified `CaptureBase` (`AllocateSlot`/`ReleaseSlot`/`BindPipeline`/
+Windows `SetThreadDescription` names, plus WGC's native Rust callback thread. Commit
+`4743926` unified `CaptureBase` (`AllocateSlot`/`ReleaseSlot`/`BindPipeline`/
 `PaceFrame`/`Close`), made steady-state `AcquireWriteSlot` lock-free, fused consumer
 `CompleteAndPop` into one mailbox lock per frame, and folded steady-state FPS/stall
 bookkeeping into `SessionController`'s existing exit lock (`on_completed`).
+
+The subsequent `backend-runtime-unification` pass unified all background OS thread creation
+under `BackendThreadSlot` + `BackendThreadHost` (`threading_utils.py`, sole production
+`threading.Thread` call site, pre-creating `message-out`/`message-in`/`capture` slots and
+running `logic` via `RunInline`), consolidated `window_watcher.py`/`runtime.py`/`main_loop.py`
+into `watcher/main.py` + `watcher/__main__.py`, introduced compiled C#
+`BackendEntrypoint.PythonModule = "watcher.main"` and Scheme A forward-compatible
+`ReleaseInstaller` validation (zero hardcoded business filenames + optional root-file updates),
+moved cross-frame pacing into stateful `IPacer` (`FramePacer` + `NoOpPacer`, keeping pure
+stdlib `clock.py` separate and resolving the WGC `between_callbacks` 36 FPS regression back
+to ~50 FPS), split `CaptureBase` into `PullCaptureBase` and `PushCaptureBase`, added
+`lossless` commit/resize backpressure plus `Finish()` EOF drain to `FrameMailbox` paired with
+`VirtualClock`, unified `SyntheticFrameSource` onto the full 4-thread framework (removing the
+legacy bypass), and added black-box `VideoFileCapture` (rational pull grid + exact EOF
+discovery) configured purely via additive `init.json` fields with zero extra CLI arguments.
 
 Form I keeps stderr NDJSON outbound and inline loopback TCP commands inbound.
 Strict UUID validation and first-accept listener closure protect the active session;
@@ -142,3 +157,29 @@ remain unchanged. Human review and maintainer acceptance remain separate gates.
    `BitBlt`, `OpenCvSharp4`, and exact 100-bit SIMD/`BitOperations.PopCount` Hamming search over
    the roughly 1,000-entry catalog. Retire Annoy and the roughly 87 MB `Package-Python` runtime
    only after 171-case Stage 1A parity verification.
+5. **Post-Refactor Updater Stability & Upgrade Compatibility Regression Testing:** Before any
+   public release shipping the refactored `LumiTracker.Core.Updating` pipeline (and after
+   removing `ReleaseInstaller.RequiredLayoutFiles` in favor of the minimal launchable-target
+   consumer guard plus optional root-file updates), run a dedicated end-to-end stability
+   regression pass on real published/packaged artifacts (beyond unit tests) and relocate
+   current-release completeness checks to the producer side (`cicd/packaging/package.py`):
+   - Producer-side packaging completeness gate in `cicd/packaging/package.py` verifying that
+     the staged Publish output for the *current* release contains all expected binaries,
+     runtime assets, and backend modules before emitting checksummed update ZIPs.
+   - Legacy `v1.3.14` -> post-refactor distinct-`InfoName` upgrade (Patch-only asset/Python reuse
+     and full 3-package upgrade, both Main and OB).
+   - Post-refactor version -> newer version upgrade across internal layout changes (renamed
+     Python entrypoint, changed internal DLL/asset layout, removed `LumiTrackerOB.exe`,
+     renamed app executable with updated `VersionSelector.exe`, optional/removed `Utils.bat`,
+     and future OB/Python-optional migration in `UpdateCoordinator` / `ValidateInstalledLayout`),
+     verifying zero false layout rejections.
+   - Slow-network download robustness: review `UpdateService._client.Timeout` (`300 s` total
+     request cap vs ~87 MB `Package-Python` on slow links where per-read `30 s` stall timeout
+     should govern instead of aborting healthy sustained downloads).
+   - Same-base hotfix progression (`Patch1` -> `Patch2`), stale running-process hotfix
+     idempotence, Main/OB restart directory tokens, `LumiTracker.ini.bak` preservation, and
+     deferred `CleanupObsoleteVersions()` behavior.
+   - Fault-injection and concurrency stability: `.update.lock` Main/OB contention, mirror
+     failover and read-timeout recovery, corrupted/truncated archive checksum rejection,
+     mid-download cancellation / app-exit drain, and pre-commit rollback with locked
+     `LumiTracker.ini` / `LumiTracker.exe` verified through real `VersionSelector.exe` launch.

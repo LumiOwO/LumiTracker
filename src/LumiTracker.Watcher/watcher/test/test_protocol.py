@@ -324,7 +324,7 @@ class ProtocolTests(unittest.TestCase):
             self.assertEqual(params.user_config_path, str(user))
             self.assertEqual(params.session_id, SID)
             self.assertEqual(params.port, 0)
-            bootstrap = "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('watcher.window_watcher',run_name='__main__')"
+            bootstrap = "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('watcher.main',run_name='__main__')"
             process = subprocess.Popen([sys.executable, "-E", "-B", "-c", bootstrap,
                                         str(REPO / "src/LumiTracker.Watcher"), str(init)],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -397,6 +397,45 @@ class CommandServerTests(unittest.TestCase):
         server = CommandServer(SID, writer, dispatch, **kwargs)
         self.addCleanup(server.Close)
         return server, stream
+
+    def TestUnmountedCloseReleasesBoundListener(self):
+        slot = threading_utils.BackendThreadSlot("message-in")
+        slot.Spawn()
+        self.addCleanup(slot.StopAndJoin, 1)
+        server, _ = self.Server(lambda envelope: self.fail("Closed server dispatched"), worker=slot)
+        self.assertEqual(server.socket.getsockname()[1], server.port)
+        server.Close()
+        server.Close()
+        self.assertTrue(server.stop.is_set())
+        self.assertTrue(server.listener_closed.is_set())
+        self.assertEqual(server.socket.fileno(), -1)
+        self.assertFalse(slot.mounted)
+        self.assertFalse(slot.thread.is_alive())
+        server.Start()
+        self.assertFalse(slot.mounted)
+
+    def TestConcurrentStartMountsPatchedLoopOnce(self):
+        entered, release = threading.Event(), threading.Event()
+        calls = []
+        slot = threading_utils.BackendThreadSlot("message-in")
+        slot.Spawn()
+        self.addCleanup(slot.StopAndJoin, 1)
+        server, _ = self.Server(lambda envelope: None, worker=slot)
+        def serve():
+            calls.append(threading.current_thread())
+            entered.set()
+            release.wait(2)
+        try:
+            with patch.object(server, "_ServeLoop", side_effect=serve):
+                with ThreadPoolExecutor(max_workers=4) as pool:
+                    list(pool.map(lambda _: server.Start(), range(8)))
+                self.assertTrue(entered.wait(1))
+                self.assertEqual(calls, [slot.thread])
+                self.assertIs(server.thread, slot.thread)
+                self.assertTrue(slot.mounted)
+        finally:
+            release.set()
+            server.Close(timeout=1)
 
     def TestSingleNativeNamedThreadAndListenerRefusal(self):
         observed = []
@@ -588,6 +627,241 @@ class CommandServerTests(unittest.TestCase):
                     self.assertTrue(closed.is_set())
                 self.assertEqual(dispatched, ["0"])
                 self.assertEqual(failures, [])
+
+
+class BackendThreadHostTests(unittest.TestCase):
+    def TestPrecreatedThreadParksUntilOneShotMount(self):
+        host = threading_utils.BackendThreadHost(("capture",))
+        slot = host.Get("capture")
+        parked, entered, release = threading.Event(), threading.Event(), threading.Event()
+        wait = slot._cond.wait
+        def wait_for_mount(timeout=None):
+            parked.set()
+            return wait(timeout)
+        self.assertIsNone(slot.thread)
+        self.assertFalse(slot.os_started)
+        self.assertFalse(slot.mounted)
+        self.assertFalse(slot.finished)
+        self.assertTrue(slot.Join())
+        try:
+            with patch.object(slot._cond, "wait", side_effect=wait_for_mount):
+                host.SpawnAll()
+                self.assertTrue(parked.wait(1))
+            native = slot.thread
+            self.assertIsInstance(native, threading.Thread)
+            self.assertEqual(native.name, "capture")
+            self.assertTrue(native.daemon)
+            self.assertTrue(slot.os_started)
+            self.assertTrue(native.is_alive())
+            self.assertFalse(slot.mounted)
+            self.assertFalse(slot.finished)
+            self.assertFalse(slot.is_task_alive)
+            host.SpawnAll()
+            self.assertIs(slot.thread, native)
+            def loop():
+                entered.set()
+                release.wait(2)
+            self.assertIs(host.Mount("capture", loop, on_stop=release.set), slot)
+            self.assertTrue(entered.wait(1))
+            self.assertTrue(slot.is_task_alive)
+            with self.assertRaises(RuntimeError):
+                slot.Mount(lambda: None)
+        finally:
+            release.set()
+            slot.StopAndJoin(1)
+        self.assertTrue(slot.finished)
+        self.assertTrue(slot.loop_succeeded)
+        self.assertFalse(slot.is_task_alive)
+        with self.assertRaises(RuntimeError):
+            slot.Mount(lambda: None)
+
+    def TestNativeSpawnFailureRollsBackAndCanRetry(self):
+        slot = threading_utils.BackendThreadSlot("capture")
+        with patch.object(threading.Thread, "start", side_effect=RuntimeError("Native start failed")):
+            with self.assertRaisesRegex(RuntimeError, "Native start failed"):
+                slot.Spawn()
+        self.assertIsNone(slot.thread)
+        self.assertFalse(slot.os_started)
+        self.assertFalse(slot.finished)
+        slot.Mount(lambda: None)
+        self.assertTrue(slot.Join(1))
+        self.assertTrue(slot.os_started)
+        self.assertTrue(slot.finished)
+        self.assertTrue(slot.loop_succeeded)
+
+    def TestSpawnAllPartialFailureJoinsEarlierIdleSlots(self):
+        host = threading_utils.BackendThreadHost()
+        failure = RuntimeError("Second native start failed")
+        with patch.object(host.Get("message-in"), "Spawn", side_effect=failure):
+            with self.assertRaises(RuntimeError) as caught:
+                host.SpawnAll()
+        self.assertIs(caught.exception, failure)
+        first = host.Get("message-out")
+        self.assertTrue(first.os_started)
+        self.assertTrue(first.finished)
+        self.assertFalse(first.mounted)
+        self.assertFalse(first.thread.is_alive())
+        self.assertFalse(host.Get("capture").os_started)
+
+    def TestShutdownUnmountedLeavesMountedTaskRunning(self):
+        host = threading_utils.BackendThreadHost()
+        entered, release = threading.Event(), threading.Event()
+        host.SpawnAll()
+        slot = host.Get("capture")
+        def loop():
+            entered.set()
+            release.wait(2)
+        try:
+            host.Mount("capture", loop, on_stop=release.set)
+            self.assertTrue(entered.wait(1))
+            host.ShutdownUnmounted(timeout=1)
+            self.assertTrue(slot.is_task_alive)
+            for name in ("message-out", "message-in"):
+                idle = host.Get(name)
+                self.assertTrue(idle.finished)
+                self.assertFalse(idle.mounted)
+                self.assertFalse(idle.thread.is_alive())
+                with self.assertRaises(RuntimeError):
+                    idle.Mount(lambda: None)
+        finally:
+            release.set()
+            slot.StopAndJoin(1)
+            host.ShutdownUnmounted(timeout=1)
+
+    def TestStopHookRunsOnceOutsideSlotLockAndSelfJoinIsSafe(self):
+        slot = threading_utils.BackendThreadSlot("capture")
+        entered, release = threading.Event(), threading.Event()
+        calls, self_joined = [], []
+        def loop():
+            self_joined.append(slot.Join())
+            entered.set()
+            release.wait(2)
+        def stop():
+            acquired = slot._cond.acquire(blocking=False)
+            calls.append(acquired)
+            if acquired:
+                slot._cond.release()
+            release.set()
+        try:
+            slot.Mount(loop, on_stop=stop)
+            self.assertTrue(entered.wait(1))
+            self.assertTrue(slot.StopAndJoin(1))
+            slot.RequestStop()
+        finally:
+            release.set()
+            slot.StopAndJoin(1)
+        self.assertEqual(calls, [True])
+        self.assertEqual(self_joined, [True])
+
+    def TestTaskStaysAliveThroughErrorAndExitHooks(self):
+        slot = threading_utils.BackendThreadSlot("capture")
+        error_entered, error_release = threading.Event(), threading.Event()
+        exit_entered, exit_release = threading.Event(), threading.Event()
+        primary, cleanup = ValueError("Loop failed"), RuntimeError("Exit failed")
+        errors, uncaught = [], []
+        def loop():
+            raise primary
+        def on_error(exc):
+            errors.append(exc)
+            if exc is primary:
+                error_entered.set()
+                error_release.wait(2)
+            raise RuntimeError("Error callback failed")
+        def on_exit():
+            exit_entered.set()
+            exit_release.wait(2)
+            raise cleanup
+        with patch.object(threading, "excepthook", side_effect=uncaught.append):
+            try:
+                slot.Mount(loop, on_error=on_error, on_exit=on_exit)
+                self.assertTrue(error_entered.wait(1))
+                self.assertFalse(slot.Join(0))
+                self.assertTrue(slot.is_task_alive)
+                self.assertFalse(slot.finished)
+                error_release.set()
+                self.assertTrue(exit_entered.wait(1))
+                self.assertFalse(slot.Join(0))
+                self.assertTrue(slot.is_task_alive)
+                self.assertFalse(slot.finished)
+            finally:
+                error_release.set()
+                exit_release.set()
+                slot.StopAndJoin(1)
+        self.assertIs(slot.error, primary)
+        self.assertEqual(errors, [primary, cleanup])
+        self.assertEqual(uncaught, [])
+        self.assertTrue(slot.finished)
+        self.assertFalse(slot.is_task_alive)
+        self.assertFalse(slot.loop_succeeded)
+
+    def TestInlinePreservesPrimaryErrorAndRestoresThreadName(self):
+        original = threading.current_thread().name
+        primary, cleanup = ValueError("Loop failed"), RuntimeError("Exit failed")
+        observed = []
+        def loop():
+            observed.append(threading.current_thread().name)
+            raise primary
+        def on_error(exc):
+            observed.append(exc)
+            raise RuntimeError("Error callback failed")
+        def on_exit():
+            observed.append("exit")
+            raise cleanup
+        with self.assertRaises(ValueError) as caught:
+            threading_utils.BackendThreadHost.RunInline("logic", loop, on_error=on_error, on_exit=on_exit)
+        self.assertIs(caught.exception, primary)
+        self.assertEqual(observed, ["logic", primary, "exit", cleanup])
+        self.assertEqual(threading.current_thread().name, original)
+        with self.assertRaises(RuntimeError) as caught:
+            threading_utils.BackendThreadHost.RunInline("logic", lambda: None, on_exit=on_exit)
+        self.assertIs(caught.exception, cleanup)
+        self.assertEqual(threading.current_thread().name, original)
+
+
+class WriterSlotTests(unittest.TestCase):
+    def TestConcurrentStartMountsPatchedDrainLoopOnce(self):
+        entered = threading.Event()
+        slot = threading_utils.BackendThreadSlot("message-out")
+        slot.Spawn()
+        self.addCleanup(slot.StopAndJoin, 1)
+        stream = RecordingStream()
+        writer = ProtocolWriter(SID, stream, async_writer=True, auto_start=False, worker=slot)
+        self.addCleanup(writer.Close)
+        calls = []
+        drain = writer._DrainLoop
+        def patched_drain():
+            calls.append(threading.current_thread())
+            entered.set()
+            drain()
+        with patch.object(writer, "_DrainLoop", side_effect=patched_drain):
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                list(pool.map(lambda _: writer.Start(), range(8)))
+            self.assertTrue(entered.wait(1))
+            writer.Write("lifecycle", {"event": "ready", "port": 1})
+            self.assertTrue(writer.Close(timeout=1))
+        self.assertEqual(calls, [slot.thread])
+        self.assertIs(writer.thread, slot.thread)
+        self.assertEqual(len(stream.messages), 1)
+        writer.Start()
+        self.assertFalse(slot.thread.is_alive())
+
+    def TestUnmountedWriterCloseHandlesEmptyAndReliableQueues(self):
+        for reliable in (False, True):
+            with self.subTest(reliable=reliable):
+                slot = threading_utils.BackendThreadSlot("message-out")
+                slot.Spawn()
+                writer = ProtocolWriter(SID, RecordingStream(), async_writer=True,
+                                        auto_start=False, worker=slot)
+                try:
+                    if reliable:
+                        writer.Write("lifecycle", {"event": "ready", "port": 1})
+                    self.assertEqual(writer.Close(), not reliable)
+                    self.assertEqual(writer.state, "FAILED" if reliable else "CLOSED")
+                    self.assertFalse(slot.mounted)
+                    self.assertEqual(writer.Close(), not reliable)
+                finally:
+                    slot.StopAndJoin(1)
+                self.assertFalse(slot.thread.is_alive())
 
 
 class AsyncSessionTests(unittest.TestCase):

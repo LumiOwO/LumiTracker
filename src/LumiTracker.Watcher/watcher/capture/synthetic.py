@@ -6,12 +6,13 @@ from .base import CaptureBase
 
 
 class SyntheticFrameSource(CaptureBase):
-    def __init__(self, frames=None, ctx=None):
-        super().__init__(ctx=ctx)
+    def __init__(self, frames=None, ctx=None, timer_lease=True):
+        super().__init__(ctx=ctx, timer_lease=timer_lease)
         self.frames = None if frames is None else iter(frames)
         self._condition = threading.Condition()
         self._paused = False
         self._steps = 0
+        self._produced = 0
         self._size = None
         self._push_lock = threading.Lock()
         self.started = threading.Event()
@@ -48,10 +49,16 @@ class SyntheticFrameSource(CaptureBase):
         with self._condition:
             self._condition.notify_all()
 
-    def Push(self, frame):
+    def GetProduced(self):
+        with self._condition:
+            return self._produced
+
+    def Push(self, frame, timestamp=None):
         with self._push_lock:
             if self._stop.is_set():
                 return False
+            if self._mailbox is not None:
+                return self._PublishFrameCopy(frame, timestamp=timestamp)
             height, width = frame.shape[:2]
             if self._size != (width, height):
                 self.OnResize(width, height)
@@ -70,10 +77,15 @@ class SyntheticFrameSource(CaptureBase):
                     return
                 if self._paused:
                     self._steps -= 1
+                if self._mailbox is not None:
+                    self._produced += 1
             if pending is None:
                 try:
                     pending = next(self.frames)
                 except StopIteration:
+                    if self._mailbox is not None:
+                        with self._condition:
+                            self._produced -= 1
                     return
             # A concurrent pause retains the frame for the next replay permit.
             if self.Push(pending) is not False:

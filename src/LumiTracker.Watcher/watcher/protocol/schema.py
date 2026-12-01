@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -44,6 +45,82 @@ def parse_json(line):
 
 def _invalid_constant(value):
     raise ValueError("Invalid JSON number: " + value)
+
+
+def _finite_float(value, name, minimum=0.0, maximum=None, exclusive_minimum=False):
+    try:
+        if type(value) not in (int, float):
+            raise ValueError()
+        result = float(value)
+        if (not math.isfinite(result) or result < minimum
+                or (exclusive_minimum and result == minimum)
+                or (maximum is not None and result > maximum)):
+            raise ValueError()
+        return result
+    except (ValueError, OverflowError, TypeError) as exc:
+        raise ProtocolError("INVALID_FRAME", "Invalid " + name) from exc
+
+
+def _video_resolution(value):
+    if value is None:
+        return None
+    if isinstance(value, str):
+        presets = {"720p": (1280, 720), "1080p": (1920, 1080),
+                   "2k": (2560, 1440), "4k": (3840, 2160)}
+        if value in presets:
+            return presets[value]
+        match = re.fullmatch(r"([0-9]+)x([0-9]+)", value)
+        if match is None:
+            raise ProtocolError("INVALID_FRAME", "Invalid video resolution")
+        try:
+            value = [int(match.group(1)), int(match.group(2))]
+        except ValueError as exc:
+            raise ProtocolError("INVALID_FRAME", "Invalid video resolution") from exc
+    if (not isinstance(value, list) or len(value) != 2
+            or any(type(size) is not int or size < 2 or size % 2 for size in value)):
+        raise ProtocolError("INVALID_FRAME", "Invalid video resolution")
+    return tuple(value)
+
+
+def _video_config(value):
+    defaults = {"path": "", "playback": "realtime", "delivery_mode": "pull",
+                "resolution": None, "resize_at": [], "source_fps": None,
+                "callback_gap_ms": 0.0, "stall_at": [], "preload_frames": 0,
+                "duration_s": None, "loop": False}
+    if not isinstance(value, dict) or any(key not in defaults for key in value):
+        raise ProtocolError("INVALID_FRAME", "Invalid video fields")
+    result = {**defaults, **value}
+    if not isinstance(result["path"], str) or not result["path"].strip():
+        raise ProtocolError("INVALID_FRAME", "Video requires a non-empty path")
+    for key, choices in (("playback", ("realtime", "fast_forward")),
+                         ("delivery_mode", ("pull", "push"))):
+        if result[key] not in choices:
+            raise ProtocolError("INVALID_FRAME", "Invalid video " + key)
+    result["resolution"] = _video_resolution(result["resolution"])
+    if result["source_fps"] is not None:
+        result["source_fps"] = _finite_float(result["source_fps"], "source_fps", 0.1, 1000)
+    result["callback_gap_ms"] = _finite_float(result["callback_gap_ms"], "callback_gap_ms", 0, 5000)
+    if result["duration_s"] is not None:
+        result["duration_s"] = _finite_float(result["duration_s"], "duration_s", exclusive_minimum=True)
+    if type(result["preload_frames"]) is not int or not 0 <= result["preload_frames"] <= 600:
+        raise ProtocolError("INVALID_FRAME", "Invalid preload_frames")
+    if type(result["loop"]) is not bool:
+        raise ProtocolError("INVALID_FRAME", "Invalid video loop")
+    for key, field_name in (("resize_at", "resolution"), ("stall_at", "duration_s")):
+        if not isinstance(result[key], list):
+            raise ProtocolError("INVALID_FRAME", "Invalid " + key)
+        entries = []
+        for entry in result[key]:
+            if not isinstance(entry, dict) or set(entry) != {"at_s", field_name}:
+                raise ProtocolError("INVALID_FRAME", "Invalid " + key + " entry")
+            at_s = _finite_float(entry["at_s"], key + ".at_s")
+            field_value = (_video_resolution(entry[field_name]) if field_name == "resolution" else
+                           _finite_float(entry[field_name], key + ".duration_s", exclusive_minimum=True))
+            entries.append({"at_s": at_s, field_name: field_value})
+        result[key] = sorted(entries, key=lambda entry: entry["at_s"])
+    if result["playback"] == "fast_forward" and (result["callback_gap_ms"] > 0 or result["stall_at"]):
+        raise ProtocolError("INVALID_FRAME", "Fast-forward playback does not support realtime faults")
+    return result
 
 
 @dataclass
@@ -161,6 +238,7 @@ class InitConfig:
     protocol_version: int = PROTOCOL_VERSION
 
     log_interval: Optional[float] = None
+    video: Optional[dict] = None
 
     @classmethod
     def Load(cls, path):
@@ -171,22 +249,23 @@ class InitConfig:
         except TypeError as exc:
             raise ProtocolError("INVALID_FRAME", "Missing launch fields") from exc
         if result.log_interval is not None:
-            try:
-                if (type(result.log_interval) not in (int, float) or not math.isfinite(result.log_interval)
-                        or not 0.1 <= result.log_interval <= 3600):
-                    raise ValueError()
-                result.log_interval = float(result.log_interval)
-            except (ValueError, OverflowError, TypeError) as exc:
-                raise ProtocolError("INVALID_FRAME", "Invalid log_interval") from exc
+            result.log_interval = _finite_float(result.log_interval, "log_interval", 0.1, 3600)
         if type(result.protocol_version) is not int or result.protocol_version != PROTOCOL_VERSION:
             raise ProtocolError("UNSUPPORTED_VERSION", "Unsupported protocol version")
         if not isinstance(result.session_mode, str) or result.session_mode not in {"live", "replay"}:
             raise ProtocolError("INVALID_FRAME", "Invalid session_mode")
-        if not isinstance(result.capture_type, str) or result.capture_type not in {"BitBlt", "WindowsCapture", "Synthetic"}:
+        if (not isinstance(result.capture_type, str)
+                or result.capture_type not in {"BitBlt", "WindowsCapture", "Synthetic", "VideoFile"}):
             raise ProtocolError("INVALID_FRAME", "Invalid capture_type")
+        if result.capture_type == "VideoFile":
+            if result.session_mode != "live":
+                raise ProtocolError("INVALID_FRAME", "VideoFile requires live session_mode")
+            result.video = _video_config(result.video)
+        elif result.video is not None:
+            raise ProtocolError("INVALID_FRAME", "video requires VideoFile capture")
         if type(result.hwnd) is not int or not -(2**63) <= result.hwnd < 2**63:
             raise ProtocolError("INVALID_FRAME", "Invalid hwnd")
-        if result.hwnd == 0 and result.capture_type != "Synthetic" and result.session_mode != "replay":
+        if result.hwnd == 0 and result.capture_type not in {"Synthetic", "VideoFile"} and result.session_mode != "replay":
             raise ProtocolError("INVALID_FRAME", "Live capture requires hwnd")
         if type(result.port) is not int or not 0 <= result.port <= 65535:
             raise ProtocolError("INVALID_FRAME", "Invalid port")

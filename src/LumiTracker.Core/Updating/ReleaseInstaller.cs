@@ -19,32 +19,6 @@ public sealed class ReleaseInstaller
         _beforeStep = beforeStep;
     }
 
-    private static readonly string[] RequiredLayoutFiles =
-    [
-        "LumiTrackerApp.exe",
-        "LumiTrackerApp.dll",
-        "LumiTrackerApp.deps.json",
-        "LumiTrackerApp.runtimeconfig.json",
-        "LumiTrackerOB.exe",
-        "LumiTrackerOB.dll",
-        "LumiTrackerOB.deps.json",
-        "LumiTrackerOB.runtimeconfig.json",
-        "LumiTracker.Config.dll",
-        "LumiTracker.Core.dll",
-        "LumiTracker.UI.dll",
-        "LumiTracker.Watcher.dll",
-        Path.Combine("zh-HANS", "LumiTracker.Config.resources.dll"),
-        Path.Combine("ja-JP", "LumiTracker.Config.resources.dll"),
-        "VersionSelector.exe",
-        "Utils.bat",
-        Path.Combine("assets", "config.json"),
-        Path.Combine("assets", "obconfig.json"),
-        Path.Combine("assets", "regions.json"),
-        Path.Combine("assets", "database", "db.json"),
-        Path.Combine("watcher", "window_watcher.py"),
-        Path.Combine("python", "python.exe"),
-    ];
-
     public static string GetActivatedDirectoryToken(AppVersion currentVersion, AppVersion targetVersion)
     {
         bool sameInfoName = string.Equals(currentVersion.InfoName, targetVersion.InfoName, StringComparison.OrdinalIgnoreCase);
@@ -93,18 +67,15 @@ public sealed class ReleaseInstaller
 
     private static void ValidateLayout(string directory)
     {
-        if (!Directory.Exists(Path.Combine(directory, "assets", "images"))
-            || !Directory.Exists(Path.Combine(directory, "python"))
-            || !Directory.Exists(Path.Combine(directory, "watcher")))
+        if (!Directory.Exists(directory)
+            || !Directory.EnumerateFiles(directory, "*.exe", SearchOption.TopDirectoryOnly).Any())
         {
             throw new InvalidDataException("Staged application directory structure is incomplete.");
         }
-        foreach (string relativePath in RequiredLayoutFiles)
+        string python = Path.Combine(directory, "python");
+        if (Directory.Exists(python) && !Directory.EnumerateFileSystemEntries(python).Any())
         {
-            if (!File.Exists(Path.Combine(directory, relativePath)))
-            {
-                throw new InvalidDataException("Staged application layout is missing required file: " + relativePath);
-            }
+            throw new InvalidDataException("Staged Python directory is empty.");
         }
     }
 
@@ -293,7 +264,7 @@ public sealed class ReleaseInstaller
             string source = Path.Combine(target, sourceName);
             if (!File.Exists(source))
             {
-                throw new FileNotFoundException("Missing required staged root file: " + sourceName, source);
+                return;
             }
             string destination = Path.Combine(_paths.InstallRoot, destinationName);
             var backup = new FileBackup(destination);

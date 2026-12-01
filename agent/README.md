@@ -18,29 +18,11 @@ Game window -> Python capture -> FrameManager -> states/tasks -> JSON events
                                                            -> OB client/server
 ```
 
-Live capture uses exactly four Python execution threads: `capture`, `logic`,
-`message-in`, and `message-out`, with matching Windows `SetThreadDescription` names.
-WGC additionally owns a native Rust callback thread. Both `BitBlt` and `WindowsCapture`
-share one unified `CaptureBase` contract (`AllocateSlot`/`ReleaseSlot`/`BindPipeline`/
-`PaceFrame`/`Close`) wired to the `FrameMailbox` 3-slot SwapChain (`_write_slot`,
-`_ready_slot`, `_read_slot`). Steady-state capture uses zero locks in `AcquireWriteSlot`
-and one mailbox lock in `CommitWriteSlot`; BitBlt writes directly into reusable
-`CreateDIBSection` slots (zero CPU copy), while WGC uses `np.copyto` into its hot
-pre-allocated `np.empty` slot before returning to Rust. Stable geometry requires zero
-steady-state allocation or release of full-frame pixel buffers or `FrameSlot` wrappers
-(excluding upstream callback wrappers created inside third-party `windows-capture`).
+Live capture, black-box video simulation (`VideoFileCapture`), and synthetic replay (`SyntheticFrameSource`) all run through one unified `BackendRuntime` (`watcher/main.py`) owning a `BackendThreadHost` (`watcher/threading_utils.py`, sole production `threading.Thread` creation site) that pre-creates three one-shot named background OS thread slots (`message-out`, `message-in`, `capture`, with Windows `SetThreadDescription`) and executes `logic` inline via `RunInline("logic", ...)`. `ProtocolWriter`, `CommandServer`, and `CapturePipeline` are pure business components accepting optional injected `BackendThreadSlot`s. Under `windows-capture 1.2.0`, blocking `start()` executes on the `capture` slot. All capture drivers share one `CaptureBase` hierarchy (`PullCaptureBase` for `BitBlt`, `PushCaptureBase` for `WindowsCapture` and `VideoFileCapture`) wired to the `FrameMailbox` 3-slot SwapChain (`_write_slot`, `_ready_slot`, `_read_slot`, supporting both non-blocking Live and backpressured `lossless=True` + `Finish()` EOF drain) and top-level stateful `IPacer` (`FramePacer` cross-frame `_next_frame` deadline with oversleep re-anchoring, or zero-lease `NoOpPacer`; `clock.py` stays separate and pure stdlib). Warmed ordinary Live capture uses zero locks in `AcquireWriteSlot` and one mailbox lock in `CommitWriteSlot`; BitBlt writes directly into reusable `CreateDIBSection` slots (zero CPU copy), while WGC uses `np.copyto` into its hot pre-allocated `np.empty` slot before returning to Rust. Stable geometry requires zero steady-state allocation or release of full-frame pixel buffers or `FrameSlot` wrappers (excluding upstream callback wrappers created inside third-party `windows-capture`), and `BackendThreadHost` adds zero per-frame locks.
 
-The capture producer paces `frame_limit`. Event-driven `logic` runs
-`CapturePipeline.MainLoop -> SessionController -> FrameManager`, using fused
-single-lock `CompleteAndPop(active_slot, timeout=fps_interval)` (bounded by the next
-FPS window; zero per-frame lambdas) and idle `LogFps("0.0")` while running; steady-state
-FPS/stall bookkeeping runs inside `SessionController`'s exit lock via `on_completed`.
-`fps_interval` is configurable via `LOG_INTERVAL / 10`; only fresh frames run
-recognition. Stop closes mailbox admission, and `CaptureBase.Close()` releases owned
-slots only after the active reader completes (before subclass `OnClosed()` GDI cleanup).
-The C# subprocess timeout remains the escape for hung native capture or recognition.
-Termination without a completed stop acknowledgement marks tracking incomplete; an
-acknowledged stop followed by idle native teardown does not create a false fatal.
+Top-level `IPacer` paces `frame_limit` on the capture slot (subclasses contain no manual pacing or `perf_counter()` loops). Event-driven inline `logic` (`RunInline`) runs `CapturePipeline.RunLogicLoop -> SessionController -> FrameManager`, using fused single-lock `CompleteAndPop(active_slot, timeout=fps_interval)` (zero per-frame lambdas), `VirtualClock` PTS advancement on admitted `fast_forward` frames (with single-domain wall-time stall detection), replay pause-retention with exact step-permit accounting, and idle `LogFps("0.0")` while running; steady-state FPS/stall bookkeeping runs inside `SessionController`'s exit lock via `on_completed`. `fps_interval` is configurable via `LOG_INTERVAL / 10`; only fresh frames run recognition. Stop closes mailbox admission, `CapturePipeline._OnCaptureExit()` drains `Finish()` on clean lossless EOF before closing the source and releasing owned slots (`BackendThreadSlot.finished` publishes only after all exit hooks finish), and `BackendRuntime` reserves `0.3 s` from the `1.2 s` shared shutdown deadline for terminal stop/writer flushing while `ShutdownUnmounted()` cleans any unused pre-spawned slots. The C# subprocess timeout remains the escape for hung native capture or recognition. Termination without a completed stop acknowledgement marks tracking incomplete; an acknowledged stop followed by idle native teardown does not create a false fatal.
+
+`python -m watcher.main <init.json>` (and `python -m watcher <init.json>` via `watcher/__main__.py`) is the sole CLI entrypoint (zero extra CLI flags; C# references compiled `LumiTracker.Config.BackendEntrypoint.PythonModule = "watcher.main"`, never stored in `assets/config.json`). Additive `capture_type: "VideoFile"` + validated `video` config inside `init.json` supports black-box `realtime` (`pull` with exact rational FPS ratio / `push`, explicit `resolution`, `source_fps`, `callback_gap_ms`, `resize_at`, `stall_at`, `preload_frames`, `duration_s`, `loop` with exact EOF discovery) and lossless `fast_forward` runs.
 
 Form I messaging uses `message-out` for two-lane stderr NDJSON and one daemon
 `message-in` for strict UUID-validated loopback TCP commands dispatched inline.
@@ -73,14 +55,14 @@ and the verified, input-compatible develop report path. Preserve separate
 PASS/XFAIL/OBSERVED counts and report measured latency changes. Installer/package
 and human upgrade/rollback acceptance remain separate release gates.
 
-`App.xaml.cs` registers the main app's services and view models. `Models/GameWatcher.cs` manages the watcher lifecycle. `LumiTracker.Watcher/PythonBackend.cs` launches bundled Python with `-m watcher.window_watcher`: Python emits framed NDJSON through stderr, while C# sends commands through a loopback TCP socket. `GameEventHook.cs` dispatches recognized events and implements Core's `ITrackingIntegritySource`; `MainMatchService` binds integrity signals through `MatchEventCoordinator.ObserveIntegrity`. Keep event names and payloads compatible across both languages.
+`App.xaml.cs` registers the main app's services and view models. `Models/GameWatcher.cs` manages the watcher lifecycle. `LumiTracker.Watcher/PythonBackend.cs` launches bundled Python with `-m {BackendEntrypoint.PythonModule}` (`watcher.main`): Python emits framed NDJSON through stderr, while C# sends commands through a loopback TCP socket. `GameEventHook.cs` dispatches recognized events and implements Core's `ITrackingIntegritySource`; `MainMatchService` binds integrity signals through `MatchEventCoordinator.ObserveIntegrity`. Keep event names and payloads compatible across both languages.
 
 | Task | Start with |
 | --- | --- |
 | UI or navigation | `src/LumiTracker/Views/`, `ViewModels/`, `Controls/`, and `App.xaml.cs` |
 | Deck import, tracking, history | `src/LumiTracker.Core/Decks/`, `State/`; `src/LumiTracker.UI/Models/CardList.cs`; `src/LumiTracker/Models/DeckData.cs`, `ViewModels/Pages/DeckViewModel.cs` |
-| Game detection or backend lifecycle | `src/LumiTracker/Models/GameWatcher.cs`; `src/LumiTracker.Watcher/ProcessWatcher.cs`, `Backend.cs` |
-| Recognition or capture | `src/LumiTracker.Watcher/watcher/window_watcher.py`, `main_loop.py`, `mailbox.py`, `pacer.py`, `capture/`, `engine/frame_manager.py`, `states/`, `tasks/`, `feature.py` |
+| Game detection or backend lifecycle | `src/LumiTracker/Models/GameWatcher.cs`; `src/LumiTracker.Watcher/ProcessWatcher.cs`, `Backend.cs`, `src/LumiTracker.Config/BackendEntrypoint.cs` |
+| Recognition or capture | `src/LumiTracker.Watcher/watcher/main.py`, `__main__.py`, `mailbox.py`, `pacer.py`, `clock.py`, `threading_utils.py`, `capture/`, `engine/frame_manager.py`, `states/`, `tasks/`, `feature.py` |
 | Backend messaging and session control | `src/LumiTracker.Watcher/watcher/protocol/{schema,framing,mailer,command_server,session}.py` |
 | Recognition regions | `src/LumiTracker.Watcher/watcher/regions.py`, `src/LumiTracker.Config/Regions.cs`, `assets/regions.json` |
 | Events shared across languages | `src/LumiTracker.Watcher/GameEventHook.cs`, `src/LumiTracker.Config/Enums.cs`, `src/LumiTracker.Watcher/watcher/enums.py` |
@@ -170,7 +152,7 @@ if (-not (Get-Item -LiteralPath .\watcher -Force -ErrorAction SilentlyContinue))
 .\python\python.exe -E -B -c "import watcher; print(watcher.__file__)"
 ```
 
-Expect the imported package to resolve through the junction to `src/LumiTracker.Watcher/watcher/`. Do not replace an existing directory or broken link blindly. The junction does not install packages or supply card data. Python runtime defaults live in `watcher/config.py` and never read `assets/config.json` by default. The latter contains 19 frontend/app defaults; offline ANN build settings live in `agent/scripts/build_database.py`. Live sessions overlay an explicit user config and the host's validated per-session `log_interval` (0.1 through 3600 seconds). Explicit test-only `base_config_path` precedes user overrides; Stage 1A uses internal defaults without user overlays. Launching `window_watcher` directly also requires live initialization parameters; use the app for normal capture testing.
+Expect the imported package to resolve through the junction to `src/LumiTracker.Watcher/watcher/`. Do not replace an existing directory or broken link blindly. The junction does not install packages or supply card data. Python runtime defaults live in `watcher/config.py` and never read `assets/config.json` by default. The latter contains 19 frontend/app defaults; offline ANN build settings live in `agent/scripts/build_database.py`. Live sessions overlay an explicit user config and the host's validated per-session `log_interval` (0.1 through 3600 seconds). Explicit test-only `base_config_path` precedes user overrides; Stage 1A uses internal defaults without user overlays. Launching `watcher.main` directly also requires live initialization parameters; use the app for normal capture testing.
 
 ### 5. Restore, Build and Run
 

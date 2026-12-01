@@ -138,7 +138,7 @@ namespace LumiTracker.Watcher
                     StartInfo = startInfoFactory?.Invoke(initFilePath) ?? new ProcessStartInfo
                     {
                         FileName = Path.Combine(Configuration.AppDir, "python", "python.exe"),
-                        Arguments = $"-E -B -m watcher.window_watcher \"{initFilePath}\"",
+                        Arguments = $"-E -B -m {BackendEntrypoint.PythonModule} \"{initFilePath}\"",
                         UseShellExecute = false,
                         RedirectStandardError = true,
                         CreateNoWindow = true,

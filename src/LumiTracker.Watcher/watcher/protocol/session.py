@@ -7,11 +7,12 @@ from collections import OrderedDict
 
 from .schema import COMMANDS, Envelope, ProtocolError
 from .command_server import CommandServer
+from ..clock import VirtualClock
 
 
 class SessionController:
     STOP_PRIORITY = {"closed": 0, "source_closed": 1, "command": 2,
-                     "writer_error": 3, "capture_error": 4, "frame_error": 5}
+                     "writer_error": 3, "command_error": 3, "capture_error": 4, "frame_error": 5}
 
     def __init__(self, frame_manager, writer, mode="live", source=None):
         if mode not in {"live", "replay"}:
@@ -24,7 +25,9 @@ class SessionController:
         self.state = "running" if mode == "live" else "idle"
         self.state_version = 0
         self.last_frame = 0
+        self.admitted_frames = 0
         self.lock = threading.RLock()
+        self._replay_condition = threading.Condition(self.lock)
         self.frame_lock = threading.Lock()
         self.stopped = threading.Event()
         self.stop_event = threading.Event()
@@ -69,14 +72,16 @@ class SessionController:
         except ProtocolError:
             return False
 
-    def Start(self, port=0):
+    def Start(self, port=0, server_worker=None):
         with self.lock:
             if self._stopping or self.state == "stopped":
                 raise ProtocolError("INVALID_STATE", "Session is stopping or stopped")
             if self.server is not None:
                 return self.server.port
             self.server = CommandServer(self.writer.session_id, self.writer, self._Dispatch,
-                                        port=port, reject=self.Reject, on_disconnect=self._OnClientDisconnected)
+                                        port=port, reject=self.Reject, on_disconnect=self._OnClientDisconnected,
+                                        on_error=lambda exc: self.ReportFatal(exc, "command_error"),
+                                        worker=server_worker)
             self.server.Start()
             if not self._EmitControl("lifecycle", {"event": "ready", "port": self.server.port,
                                                    "mode": self.mode, "capabilities": list(COMMANDS)}):
@@ -161,6 +166,9 @@ class SessionController:
                 if self.state != "paused" or self.step_request is not None or type(count) is not int or count <= 0:
                     self.Reject(envelope, ProtocolError("INVALID_STATE", "Step requires paused state and positive count"))
                     return
+            if name == "pause" and self.mailbox is not None and self.mailbox._lossless and self.mode != "replay":
+                self.Reject(envelope, ProtocolError("INVALID_STATE", "Fast-forward playback does not support pause"))
+                return
             extra = {"replay_equivalent": self.mode == "replay"} if name == "step" else {}
             self._Ack(envelope, "accepted", **extra)
             if (self._stopping or self.state == "stopped") and name not in {"status", "stop"}:
@@ -184,6 +192,8 @@ class SessionController:
                 self.state_version += 1
                 if self.mode == "replay" and self.source is not None:
                     self.source.Resume()
+                if self.mode == "replay":
+                    self._replay_condition.notify_all()
                 self._Ack(envelope, "applied")
             elif name == "pause":
                 self._CancelStep("Step interrupted by pause")
@@ -195,11 +205,19 @@ class SessionController:
                     self.source.Pause()
                 self._Ack(envelope, "applied")
             elif name == "step":
+                if self.mode == "replay" and self.source is not None:
+                    get_produced = getattr(self.source, "GetProduced", None)
+                    in_flight = (get_produced() - self.admitted_frames
+                                 if callable(get_produced) and self.mailbox is not None else 0)
+                    needed = max(0, count - in_flight)
+                    if needed > 0:
+                        self.source.Step(needed)
                 self.step_request = envelope
                 self.steps_remaining = count
-                self.step_min_generation = self.mailbox.generation if self.mailbox is not None else 0
-                if self.mode == "replay" and self.source is not None:
-                    self.source.Step(count)
+                self.step_min_generation = (self.mailbox.generation
+                                            if self.mode == "live" and self.mailbox is not None else 0)
+                if self.mode == "replay":
+                    self._replay_condition.notify_all()
             elif name == "stop":
                 self.Stop("command", envelope)
 
@@ -214,7 +232,13 @@ class SessionController:
     def OnPacketArrived(self, packet, on_completed=None):
         # Single-consumer mailbox path: FrameMailbox._in_flight guarantees serialization.
         return self._ProcessFrame(packet.frame, size=(packet.width, packet.height),
-                                  generation=packet.generation, on_completed=on_completed)
+                                  generation=packet.generation, on_completed=on_completed,
+                                  timestamp=getattr(packet, "timestamp", None))
+
+    def WaitReplayRunnable(self):
+        with self._replay_condition:
+            self._replay_condition.wait_for(lambda: self._stopping or self.state == "running"
+                                            or (self.state == "paused" and self.steps_remaining > 0))
 
     def RunIfRunning(self, action):
         with self.lock:
@@ -223,7 +247,7 @@ class SessionController:
             action()
             return True
 
-    def _ProcessFrame(self, frame, size=None, generation=None, on_completed=None):
+    def _ProcessFrame(self, frame, size=None, generation=None, on_completed=None, timestamp=None):
         with self.lock:
             if self.frame_active:
                 raise RuntimeError("Concurrent frame processing detected")
@@ -243,7 +267,11 @@ class SessionController:
                 self.frame_manager.need_capture = True
                 self.capture_requested = False
             self.frame_active = True
+            self.admitted_frames += 1
         try:
+            ctx = getattr(self.frame_manager, "ctx", None)
+            if timestamp is not None and ctx is not None and isinstance(ctx.clock, VirtualClock):
+                ctx.clock.AdvanceTo(timestamp)
             if needs_resize:
                 self.frame_manager.Resize(*size)
                 with self.lock:
@@ -302,6 +330,8 @@ class SessionController:
             if first or self.STOP_PRIORITY[reason] > self.STOP_PRIORITY[self.stop_reason]:
                 self.stop_reason = reason
             self._stopping = True
+            if self.mode == "replay":
+                self._replay_condition.notify_all()
             if first:
                 self.shutdown_deadline = time.monotonic() + 1.2
                 self.stop_event.set()

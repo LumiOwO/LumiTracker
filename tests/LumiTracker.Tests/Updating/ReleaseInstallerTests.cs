@@ -192,28 +192,77 @@ public sealed class ReleaseInstallerTests
     }
 
     [Theory]
-    [InlineData("LumiTracker.Core.dll")]
-    [InlineData("LumiTrackerApp.deps.json")]
-    [InlineData("VersionSelector.exe")]
-    [InlineData("Utils.bat")]
-    [InlineData("watcher/window_watcher.py")]
-    [InlineData("assets/database/db.json")]
-    public async Task InvalidLayoutFailsBeforeTouchingLiveFilesInStageAndActivate(string missingEntry)
+    [InlineData("empty-patch")]
+    [InlineData("nested-patch")]
+    [InlineData("empty-python")]
+    public async Task InvalidLayoutFailsBeforeTouchingLiveFilesInStageAndActivate(string layout)
     {
         using var workspace = new UpdateWorkspace();
-        var entries = UpdateWorkspace.DefaultPatchEntries();
-        entries.Remove(missingEntry);
-        var package = workspace.Package(entries: entries);
+        Dictionary<string, string> entries = layout switch
+        {
+            "empty-patch" => [],
+            "nested-patch" => new() { ["nested/FutureTracker.exe"] = "new-app" },
+            "empty-python" => new() { ["FutureTracker.exe"] = "new-app" },
+            _ => throw new ArgumentOutOfRangeException(nameof(layout))
+        };
+        List<AttachMeta> packages = [workspace.Package(entries: entries)];
+        if (layout == "empty-python")
+        {
+            packages.Add(workspace.Package(EPackageType.Python, []));
+        }
         var before = UpdateWorkspace.Snapshot(workspace.Root);
         var installer = new ReleaseInstaller(workspace.Paths);
         var current = AppVersion.Parse("1.3.14");
         var version = AppVersion.Parse("1.3.15");
-        await Assert.ThrowsAsync<InvalidDataException>(() => installer.StageAsync(current, version, [package]));
+        await Assert.ThrowsAsync<InvalidDataException>(() => installer.StageAsync(current, version, packages));
         Assert.Equal(before.OrderBy(pair => pair.Key), UpdateWorkspace.Snapshot(workspace.Root).OrderBy(pair => pair.Key));
+        AssertNoAbortedFiles(workspace);
+
         string staging = Path.Combine(workspace.Root, ".staging-invalid");
         Directory.CreateDirectory(staging);
+        foreach (var (name, contents) in entries)
+        {
+            UpdateWorkspace.Write(Path.Combine(staging, name), contents);
+        }
+        Directory.CreateDirectory(Path.Combine(staging, "python"));
+        if (layout != "empty-python")
+        {
+            UpdateWorkspace.Write(Path.Combine(staging, "python", "python.exe"), "old-python");
+        }
         Assert.Throws<InvalidDataException>(() => installer.Activate(staging, current, version, workspace.Ids));
+        Assert.Equal(before.OrderBy(pair => pair.Key), UpdateWorkspace.Snapshot(workspace.Root).OrderBy(pair => pair.Key));
         AssertNoAbortedFiles(workspace);
+    }
+
+    [Fact]
+    public async Task RenamedApplicationWithoutLegacyFilesStagesAndActivatesPreservingRootFiles()
+    {
+        using var workspace = new UpdateWorkspace();
+        var original = UpdateWorkspace.Snapshot(workspace.Paths.AppDir);
+        var installer = new ReleaseInstaller(workspace.Paths);
+        var current = AppVersion.Parse("1.3.14");
+        var version = AppVersion.Parse("1.3.15");
+        var package = workspace.Package(entries: new() { ["FutureTracker.exe"] = "new-app" });
+        string staging = await installer.StageAsync(current, version, [package]);
+        var expectedFiles = new[]
+        {
+            "FutureTracker.exe",
+            Path.Combine("assets", "images", "card.png"),
+            Path.Combine("python", "python.exe")
+        };
+        Assert.Equal(expectedFiles.Order(), UpdateWorkspace.Snapshot(staging).Keys.Order());
+
+        var result = installer.Activate(staging, current, version, workspace.Ids);
+
+        Assert.Equal("1.3.15", result.ActivatedDirectoryToken);
+        string target = Path.Combine(workspace.Root, "LumiTrackerApp-" + result.ActivatedDirectoryToken);
+        Assert.Equal(expectedFiles.Order(), UpdateWorkspace.Snapshot(target).Keys.Order());
+        Assert.Equal("new-app", File.ReadAllText(Path.Combine(target, "FutureTracker.exe")));
+        Assert.Equal("old-launcher", File.ReadAllText(Path.Combine(workspace.Root, "LumiTracker.exe")));
+        Assert.Equal("old-utils", File.ReadAllText(Path.Combine(workspace.Root, "Utils.bat")));
+        Assert.Contains("Version = 1.3.15", File.ReadAllText(workspace.Paths.IniFilePath));
+        Assert.Equal(original.OrderBy(pair => pair.Key), UpdateWorkspace.Snapshot(workspace.Paths.AppDir).OrderBy(pair => pair.Key));
+        AssertNoAbortedFiles(workspace, retainIniBackup: true);
     }
 
     [Theory]

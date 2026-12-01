@@ -24,7 +24,7 @@ namespace LumiTracker.Tests
         }
 
         [Fact]
-        public async Task RealPythonWindowWatcherHandshakeControlIdempotencyAndStop()
+        public async Task RealPythonBackendRuntimeHandshakeControlIdempotencyAndStop()
         {
             string repoRoot = FindRepoRoot();
             string pythonExe = Path.Combine(repoRoot, "python", "python.exe");
@@ -50,7 +50,7 @@ namespace LumiTracker.Tests
                     WorkingDirectory = repoRoot,
                 };
                 // Bootstrap canonical source path so tests work on fresh checkouts without the root watcher junction.
-                string bootstrap = "import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.argv = ['watcher.window_watcher', sys.argv[2]]; runpy.run_module('watcher.window_watcher', run_name='__main__')";
+                string bootstrap = $"import runpy, sys; sys.path.insert(0, sys.argv[1]); sys.argv = ['{BackendEntrypoint.PythonModule}', sys.argv[2]]; runpy.run_module('{BackendEntrypoint.PythonModule}', run_name='__main__')";
                 foreach (string arg in new[] { "-E", "-B", "-c", bootstrap, watcherSourceRoot, initPath })
                 {
                     startInfo.ArgumentList.Add(arg);

@@ -83,7 +83,7 @@ internal sealed class UpdateWorkspace : IDisposable
         ["assets/obconfig.json"] = "{}",
         ["assets/regions.json"] = "{}",
         ["assets/database/db.json"] = "{}",
-        ["watcher/window_watcher.py"] = "# watcher",
+        ["watcher/main.py"] = "# watcher",
     };
 
     public static void Write(string path, string contents)

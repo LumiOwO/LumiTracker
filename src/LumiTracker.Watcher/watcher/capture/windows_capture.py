@@ -1,11 +1,10 @@
 import windows_capture
 from windows_capture import Frame, InternalCaptureControl
 
-import time
 from ..config import override, LogDebug
-from .base import CaptureBase
+from .base import PushCaptureBase
 
-class WindowsCapture(CaptureBase):
+class WindowsCapture(PushCaptureBase):
     # windows-capture 1.2.0 only binds hwnd in start(), not start_free_threaded().
     external_stop_supported = False
 
@@ -66,9 +65,6 @@ class WindowsCapture(CaptureBase):
 
     # Called Every Time A New Frame Is Available
     def on_frame_arrived(self, frame: Frame, capture_control: InternalCaptureControl):
-        rejected_crop = False
-        published = False
-        started = time.perf_counter()
         try:
             if self._stop.is_set():
                 return
@@ -83,19 +79,16 @@ class WindowsCapture(CaptureBase):
             if left < 0 or top < 0 or right > frame.width or bottom > frame.height or right <= left or bottom <= top:
                 # Reset cached size so the next frame refreshes GetClientRect() after transient resize/restore.
                 self.window_size = (0, 0)
-                rejected_crop = True
+                self._DeliverRejectedFrame()
                 return
             cropped = frame.crop(left, top, right, bottom)
             # The native buffer is borrowed until this callback returns; copy into the hot triple-buffer slot.
-            self._PublishFrameCopy(cropped.frame_buffer)
-            published = True
+            self._DeliverFrameCopy(cropped.frame_buffer)
         except Exception as exc:
             if self._callback_error is None:
                 self._callback_error = exc
             self.RequestStop()
         finally:
-            if rejected_crop or published:
-                self.PaceFrame(started)
             if self._stop.is_set():
                 try:
                     capture_control.stop()

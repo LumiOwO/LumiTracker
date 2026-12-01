@@ -24,7 +24,7 @@ from watcher import pacer as pacer_module
 from watcher.capture.base import IFrameSource
 from watcher.pacer import FramePacer
 from watcher.capture.bit_blt import BitBlt
-from watcher.main_loop import CapturePipeline
+from watcher.main import CapturePipeline
 from watcher.mailbox import FrameMailbox, FramePacket
 from watcher.capture.synthetic import SyntheticFrameSource
 from watcher.capture.windows_capture import WindowsCapture
@@ -33,7 +33,7 @@ from watcher.engine.frame_manager import FrameManager
 from watcher.protocol.schema import ProtocolError, MAX_FRAME_BYTES
 from watcher.protocol.session import SessionController
 from watcher.protocol.mailer import ProtocolWriter
-from watcher.window_watcher import WindowWatcher, main
+from watcher.main import BackendRuntime, main
 from pipeline.test_pipeline import fake_database, workspace
 from test_protocol import FakeManager as ProtocolFakeManager, RecordingStream, SID, command
 
@@ -736,12 +736,13 @@ class CaptureTests(unittest.TestCase):
         control = SimpleNamespace(stop=lambda: None)
         try:
             with patch.object(source._stop, "wait", side_effect=waits.append):
-                for _ in range(2):
+                for index in range(2):
                     frame = SimpleNamespace(width=4, height=3,
                         crop=lambda *args: SimpleNamespace(frame_buffer=pixels))
                     source.on_frame_arrived(frame, control)
                     source.on_frame_arrived(frame, control)
-            self.assertEqual(len(waits), 2)
+                    self.assertEqual(len(waits), index)
+            self.assertEqual(len(waits), 1)
             self.assertGreater(waits[0], 0)
             self.assertLessEqual(waits[0], source.frame_interval)
             self.assertEqual(manager.frames, [])
@@ -915,17 +916,23 @@ class CaptureTests(unittest.TestCase):
                 patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
             source = BitBlt()
             frames, polls, closed = [], [], []
+            now = [100.0]
             frame = np.zeros((2, 3, 4), np.uint8)
             statuses = iter([(None, BitBlt.MINIMIZED), (frame, BitBlt.SUCCESS), (None, BitBlt.MINIMIZED), (None, BitBlt.FAILED)])
             def capture():
                 polls.append(threading.current_thread().name)
+                now[0] += .001
                 return next(statuses)
             source.CaptureWindow = capture
             def on_start(hwnd):
                 source._owner = threading.current_thread()
             source.OnStart = on_start
             source.OnClosed = lambda: closed.append(threading.current_thread().name)
-            with patch.object(source._stop, "wait") as wait:
+            def paced(timeout):
+                now[0] += timeout + .0001
+                return False
+            with patch.object(source._stop, "wait", side_effect=paced) as wait, \
+                    patch("watcher.capture.base.time.perf_counter", side_effect=lambda: now[0]):
                 worker = threading.Thread(target=source.Start, args=(0, frames.append, None), name="capture")
                 worker.start()
                 worker.join(1)
@@ -1066,7 +1073,7 @@ class CaptureTests(unittest.TestCase):
                 current[0] += recognition_time
                 return result
             with patch.object(FramePacer, "WaitUntil", side_effect=AssertionError("Logic must not pace")), \
-                    patch("watcher.main_loop.time.perf_counter", clock.PerfCounter), \
+                    patch("watcher.main.time.perf_counter", clock.PerfCounter), \
                     patch.object(pipeline.mailbox, "CompleteAndPop", side_effect=pop), \
                     patch.object(pipeline.mailbox, "Complete", side_effect=complete), \
                     patch.object(session, "OnPacketArrived", side_effect=process):
@@ -1194,9 +1201,9 @@ class EntrypointTests(unittest.TestCase):
             source.OnStart = lambda hwnd: self.assertTrue(writer.Flush())
             try:
                 with patch("watcher.context.RuntimeContext", side_effect=context), \
-                        patch("watcher.window_watcher.ctypes.windll",
+                        patch("ctypes.windll",
                               SimpleNamespace(shcore=SimpleNamespace(SetProcessDpiAwareness=fail_dpi))):
-                    self.assertTrue(WindowWatcher().Run(params, source, writer))
+                    self.assertTrue(BackendRuntime().Run(params, source, writer))
                 self.assertTrue(writer.Flush())
                 self.assertEqual(stream.messages[0]["payload"]["event"], "ready")
                 self.assertEqual(stream.messages[0]["seq"], 1)
@@ -1212,17 +1219,96 @@ class EntrypointTests(unittest.TestCase):
             init.write_text(json.dumps(dict(hwnd=0, client_type="YuanShen", capture_type="Synthetic", session_id=SID)), encoding="utf-8")
             stream = RecordingStream()
             writer = ProtocolWriter(SID, stream, async_writer=True, defer_diagnostics_until_ready=True)
-            with patch("watcher.window_watcher.ProtocolWriter", return_value=writer), \
+            with patch("watcher.main.ProtocolWriter", return_value=writer), \
                     patch("watcher.db.CardDatabase.Load", side_effect=ValueError("Missing database")):
                 self.assertEqual(main([str(init)]), 1)
             self.assertEqual(len([message for message in stream.messages if message["payload"].get("event") == "error"]), 1)
             self.assertFalse(any(message["payload"].get("event") == "ready" for message in stream.messages))
             self.assertEqual(stream.messages[0]["seq"], 1)
             writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
-            with patch("watcher.window_watcher.ProtocolWriter", return_value=writer), \
-                    patch.object(WindowWatcher, "Run", return_value=True), patch.object(writer, "Close", return_value=False):
+            with patch("watcher.main.ProtocolWriter", return_value=writer), \
+                    patch.object(CapturePipeline, "Run", return_value=None), patch.object(writer, "Close", return_value=False):
                 self.assertEqual(main([str(init)]), 1)
             writer.Close()
+
+    def TestProtectedDependencyFailuresKeepLoadedSessionForBothEntrypoints(self):
+        bootstrap = """
+import builtins, runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+entry = sys.argv.pop(1)
+blocked = sys.argv.pop(1)
+original_import = builtins.__import__
+def guarded_import(name, *args, **kwargs):
+    if name == blocked:
+        raise ImportError("Unavailable runtime dependency: " + name)
+    return original_import(name, *args, **kwargs)
+builtins.__import__ = guarded_import
+runpy.run_module(entry, run_name="__main__")
+"""
+        with workspace() as root:
+            init = root / "init.json"
+            init.write_text(json.dumps(dict(hwnd=0, client_type="YuanShen",
+                                            capture_type="Synthetic", session_id=SID)), encoding="utf-8")
+            for entry in ("watcher.main", "watcher"):
+                for blocked in ("config", "context", "engine.frame_manager", "pacer"):
+                    with self.subTest(entry=entry, blocked=blocked):
+                        child = subprocess.run([sys.executable, "-E", "-B", "-c", bootstrap,
+                                                str(REPO / "src/LumiTracker.Watcher"), entry,
+                                                blocked, str(init)], cwd=REPO, capture_output=True, timeout=5)
+                        self.assertEqual(child.returncode, 1)
+                        self.assertEqual(child.stdout, b"")
+                        messages = [json.loads(line) for line in child.stderr.splitlines()]
+                        self.assertEqual(len(messages), 1)
+                        self.assertEqual(messages[0]["session_id"], SID)
+                        self.assertEqual(messages[0]["payload"],
+                                         {"event": "error", "fatal": True, "last_frame": 0})
+                        self.assertIn("Unavailable runtime dependency", messages[0]["error"]["message"])
+
+    def TestHostSpawnAndWriterMountFailuresEmitOneSynchronousFatal(self):
+        from watcher.threading_utils import BackendThreadHost
+        from watcher.protocol.schema import InitConfig
+        params = InitConfig(0, "YuanShen", "Synthetic", session_id=SID)
+        original_start = threading.Thread.start
+        for site in ("spawn", "mount"):
+            with self.subTest(site=site):
+                host = BackendThreadHost()
+                stream = io.StringIO()
+                def start(thread):
+                    if thread.name == "message-in":
+                        raise OSError("Native thread unavailable")
+                    original_start(thread)
+                failure = (patch.object(threading.Thread, "start", start) if site == "spawn" else
+                           patch("watcher.threading_utils.BackendThreadSlot.Mount",
+                                 side_effect=OSError("Mount unavailable")))
+                with patch("watcher.main.BackendThreadHost", return_value=host), \
+                        patch("watcher.main.InitConfig.Load", return_value=params), \
+                        patch("sys.stderr", stream), failure:
+                    self.assertEqual(main(["init.json"]), 1)
+                messages = [json.loads(line) for line in stream.getvalue().splitlines()]
+                self.assertEqual(len(messages), 1)
+                self.assertEqual(messages[0]["session_id"], SID)
+                self.assertEqual(messages[0]["payload"],
+                                 {"event": "error", "fatal": True, "last_frame": 0})
+                for role in BackendThreadHost.DEFAULT_ROLES:
+                    slot = host.Get(role)
+                    self.assertFalse(slot.mounted)
+                    self.assertTrue(slot.thread is None or not slot.thread.is_alive())
+
+    def TestEntrypointFallbackKeepsLoadedSessionAndLastFrame(self):
+        from watcher.protocol.schema import InitConfig
+        params = InitConfig(0, "YuanShen", "Synthetic", session_id=SID)
+        runtime = BackendRuntime()
+        runtime.session = SimpleNamespace(last_frame=7, _fatal_reported=False)
+        stream = io.StringIO()
+        with patch("watcher.main.BackendRuntime", return_value=runtime), \
+                patch("watcher.main.InitConfig.Load", return_value=params), \
+                patch.object(runtime, "Run", side_effect=ImportError("Runtime unavailable")), \
+                patch("sys.stderr", stream):
+            self.assertEqual(main(["init.json"]), 1)
+        messages = [json.loads(line) for line in stream.getvalue().splitlines()]
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]["session_id"], SID)
+        self.assertEqual(messages[0]["payload"], {"event": "error", "fatal": True, "last_frame": 7})
 
     def TestInjectedWriterOwnershipAndSingleFrameFatal(self):
         from watcher.protocol.schema import InitConfig
@@ -1234,7 +1320,7 @@ class EntrypointTests(unittest.TestCase):
         source.Start = start
         stream = RecordingStream()
         writer = ProtocolWriter(SID, stream, async_writer=True)
-        watcher = WindowWatcher()
+        watcher = BackendRuntime()
         with patch("watcher.engine.frame_manager.FrameManager.OnFrameArrived", side_effect=ValueError("Frame failed")):
             with self.assertRaises(ValueError):
                 watcher.Run(params, source, writer)
@@ -1246,7 +1332,7 @@ class EntrypointTests(unittest.TestCase):
         self.assertIsNone(config._log_listener)
         writer.Close()
 
-    def TestWindowWatcherForwardsIntervalAndCleansUnstartedPipeline(self):
+    def TestBackendRuntimeForwardsIntervalAndCleansUnstartedPipeline(self):
         from watcher.protocol.schema import InitConfig
         with workspace() as root:
             user = root / "user.json"
@@ -1261,7 +1347,7 @@ class EntrypointTests(unittest.TestCase):
                 return context_type(db=database, **kwargs)
             source = ControlledSource()
             writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
-            watcher = WindowWatcher()
+            watcher = BackendRuntime()
             with patch("watcher.context.RuntimeContext", side_effect=context), \
                     patch("watcher.protocol.session.CommandServer", side_effect=OSError("Port unavailable")):
                 with self.assertRaisesRegex(OSError, "Port unavailable"):
@@ -1327,7 +1413,7 @@ sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'src/LumiTracker.Watcher'))
 import numpy as np
 from watcher.config import LoadConfig
 from watcher.context import RuntimeContext
-from watcher.main_loop import CapturePipeline
+from watcher.main import CapturePipeline
 from watcher.mailbox import FrameMailbox
 from watcher.protocol.session import SessionController
 from watcher.protocol.mailer import ProtocolWriter

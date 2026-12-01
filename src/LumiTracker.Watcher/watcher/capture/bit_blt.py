@@ -1,6 +1,5 @@
 import ctypes
 from ctypes import wintypes
-import time
 import threading
 
 import win32gui
@@ -9,7 +8,7 @@ import numpy as np
 
 from ..config import override, LogWarning
 from ..mailbox import FrameSlot
-from .base import CaptureBase
+from .base import PullCaptureBase
 
 
 class BitmapInfoHeader(ctypes.Structure):
@@ -33,10 +32,10 @@ gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.POINTER(BitmapInfo), win
 gdi32.CreateDIBSection.restype = wintypes.HBITMAP
 
 
-class BitBlt(CaptureBase):
-    SUCCESS = 0
-    FAILED = 1
-    MINIMIZED = 2
+class BitBlt(PullCaptureBase):
+    SUCCESS = PullCaptureBase.OK
+    FAILED = PullCaptureBase.FAILED
+    MINIMIZED = PullCaptureBase.SKIP
 
     def __init__(self, ctx=None):
         super().__init__(ctx=ctx, timer_lease=False)
@@ -114,19 +113,11 @@ class BitBlt(CaptureBase):
                     self.LogWarning(info="Error releasing window DC")
 
     @override
-    def MainLoop(self):
-        while not self._stop.is_set():
-            started = time.perf_counter()
-            self.BeforeFrameArrived()
-            frame_buffer, status = self.CaptureWindow()
-            if status == BitBlt.SUCCESS:
-                if self._mailbox is None:
-                    self.OnFrameArrived(frame_buffer)
-            elif status == BitBlt.FAILED:
-                break
-            elif status != BitBlt.MINIMIZED:
-                raise NotImplementedError()
-            self.PaceFrame(started)
+    def CaptureOneFrame(self):
+        frame_buffer, status = self.CaptureWindow()
+        if status == self.SUCCESS and self._mailbox is None:
+            self.OnFrameArrived(frame_buffer)
+        return status
 
     @override
     def OnResize(self, width, height):

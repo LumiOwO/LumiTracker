@@ -138,7 +138,8 @@ try {
         'src\LumiTracker.Watcher\watcher\test\test_database_builder.py',
         'src\LumiTracker.Watcher\watcher\test\test_m5_config_events.py',
         'src\LumiTracker.Watcher\watcher\test\test_m5_threading.py',
-        'src\LumiTracker.Watcher\watcher\test\test_triple_buffer.py'
+        'src\LumiTracker.Watcher\watcher\test\test_triple_buffer.py',
+        'src\LumiTracker.Watcher\watcher\test\test_backend_runtime.py'
     )) {
         if (Test-Path -LiteralPath (Join-Path $repoRoot $extraTest)) {
             Invoke-Checked $python @('-E', '-B', $extraTest)

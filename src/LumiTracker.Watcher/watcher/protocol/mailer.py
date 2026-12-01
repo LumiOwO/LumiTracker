@@ -8,13 +8,13 @@ import time
 from collections import deque
 
 from .schema import Envelope, MAX_FRAME_BYTES, ProtocolError, monotonic_ms
-from ..threading_utils import SetCurrentThreadName
+from ..threading_utils import BackendThreadSlot
 
 
 class ProtocolWriter:
     def __init__(self, session_id, stream=None, clock=None, async_writer=False,
                  max_reliable=512, max_disposable=256, reliable_timeout=0.5, on_failure=None,
-                 defer_diagnostics_until_ready=False):
+                 defer_diagnostics_until_ready=False, auto_start=True, worker=None):
         if max_reliable < 1 or max_disposable < 1 or reliable_timeout < 0:
             raise ValueError("Invalid writer capacity or timeout")
         self.session_id = session_id
@@ -41,10 +41,26 @@ class ProtocolWriter:
         self.last_event_seq = 0
         self.dropped_telemetry = 0
         self.dropped_diagnostics = 0
-        self.thread = None
-        if async_writer:
-            self.thread = threading.Thread(target=self._Drain, name="message-out", daemon=True)
-            self.thread.start()
+        self._worker = (worker if worker is not None else BackendThreadSlot("message-out")) if async_writer else None
+        if auto_start:
+            self.Start()
+
+    @property
+    def thread(self):
+        return self._worker.thread if self._worker is not None else None
+
+    def Start(self):
+        with self.condition:
+            if self._worker is None or self._worker.mounted or self.state != "OPEN":
+                return
+            self._worker.Mount(self._DrainLoop, on_stop=self._RequestClose, on_error=self._Fail)
+
+    def _RequestClose(self):
+        with self.condition:
+            if self.state == "OPEN":
+                self.state = "CLOSING"
+                self._SuppressDisposable()
+                self.condition.notify_all()
 
     def _Encode(self, envelope):
         try:
@@ -171,8 +187,7 @@ class ProtocolWriter:
         self._Fail(failure)
         raise failure
 
-    def _Drain(self):
-        SetCurrentThreadName("message-out")
+    def _DrainLoop(self):
         while True:
             with self.condition:
                 while not (self.state != "OPEN" or self._reliable
@@ -193,18 +208,13 @@ class ProtocolWriter:
                 encoded = self._Encode(envelope)
             except ProtocolError as exc:
                 if envelope.kind in {"event", "ack", "lifecycle"}:
-                    self._Fail(exc)
-                    return
+                    raise
                 with self.condition:
                     self._Drop(envelope.kind)
                 envelope = Envelope(self.session_id, "diagnostic", self.clock(),
                                     {"level": "ERROR", "info": str(exc)}, seq=self.seq + 1, error=exc.ToDict())
                 encoded = self._Encode(envelope)
-            try:
-                self._WriteStream(encoded)
-            except Exception as exc:
-                self._Fail(exc)
-                return
+            self._WriteStream(encoded)
             with self.condition:
                 self._RecordWrittenLocked(envelope)
                 self._pending.discard(token)
@@ -231,16 +241,23 @@ class ProtocolWriter:
 
     def Close(self, timeout=0.7):
         deadline = time.monotonic() + max(0, timeout)
-        with self.condition:
-            if self.state == "OPEN":
-                self.state = "CLOSING" if self.async_writer else "CLOSED"
-                self._SuppressDisposable()
-                self.condition.notify_all()
-            if not self.async_writer:
+        self._RequestClose()
+        if self._worker is None:
+            with self.condition:
+                if self.state == "CLOSING":
+                    self.state = "CLOSED"
                 return self.state == "CLOSED"
-        if self.thread is not threading.current_thread():
-            self.thread.join(max(0, deadline - time.monotonic()))
-        if self.thread.is_alive():
+        self._worker.RequestStop()
+        if not self._worker.mounted:
+            with self.condition:
+                if self.state == "CLOSING" and not self._reliable:
+                    self.state = "CLOSED"
+                    self.condition.notify_all()
+            if self.state == "CLOSING":
+                self._Fail(ProtocolError("INVALID_STATE", "Outbound writer was not started"))
+            return self.state == "CLOSED"
+        self._worker.Join(max(0, deadline - time.monotonic()))
+        if self._worker.is_task_alive:
             self._Fail(ProtocolError("QUEUE_OVERFLOW", "Outbound writer shutdown timed out"))
             return False
         return self.state == "CLOSED"

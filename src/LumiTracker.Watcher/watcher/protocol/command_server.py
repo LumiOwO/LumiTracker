@@ -3,18 +3,19 @@
 import socket
 import threading
 
-from ..threading_utils import SetCurrentThreadName
+from ..threading_utils import BackendThreadSlot
 from .framing import FramedNdjsonReader
 from .schema import Envelope, ProtocolError, parse_json
 
 
 class CommandServer:
     def __init__(self, session_id, writer, dispatch, port=0, reject=None,
-                 single_client=True, on_disconnect=None):
+                 single_client=True, on_disconnect=None, on_error=None, worker=None):
         self.session_id, self.writer, self.dispatch = session_id, writer, dispatch
         self.reject = reject
         self.single_client = bool(single_client)
         self.on_disconnect = on_disconnect
+        self.on_error = on_error
         self.listener_closed = threading.Event()
         self.stop = threading.Event()
         self.lock = threading.Lock()
@@ -28,13 +29,35 @@ class CommandServer:
         except Exception:
             self.socket.close()
             raise
-        self.thread = None
+        self._worker = worker if worker is not None else BackendThreadSlot("message-in")
+
+    @property
+    def thread(self):
+        return self._worker.thread
 
     def Start(self):
-        if self.thread is not None:
-            return
-        self.thread = threading.Thread(target=self._Run, name="message-in", daemon=True)
-        self.thread.start()
+        with self.lock:
+            if self._worker.mounted or self.stop.is_set():
+                return
+            self._worker.Mount(self._ServeLoop, on_stop=self._CloseSockets, on_error=self._OnFatal)
+
+    def _CloseSockets(self):
+        self.stop.set()
+        with self.lock:
+            if self.conn is not None:
+                try:
+                    self.conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                try:
+                    self.conn.close()
+                except OSError:
+                    pass
+            self._CloseListenerLocked()
+
+    def _OnFatal(self, exc):
+        if self.on_error is not None:
+            self.on_error(exc)
 
     def _Error(self, error):
         self.writer.Write("diagnostic", {"level": "ERROR", "info": str(error)}, error=error.ToDict())
@@ -54,15 +77,16 @@ class CommandServer:
             pass
         self.listener_closed.set()
 
-    def _Run(self):
-        SetCurrentThreadName("message-in")
+    def _ServeLoop(self):
         while not self.stop.is_set():
             try:
                 conn, _ = self.socket.accept()
             except socket.timeout:
                 continue
             except OSError:
-                return
+                if self.stop.is_set():
+                    return
+                raise
             client_disconnected = False
             try:
                 with self.lock:
@@ -121,17 +145,5 @@ class CommandServer:
                 self._Error(rejected)
 
     def Close(self, timeout=0.3):
-        self.stop.set()
-        with self.lock:
-            if self.conn is not None:
-                try:
-                    self.conn.shutdown(socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                try:
-                    self.conn.close()
-                except OSError:
-                    pass
-            self._CloseListenerLocked()
-        if self.thread is not None and self.thread is not threading.current_thread():
-            self.thread.join(timeout=max(0, timeout))
+        self._CloseSockets()
+        self._worker.StopAndJoin(timeout=max(0, timeout))
