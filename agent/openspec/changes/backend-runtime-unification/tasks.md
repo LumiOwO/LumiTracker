@@ -1,6 +1,6 @@
 # Tasks: Backend Runtime Unification, Dedicated Named Thread Host, Top-Level Pacing, and Black-Box Video Simulation
 
-Status: Implemented and verified (Phase 1 + Phase 2 complete); pending maintainer final review and commit approval.
+Status: Implemented, verified, and committed (`8a5ed21`); WGC direct-slot staging, GIL/stop wheel fixes, and `BindMainThread()` landed in follow-up commit `b4edf81`.
 
 ## Phase 1 (Completed Baseline in Working Tree)
 - [x] 1. Upgraded `watcher/pacer.py` (`IPacer`, stateful cross-frame `FramePacer` with oversleep re-anchor, zero-lease `NoOpPacer`) and `watcher/clock.py` (`RealClock`, `VirtualClock` — kept separate from Win32 `pacer.py`).

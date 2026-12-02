@@ -1,6 +1,6 @@
 # Proposal: Triple-Buffer Capture Pipeline, Zero-Copy BitBlt, and Observability (Milestone A)
 
-Status: Implemented on `develop` (Milestone A commit `d34c283`; post-A/B `CaptureBase` unification and single-lock steady-state polish applied).
+Status: Implemented on `develop` (Milestone A commit `d34c283`; post-A/B `CaptureBase` unification in `4743926`, runtime unification in `8a5ed21`, and WGC zero-copy 3-slot D3D11 staging parity in `b4edf81`).
 
 ## Why
 

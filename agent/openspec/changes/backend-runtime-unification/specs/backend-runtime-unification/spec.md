@@ -22,7 +22,7 @@
 ### R4. Non-Negotiable Steady-State Performance Invariants
 - Warmed ordinary steady-state Live operation SHALL strictly preserve application-level synchronization locks (`FrameMailbox._cond`, `SessionController.lock`, `SessionController.frame_lock`, `ProtocolWriter.condition`, and `0` per-frame `BackendThreadHost`/`BackendThreadSlot` locks), allocations, and copies:
   - `BitBlt`: `0` buffer alloc, `0` buffer free, `0` CPU pixel copy, `1` `FrameMailbox` lock per frame.
-  - `WindowsCapture`: `0` Python buffer alloc, `0` Python buffer free, `1` hot-slot `np.copyto`, `1` `FrameMailbox` lock per frame.
+  - `WindowsCapture`: `0` buffer alloc, `0` buffer free, `0` CPU pixel copy (`b4edf81` direct 3-slot persistent D3D11 staging + 2-buffer pool + early `frame.close()`, superseding the interim `8a5ed21` 1 hot-slot `np.copyto`), `1` `FrameMailbox` lock per frame, with GIL released and idempotent external `stop()`.
   - `logic`: `3` locks per ordinary frame (`1` `FrameMailbox._cond` + `2` `SessionController.lock`, `0` `frame_lock`); baseline non-ordinary exceptions remain explicitly bounded to periodic `1/fps_interval` FPS telemetry (`+1 [M]` `ConsumeMetrics` + `+1 [W]` `EmitTelemetry`, plus `+1 [W]` every `LOG_INTERVAL` for `PipelineFps`) and geometry resize (`+1 [S]` `_applied_size`).
   - `message-out`: `0` locks on quiet frames; `3` locks per async message (`1` caller `Write()` + `2` `_DrainLoop()`).
   - `message-in`: `0` locks per frame idle (command-dependent `[S]` + `[W]` only on TCP command).

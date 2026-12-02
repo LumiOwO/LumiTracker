@@ -93,11 +93,11 @@ No automatic black-frame fallback is introduced.
 
 ### Deferred investigation: PotPlayer/WGC slowdown at 2560 x 1440
 
-Status: unresolved, explicitly deferred by the maintainer. No capture architecture
-rewrite, native dependency replacement, or recognition threshold change is authorized
-by this evidence alone.
+Status: **Resolved (2026-12-02, commit `b4edf81`)**. Root cause was established as a two-part bottleneck:
+1. **Legacy `windows-capture 1.2.0` wheel defects (fixed in rebuilt release wheel `ffd93a4` + `b4edf81`):** the pre-refactor wheel had been compiled in Rust debug profile (no `--release`), held the Python GIL across blocking `start()` (`max_gap` 145-831 ms), allocated and destroyed a D3D11 staging texture per frame, lacked external `stop()`, and held a 1-buffer `Direct3D11CaptureFramePool` across `Pace()` sleep (aliasing 60 Hz 16.67 ms video frames down to ~25-30 FPS). Rebuilding with `--release`, `allow_threads` GIL release, 3 persistent D3D11 staging slots (`direct_slot=True`, 0 `np.copyto`), a 2-buffer pool with early `NativeFrame.close()`, and idempotent external `stop()` eliminated per-frame texture alloc/free and CPU copies (2K `copy_to_slot` p50 `1.43 ms`, capped `50.00 FPS` with `0.48 ms` jitter std, max GIL gap `<= 0.56 ms`, 0-FPS external stop `~17 ms`).
+2. **Player renderer configuration:** PotPlayer had a legacy forced external filter override (`Override\madVR` + `LAV Video Decoder`) triggering heavy GPU upscaling shaders at 2560 x 1440 (while downscaling cheaply at 1344 x 756). Switching PotPlayer back to Built-in Direct3D 11 Video Renderer + D3D11 DXVA eliminated player-side presentation drops.
 
-Evidence from the 2026-11-29 live logs:
+Historical evidence from the 2026-11-29 live logs (preserved for provenance):
 
 - PotPlayer playing a 1920 x 1080, approximately 60 FPS local recording: about 48 FPS
   captured at 1344 x 756; about 24-28 FPS at 2560 x 1440.

@@ -62,7 +62,7 @@ Operating Roles: Lead Architect / Integrator / Final Gatekeeper + delegated impl
 - [x] Allow explicit BitBlt for Video, default Video to WindowsCapture, and isolate its saved preference from game capture settings.
 - [x] Keep capture changes separate from client changes, including hidden Video mode; retain log diagnostics without adding UI hint text.
 - [ ] After the maintainer builds: verify Video default/override persistence, Video-to-game/cloud switching, one restart per change, effective-source logs and Capture Test output.
-- [ ] Deferred: isolate the PotPlayer/WGC 2K callback-gap slowdown using the spec's controlled comparisons. Root cause remains unproven.
+- [x] Resolved (2026-12-02, commit `b4edf81`): isolated the PotPlayer/WGC 2K slowdown to the legacy debug/1-buffer wheel plus PotPlayer's forced `madVR` renderer override (see spec).
 
 ## Final review corrections (2026-11-30)
 

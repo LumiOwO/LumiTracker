@@ -7,12 +7,12 @@ All abstractions below MUST preserve (or strictly improve) the established warme
 | Thread | Warmed Steady-State Buffer Alloc / Free | Warmed Steady-State Pixel Copy | Warmed Ordinary-Frame Application Locks |
 | --- | --- | --- | --- |
 | `capture` (`BitBlt`) | `0` / `0` (3x `CreateDIBSection`) | `0` (direct GDI write into slot) | **1** (`AcquireWriteSlot` 0-lock + `CommitWriteSlot` 1 `[M]`) |
-| `capture` (`WindowsCapture`) | `0` / `0` (3x `np.empty`)* | `1` (hot-slot `np.copyto`)* | **1** (`AcquireWriteSlot` 0-lock + `CommitWriteSlot` 1 `[M]`) |
-| `logic` (`RunInline`) | `0` / `0` | `0` (zero-copy read) | **3** (`CompleteAndPop` 1 `[M]` + `SessionController` 2 `[S]`, `0` `frame_lock`)** |
+| `capture` (`WindowsCapture`, updated in `b4edf81`) | `0` / `0` (3x persistent D3D11 `StagingSlot`) | `0` CPU copies (direct GPU `CopySubresourceRegion`, 2-buffer pool + early `frame.close()`) | **1** (`AcquireWriteSlot` 0-lock + `CommitWriteSlot` 1 `[M]`) |
+| `logic` (`BindMainThread` + `RunInline`) | `0` / `0` | `0` (zero-copy read) | **3** (`CompleteAndPop` 1 `[M]` + `SessionController` 2 `[S]`, `0` `frame_lock`)** |
 | `message-out` | `0` frame buffers | `0` | **0 / quiet frame**; **3 / async msg** (`1` caller `Write()` + `2` `_DrainLoop()`) |
 | `message-in` | `0` frame buffers | `0` | **0 / frame** idle (command-dependent `[S]` + `[W]` only on TCP command) |
 
-*Excludes upstream Rust callback wrapper objects created inside third-party `windows-capture 1.2.0`.
+*Note: Original `8a5ed21` used 3x `np.empty` + 1 hot-slot `np.copyto` on top of the legacy `windows-capture 1.2.0` wheel; follow-up commit `b4edf81` rebuilt the release wheel with `direct_slot=True`, GIL release (`allow_threads`), 2-buffer frame pool, early `NativeFrame.close()`, and idempotent external `stop()`, bringing `WindowsCapture` to full 0-allocation / 0-CPU-copy parity with `BitBlt` and binding `MAIN_ROLE = "logic"` once in `BackendRuntime.Run()` via `host.BindMainThread()` + re-entrant `ScopedThreadName`.
 **Explicit non-ordinary frame deltas matching the `4743926` baseline: periodic `1/fps_interval` FPS telemetry emission adds `+1 [M]` (`mailbox.ConsumeMetrics()`) and `+1 [W]` (`EmitTelemetry(LogFps)`), plus `+1 [W]` every `LOG_INTERVAL` for the `PipelineFps` summary diagnostic; geometry resize frames add `+1 [S]` (`_applied_size` update). Lock-free `AcquireWriteSlot` remains safe under producer-owned release: concurrent `Close()` stops admission without freeing storage, and runtime teardown never frees slots while an abandoned producer/native callback is alive.
 
 ## 2. Dedicated Named Thread Host (`BackendThreadSlot` & `BackendThreadHost`)

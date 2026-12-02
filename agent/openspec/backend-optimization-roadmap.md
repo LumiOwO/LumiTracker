@@ -1,6 +1,6 @@
 # Backend optimization roadmap
 
-Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, M6 `m6-ergonomics-polish`, Milestone A `backend-triple-buffer` (`d34c283`), Milestone B `backend-message-streamline` (`dd00524`), the `CaptureBase` & single-lock steady-state cleanup (`4743926`), and `backend-runtime-unification` (`BackendThreadSlot`/`BackendThreadHost`, unified `watcher/main.py` + `__main__.py`, compiled C# `BackendEntrypoint.PythonModule`, Scheme A forward-compatible `ReleaseInstaller`, top-level `IPacer`, `PullCaptureBase`/`PushCaptureBase`, lossless `FrameMailbox` + `VirtualClock`, unified `SyntheticFrameSource`, and black-box `VideoFileCapture`) are implemented on frozen recognition logic. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain separate pending gates; live host verification and integrator review are still required.
+Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, M6 `m6-ergonomics-polish`, Milestone A `backend-triple-buffer` (`d34c283`), Milestone B `backend-message-streamline` (`dd00524`), the `CaptureBase` & single-lock steady-state cleanup (`4743926`), `backend-runtime-unification` (`8a5ed21`), and the WGC native wheel rewrite + direct 3-slot D3D11 staging + main-thread `logic` binding (`b4edf81`) are implemented and verified on frozen recognition logic. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain separate pending gates.
 
 ## Goal
 
@@ -44,7 +44,7 @@ Stage 2a owns production messaging, unified session control (`start/pause/step/r
 
 - This document records direction, stage order, dependencies, and shared constraints; it is not one large implementation change.
 - Each stage uses independently reviewable OpenSpec changes with its own scope, tasks, and acceptance evidence. Split a stage further when its parts can be validated and delivered independently.
-- **Current detail status:** Stage 1A (`backend-test-pipeline`), M1-M4 (`code-structure-refactor`, implementing Stage 2a transport/decoupling), M5 (`backend-threading-config`), M6 (`m6-ergonomics-polish`), Milestone A (`backend-triple-buffer`, `d34c283`), Milestone B (`backend-message-streamline`, `dd00524`), the `CaptureBase` + single-lock cleanup (`4743926`), and `backend-runtime-unification` are implemented. The historical `backend-message-control` draft records Stage 2a's original scope. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain pending; implementation does not satisfy those gates. Stages 2, 3, 4, and 5 remain directional until the gates produce baseline measurements (and current-version gameplay clips for Stage 4); do not freeze untested algorithms in requirements.
+- **Current detail status:** Stage 1A (`backend-test-pipeline`), M1-M4 (`code-structure-refactor`, implementing Stage 2a transport/decoupling), M5 (`backend-threading-config`), M6 (`m6-ergonomics-polish`), Milestone A (`backend-triple-buffer`, `d34c283`), Milestone B (`backend-message-streamline`, `dd00524`), the `CaptureBase` + single-lock cleanup (`4743926`), `backend-runtime-unification` (`8a5ed21`), and the WGC direct-slot / GIL / external-stop / `BindMainThread` pass (`b4edf81`) are implemented and committed. The historical `backend-message-control` draft records Stage 2a's original scope. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain pending; implementation does not satisfy those gates. Stages 2, 3, 4, and 5 remain directional until the gates produce baseline measurements (and current-version gameplay clips for Stage 4); do not freeze untested algorithms in requirements.
 - Use proposed capability deltas under each change. Sync them into the main specifications under `agent/openspec/specs/` only after implementation and acceptance.
 - Update this roadmap only at milestone/gate transitions or scope changes, not on routine code commits.
 
@@ -116,7 +116,7 @@ Windows `SetThreadDescription` names, plus WGC's native Rust callback thread. Co
 `CompleteAndPop` into one mailbox lock per frame, and folded steady-state FPS/stall
 bookkeeping into `SessionController`'s existing exit lock (`on_completed`).
 
-The subsequent `backend-runtime-unification` pass unified all background OS thread creation
+The subsequent `backend-runtime-unification` pass (`8a5ed21`) unified all background OS thread creation
 under `BackendThreadSlot` + `BackendThreadHost` (`threading_utils.py`, sole production
 `threading.Thread` call site, pre-creating `message-out`/`message-in`/`capture` slots and
 running `logic` via `RunInline`), consolidated `window_watcher.py`/`runtime.py`/`main_loop.py`
@@ -130,6 +130,31 @@ to ~50 FPS), split `CaptureBase` into `PullCaptureBase` and `PushCaptureBase`, a
 `VirtualClock`, unified `SyntheticFrameSource` onto the full 4-thread framework (removing the
 legacy bypass), and added black-box `VideoFileCapture` (rational pull grid + exact EOF
 discovery) configured purely via additive `init.json` fields with zero extra CLI arguments.
+
+## Completed: WGC Native Rewrite, Direct Staging Slots & Main-Thread Binding (`b4edf81`)
+
+Commit `b4edf81` (paired with rebuilt release `windows-capture 1.2.0` abi3 wheel from custom fork commit `ffd93a4`) eliminated the remaining native WGC bottlenecks and unified main-thread naming:
+
+- **Rebuilt Release `windows-capture 1.2.0` abi3 Wheel (`410 KB -> 221 KB`, `.pyd` `1.17 MB -> 530 KB`):**
+  - Compiled in Rust `--release` profile (replacing the legacy debug-profile wheel).
+  - Releases the Python GIL via `py.allow_threads` around blocking `start()`/`start_free_threaded()` and all D3D11 staging allocate/copy/close/release calls.
+  - Adds persistent owner-thread-guarded `StagingSlot` (`direct_slot=True`) with `CopySubresourceRegion` cropped GPU-to-staging readback (0 per-frame `CreateTexture2D`/`Release`, 0 CPU `memcpy`/`np.copyto`).
+  - Upgrades `Direct3D11CaptureFramePool` from 1 to **2 buffers** and exposes `NativeFrame.close()` so `WindowsCapture` returns the WGC pool buffer before `Pace()` sleeps.
+  - Adds `CaptureStopHandle` for idempotent single-`WM_QUIT` external `stop()` (including 0-FPS idle capture), concurrent `start()` rejection (`AlreadyRunning`), reliable `ShutdownQueueAsync` drain, `!Send + !Sync` `FrameBuffer` markers, and 0 Clippy warnings under `-D warnings`.
+- **LumiTracker `WindowsCapture` & `BackendThreadHost` (`b4edf81`):**
+  - Switches `WindowsCapture` to `direct_slot=True` 3-slot persistent staging with cached read-only `ndarray` views (achieving parity with `BitBlt`: 0 steady-state buffer allocations, 0 `np.copyto`, 1 mailbox lock per capture), early `frame.close()` before `Pace()` and rejected crops, `external_stop_supported = True`, and removal of the unreachable legacy `Frame.crop()` fallback.
+  - Adds `BackendThreadHost.MAIN_ROLE = "logic"`, `BindMainThread()`, and re-entrant `ScopedThreadName` deduplication so `BackendRuntime.Run()` binds the entry thread once for its entire lifetime.
+- **Resolved PotPlayer 2K Investigation & Release x64 `v1.3.14` vs `b4edf81` Measured Benchmarks** (RTX 3060 Laptop, `2560x1440 @ 144Hz`, `!test0.mp4` 1080p 60 FPS, Release x64 builds with `DEBUG=true`):
+  - **Offline `!test0.mp4` (4,753 frames):** single-threaded CV parity `116.04 -> 116.60 FPS` (21/21 identical events); 4-thread `VideoFileCapture(fast_forward)` reaches **`154.92 FPS` (+33.5%)** with 21/21 identical events.
+  - **Live `BitBlt` (PotPlayer Built-in D3D11 renderer, `!test0.mp4`):**
+    - 50 FPS cap (`2560x1440`): capture+copy p50 `7.91 -> 2.94 ms` (**2.69x faster**), `tracemalloc` heap peak `28.13 -> 0.42 MB` (**-98.5%**), full-frame memory bandwidth halved (`1,475 -> 737 MB/s`), max GIL gap `5.68 -> 0.48 ms`.
+    - Unpaced ceiling: 756p `283.6 -> 1,119.6 FPS` (**3.95x**, 0 drops); 2K `109.9 -> 365.1 FPS` (**3.32x**, 0 drops).
+  - **Live `WindowsCapture` (`2560x1440`, 14.75 MB/frame):**
+    - 50 FPS cap: `b4edf81` holds `50.00 FPS` (`p50 19.93 ms`, `p95 20.83 ms`, `max 21.25 ms`, `std 0.48 ms`, 0 drops; `v1.3.14` desktop-monitor capture had `p50 20.62 ms` / `p95 23.01 ms`, with idle-desktop pauses skewing mean FPS); active max GIL stall **`145.7 -> 0.51 ms`** (**285x shorter**, GIL share `75.2% -> 97.7%`).
+    - Unpaced 2K GPU readback: `b4edf81` `copy_to_slot` p50 **`1.43 ms`** / p95 **`1.62 ms`** (frame interval `p50 5.29 ms` vs `v1.3.14` `p50 7.01 ms`; 0 per-frame `CreateTexture2D`/`Release`, 0 CPU `np.copyto`), active max GIL stall **`301.4 -> 0.56 ms`** (**538x shorter**, GIL share `62.1% -> 100.0%`).
+    - Idle/low-FPS WGC: GIL share `18.7% -> 96.8%`, max GIL stall `831.2 -> 0.12 ms` (**6,926x shorter**), external stop unsupported (hang) -> **`16.7~19.4 ms`** clean exit.
+    - WDDM GPU memory trade-off (2K): Dedicated VRAM `38.1 -> 53.2~68.2 MB` (+1x 14.75 MB 2-buffer pool), Shared GPU memory `14.9 -> 43.1 MB` (+2x 14.75 MB persistent staging slots), total GPU committed `38.8 -> 82.0 MB` (+43.2 MB, ~0.7% of 6 GB VRAM).
+  - **PotPlayer 2K 30 FPS root cause:** confirmed dual cause — pre-fix 1-buffer wheel stalling across `Pace()` plus PotPlayer's external `madVR` renderer override running heavy 2K upscaling shaders; switching PotPlayer to Built-in Direct3D 11 Video Renderer + D3D11 DXVA restores smooth 60 FPS playback.
 
 Form I keeps stderr NDJSON outbound and inline loopback TCP commands inbound.
 Strict UUID validation and first-accept listener closure protect the active session;

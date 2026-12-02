@@ -1,6 +1,6 @@
 # Proposal: Backend Runtime Unification, Dedicated Named Thread Host, Top-Level Pacing, and Black-Box Video Simulation
 
-Status: Implemented and verified (Phase 1 + Phase 2: `BackendThreadSlot` / `BackendThreadHost`, unified `watcher/main.py` + `watcher/__main__.py`, compiled C# `BackendEntrypoint`, Scheme A forward-compatible `ReleaseInstaller`, all Code Review and OpenSpec audit fixes, and zero-scroll 7-tab `architecture.html`); pending maintainer review and commit approval.
+Status: Implemented, verified, and committed (`8a5ed21`); subsequently extended by commit `b4edf81` (rebuilt release `windows-capture 1.2.0` wheel with GIL release, 2-buffer pool, early `frame.close()`, idempotent external `stop()`, 3-slot persistent D3D11 staging with 0 `np.copyto`, and `BackendThreadHost.BindMainThread()`).
 
 ## Why
 
