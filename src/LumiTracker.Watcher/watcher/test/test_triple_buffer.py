@@ -184,8 +184,8 @@ class MailboxTests(unittest.TestCase):
 
     def TestSteadyStateSingleLockPerSideAndUnifiedBaseContract(self):
         # Verify both capture subclasses share the CaptureBase triple-buffer contract.
-        self.assertIs(WindowsCapture.AllocateSlot, CaptureBase.AllocateSlot)
-        self.assertIs(WindowsCapture.ReleaseSlot, CaptureBase.ReleaseSlot)
+        self.assertIsNot(WindowsCapture.AllocateSlot, CaptureBase.AllocateSlot)
+        self.assertIsNot(WindowsCapture.ReleaseSlot, CaptureBase.ReleaseSlot)
         self.assertIsNot(BitBlt.AllocateSlot, CaptureBase.AllocateSlot)
         self.assertIsNot(BitBlt.ReleaseSlot, CaptureBase.ReleaseSlot)
 
@@ -515,24 +515,45 @@ class NativeCaptureTests(unittest.TestCase):
         self.assertTrue(all(name == "capture" for _, name in released))
 
     def TestWgcCopiesThenWaitsAndStopInterruptsRateCap(self):
+        class NativeSlot:
+            def __init__(self, width, height):
+                self.buffer = np.zeros((height, width, 4), np.uint8)
+                self.ptr = self.buffer.ctypes.data
+                self.row_pitch = width * 4
+                self.released = False
+            def release(self):
+                self.released = True
+        class NativeFrame:
+            def __init__(self, pixels):
+                self.width, self.height = 3, 2
+                self.pixels = pixels
+                self.closed = False
+            def create_staging_slot(self, width, height):
+                return NativeSlot(width, height)
+            def copy_to_slot(self, slot, left, top, right, bottom):
+                slot.buffer[:] = self.pixels[top:bottom, left:right]
+                return slot.ptr, slot.row_pitch
+            def close(self):
+                self.closed = True
         source = WindowsCapture(False)
         source.frame_interval = 10
         source.GetClientRect = lambda: ((0, 0, 3, 2), (0, 0))
-        mailbox = FrameMailbox()
-        source.on_frame = mailbox.PublishFrame
+        mailbox = FrameMailbox(source.AllocateSlot, source.ReleaseSlot)
+        source.BindPipeline(mailbox, source._pacer)
         pixels = np.ones((2, 5, 4), np.uint8)
-        frame = SimpleNamespace(width=3, height=2,
-                                crop=lambda *args: SimpleNamespace(frame_buffer=pixels[:, :3]))
-        next_frame = SimpleNamespace(width=3, height=2, crop=frame.crop)
+        frame = NativeFrame(pixels)
+        next_frame = NativeFrame(pixels)
         entered = threading.Event()
         stopped = threading.Event()
         wait = source._stop.wait
         def paced(timeout):
             self.assertEqual(mailbox.generation, 2)
+            self.assertTrue(next_frame.closed)
             entered.set()
             return wait(timeout)
         with patch.object(source._stop, "wait", side_effect=paced):
             source.on_frame_arrived(frame, SimpleNamespace(stop=stopped.set))
+            self.assertTrue(frame.closed)
             self.assertEqual(mailbox.generation, 1)
             self.assertFalse(entered.is_set())
             worker = threading.Thread(target=source.on_frame_arrived,
@@ -548,14 +569,13 @@ class NativeCaptureTests(unittest.TestCase):
             self.assertFalse(worker.is_alive())
         self.assertTrue(stopped.is_set())
         mailbox.Complete(packet)
-        mailbox.CloseAndReleaseOwnedSlots()
         source.Close()
 
-    def TestAbandonedWgcClosesSinglePipelineTimerLease(self):
+    def TestExternallyStoppedWgcClosesSinglePipelineTimerLease(self):
         source = WindowsCapture(False)
         entered, release = threading.Event(), threading.Event()
         source.OnStart = lambda hwnd: None
-        source.capture = SimpleNamespace(start=lambda: (entered.set(), release.wait(3)))
+        source.capture = SimpleNamespace(start=lambda: (entered.set(), release.wait(3)), stop=release.set)
         writer = ProtocolWriter(SID, RecordingStream())
         manager = FrameManager(ctx=RuntimeContext(db=fake_database()))
         session = SessionController(manager, writer, source=source)
@@ -575,7 +595,8 @@ class NativeCaptureTests(unittest.TestCase):
             worker.join(1.5)
             try:
                 self.assertFalse(worker.is_alive())
-                self.assertTrue(pipeline.thread.is_alive())
+                self.assertTrue(release.is_set())
+                self.assertFalse(pipeline.thread.is_alive())
                 self.assertEqual(errors, [])
                 pipeline.Close()
                 self.assertEqual((begin.call_count, end.call_count), (1, 1))

@@ -1,5 +1,6 @@
 """Hermetic lifecycle, pacing, lossless replay and video runtime regression tests."""
 
+import ctypes
 import io
 import json
 import math
@@ -342,6 +343,28 @@ class ThreadProbe:
 
 
 class BackendThreadLifecycleTests(unittest.TestCase):
+    def TestBoundMainThreadNamesNestedInlineOnlyOnce(self):
+        original_name = threading.current_thread().name
+        host = BackendThreadHost()
+        observed = []
+
+        def get_description(handle, description):
+            description._obj.value = "native caller"
+            return 0
+
+        with patch("watcher.threading_utils._kernel32") as native:
+            native.GetCurrentThread.return_value = 123
+            native.GetThreadDescription.side_effect = get_description
+            with host.BindMainThread():
+                BackendThreadHost.RunInline("logic", lambda: observed.append(threading.current_thread().name))
+                self.assertEqual(threading.current_thread().name, "logic")
+                self.assertEqual(native.GetThreadDescription.call_count, 1)
+                self.assertEqual(native.SetThreadDescription.call_count, 1)
+            self.assertEqual([call.args for call in native.SetThreadDescription.call_args_list],
+                             [(123, "logic"), (123, "native caller")])
+        self.assertEqual(observed, ["logic"])
+        self.assertEqual(threading.current_thread().name, original_name)
+
     def TestSpawnParksUntilOneShotMountAndExposesNativeThread(self):
         worker = BackendThreadSlot("backend-probe")
         probe = ThreadProbe(wait=True)
@@ -846,8 +869,7 @@ class PacingClockTests(unittest.TestCase):
                     (60, .006, 50, True), (144, .006, 50, True),
                     (60, .03, 1 / .031, False), (24, .006, 24, False)):
                 with self.subTest(bound=bound, source_fps=source_fps, gap=gap):
-                    now, waits, published = [100.0], [], []
-                    pixels = np.zeros((2, 4, 4), np.uint8)
+                    now, waits, published, slots = [100.0], [], [], []
                     source = WindowsCapture(False)
                     source.frame_interval = .02
                     source.GetClientRect = lambda: ((0, 0, 4, 2), (0, 0))
@@ -856,9 +878,6 @@ class PacingClockTests(unittest.TestCase):
                         waits.append(timeout)
                         now[0] += timeout + .0007
                         return False
-                    def crop(*args):
-                        now[0] += .001
-                        return SimpleNamespace(frame_buffer=pixels)
                     with patch("watcher.pacer.time.perf_counter", side_effect=lambda: now[0]), \
                             patch("watcher.pacer.winmm.timeBeginPeriod", return_value=1), \
                             patch.object(source._stop, "wait", side_effect=wait):
@@ -870,7 +889,12 @@ class PacingClockTests(unittest.TestCase):
                                 now[0] = max(tick, now[0] + gap)
                             while tick <= now[0]:
                                 tick += period
-                            frame = SimpleNamespace(width=4, height=2, crop=crop)
+                            frame = FakeNativeFrame(slots, value=0, width=4, height=2)
+                            orig_copy = frame.copy_to_slot
+                            def copy_to_slot(*args, orig=orig_copy):
+                                now[0] += .001
+                                return orig(*args)
+                            frame.copy_to_slot = copy_to_slot
                             source.on_frame_arrived(frame, SimpleNamespace(stop=lambda: None))
                         fps = (len(published) - 1) / (published[-1] - published[0])
                         self.assertAlmostEqual(fps, expected, delta=.15)
@@ -963,6 +987,221 @@ class BudgetCountingLock:
         return sum(self.by_thread.values()) if ident is None else self.by_thread.get(ident, 0)
 
 
+class FakeNativeStagingSlot:
+    def __init__(self, width, height):
+        self.width, self.height = width, height
+        self.buffers = []
+        self.released_by = []
+        self.Remap(width * 4 + 8)
+
+    def Remap(self, row_pitch):
+        pixels = (ctypes.c_uint8 * (self.height * row_pitch))()
+        self.buffers.append(pixels)
+        self.ptr, self.row_pitch = ctypes.addressof(pixels), row_pitch
+
+    def release(self):
+        self.released_by.append(threading.current_thread().name)
+
+
+class FakeNativeFrame:
+    def __init__(self, slots, value=7, width=6, height=4, remap=None):
+        self.width, self.height = width, height
+        self.slots, self.value, self.remap = slots, value, remap
+        self.copies = []
+        self.close_count = 0
+
+    def create_staging_slot(self, width, height):
+        slot = FakeNativeStagingSlot(width, height)
+        self.slots.append(slot)
+        return slot
+
+    def copy_to_slot(self, slot, left, top, right, bottom):
+        if self.remap is not None:
+            slot.Remap(slot.row_pitch + self.remap)
+        if (right - left, bottom - top) != (slot.width, slot.height):
+            raise AssertionError("Native copy geometry mismatch")
+        if slot.released_by:
+            raise AssertionError("Native copy used a released slot")
+        ctypes.memset(slot.ptr, self.value, slot.height * slot.row_pitch)
+        self.copies.append((slot, left, top, right, bottom))
+        return slot.ptr, slot.row_pitch
+
+    def close(self):
+        self.close_count += 1
+
+
+class WgcDirectStagingTests(unittest.TestCase):
+    def Create(self, bound=True):
+        source = WindowsCapture(False)
+        source.GetClientRect = lambda: ((0, 0, 4, 2), (1, 1))
+        source._pacer = NoOpPacer()
+        mailbox = FrameMailbox(source.AllocateSlot, source.ReleaseSlot) if bound else None
+        if bound:
+            source.BindPipeline(mailbox, source._pacer)
+        self.addCleanup(source.Close)
+        return source, mailbox, []
+
+    def Deliver(self, source, slots, **kwargs):
+        frame = FakeNativeFrame(slots, **kwargs)
+        source.on_frame_arrived(frame, SimpleNamespace(stop=lambda: None))
+        self.assertIsNone(source._callback_error)
+        return frame
+
+    def TestThreeNativeSlotsReuseViewsWithOneMailboxLockPerCapture(self):
+        source, mailbox, slots = self.Create()
+        mailbox._cond = threading.Condition(lock := BudgetCountingLock())
+        active = None
+        try:
+            for _ in range(3):
+                self.Deliver(source, slots)
+                active = mailbox.CompleteAndPop(active, 0)
+            self.assertEqual(len(slots), 3)
+            views = {id(slot): slot.frame for slot in
+                     (mailbox._write_slot, mailbox._ready_slot, mailbox._read_slot)}
+            lock.by_thread.clear()
+            with patch.object(source, "AllocateSlot", side_effect=AssertionError("Native allocation")), \
+                    patch.object(mailbox, "_slot_allocator", side_effect=AssertionError("Slot allocation")), \
+                    patch.object(source, "_WrapStagingView", side_effect=AssertionError("View rebuild")), \
+                    patch.object(np, "copyto", side_effect=AssertionError("CPU frame copy")):
+                for index in range(30):
+                    reader_value = int(active.frame[0, 0, 0])
+                    frame = self.Deliver(source, slots, value=index)
+                    self.assertTrue(np.all(active.frame == reader_value))
+                    self.assertEqual(lock.Count(), 2 * index + 1)
+                    active = mailbox.CompleteAndPop(active, 0)
+                    self.assertEqual(lock.Count(), 2 * index + 2)
+                    self.assertIs(active.frame, views[id(active)])
+                    self.assertEqual(active.frame.strides, (24, 4, 1))
+                    self.assertFalse(active.frame.flags.writeable)
+                    self.assertTrue(np.all(active.frame == index))
+                    self.assertEqual(frame.copies[0][1:], (1, 1, 5, 3))
+                    self.assertEqual(frame.close_count, 1)
+        finally:
+            if active is not None:
+                mailbox.Complete(active)
+            source.Close()
+        self.assertEqual([slot.released_by for slot in slots],
+                         [[threading.current_thread().name]] * 3)
+
+    def TestPointerAndPitchChangesRefreshOnlyTheAffectedReadOnlyView(self):
+        source, _, slots = self.Create(bound=False)
+        frames = []
+        source.on_frame = frames.append
+        self.Deliver(source, slots)
+        with patch.object(source, "_WrapStagingView", wraps=source._WrapStagingView) as wrap, \
+                patch.object(np, "copyto", side_effect=AssertionError("CPU frame copy")):
+            for remap in (0, 8):
+                previous = frames[-1]
+                frame = self.Deliver(source, slots, remap=remap, value=19)
+                self.assertIsNot(frames[-1], previous)
+                self.assertEqual(frames[-1].ctypes.data, slots[0].ptr)
+                self.assertEqual(frames[-1].strides, (slots[0].row_pitch, 4, 1))
+                self.assertFalse(frames[-1].flags.writeable)
+                self.assertTrue(np.all(frames[-1] == 19))
+                self.assertEqual(len(frame.copies), 1)
+            self.assertEqual(wrap.call_count, 2)
+            previous = frames[-1]
+            self.Deliver(source, slots)
+            self.assertIs(frames[-1], previous)
+            self.assertEqual(wrap.call_count, 2)
+        self.assertEqual(len(slots), 1)
+        source.Close()
+        self.assertEqual(slots[0].released_by, [threading.current_thread().name])
+
+    def TestRepeatedDirectFrameAndRejectedCropRemainPaced(self):
+        source, _, slots = self.Create(bound=False)
+        frames = []
+        closed_before_pace = []
+        source.on_frame = frames.append
+        rects = iter([((0, 0, 0, 0), (0, 0)), ((0, 0, 4, 2), (1, 1))])
+        source.GetClientRect = lambda: next(rects)
+        frame = FakeNativeFrame(slots)
+        control = SimpleNamespace(stop=lambda: None)
+        with patch.object(source, "Pace", side_effect=lambda: closed_before_pace.append(frame.close_count)) as pace:
+            source.on_frame_arrived(frame, control)
+            self.assertEqual(slots, [])
+            self.assertEqual(source.window_size, (0, 0))
+            source.on_frame_arrived(frame, control)
+            source.on_frame_arrived(frame, control)
+        self.assertIsNone(source._callback_error)
+        self.assertEqual(pace.call_count, 3)
+        self.assertEqual(closed_before_pace, [1, 2, 3])
+        self.assertEqual(len(slots), 1)
+        self.assertEqual(len(frames), 2)
+        self.assertEqual(len(frame.copies), 2)
+
+    def TestInvalidNativeMappingReleasesAllocationAndStopsCapture(self):
+        for field, value in (("ptr", 0), ("row_pitch", 1)):
+            with self.subTest(field=field):
+                source, _, slots = self.Create()
+                frame = FakeNativeFrame(slots)
+                create = frame.create_staging_slot
+                def invalid_slot(width, height):
+                    slot = create(width, height)
+                    setattr(slot, field, value)
+                    return slot
+                frame.create_staging_slot = invalid_slot
+                stopped = threading.Event()
+                source.on_frame_arrived(frame, SimpleNamespace(stop=stopped.set))
+                self.assertIsInstance(source._callback_error, ValueError)
+                self.assertTrue(stopped.is_set())
+                self.assertIsNone(source._active_native_frame)
+                source.Close()
+                self.assertEqual([slot.released_by for slot in slots],
+                                 [[threading.current_thread().name]])
+
+    def TestResizeRetiresNativeReaderUntilProducerReclaimsIt(self):
+        source, mailbox, slots = self.Create()
+        self.Deliver(source, slots)
+        active = mailbox.Pop(0)
+        held_native = active.resource.slot
+        source.GetClientRect = lambda: ((0, 0, 6, 4), (1, 1))
+        self.Deliver(source, slots, width=8, height=6)
+        self.assertEqual(len(slots), 6)
+        self.assertEqual(held_native.released_by, [])
+        self.assertEqual(sum(bool(slot.released_by) for slot in slots), 2)
+        mailbox.Complete(active)
+        self.assertEqual(held_native.released_by, [])
+        self.Deliver(source, slots, width=8, height=6)
+        self.assertEqual(held_native.released_by, [threading.current_thread().name])
+        source.Close()
+        self.assertEqual([slot.released_by for slot in slots],
+                         [[threading.current_thread().name]] * 6)
+
+    def TestForeignCloseOnlyRequestsStopUntilCaptureOwnerCleansSlots(self):
+        source, _, slots = self.Create()
+        ready, finish = threading.Event(), threading.Event()
+        errors = []
+        capture = SimpleNamespace(event=lambda handler: None, stop=lambda: None)
+        def run():
+            try:
+                source.OnStart(42)
+                self.Deliver(source, slots)
+                ready.set()
+                if not finish.wait(2):
+                    raise TimeoutError("Capture cleanup release timeout")
+                source.Close()
+            except Exception as exc:
+                errors.append(exc)
+                ready.set()
+        with patch("watcher.capture.windows_capture.windows_capture.WindowsCapture", return_value=capture):
+            owner = threading.Thread(target=run, name="capture")
+            owner.start()
+            try:
+                self.assertTrue(ready.wait(1))
+                self.assertEqual(errors, [])
+                source.Close()
+                self.assertTrue(source._stop.is_set())
+                self.assertFalse(source._closed)
+                self.assertTrue(all(not slot.released_by for slot in slots))
+            finally:
+                finish.set()
+                owner.join(2)
+        self.assertFalse(owner.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual([slot.released_by for slot in slots], [["capture"]] * 3)
+
+
 class ProductionBudgetTests(unittest.TestCase):
     def TestMountedHostSteadyLoopsTakeNoSlotLocks(self):
         host = BackendThreadHost()
@@ -1032,7 +1271,7 @@ class ProductionBudgetTests(unittest.TestCase):
                     original = source.AllocateSlot((36, 64, 4), np.uint8)
                     original.frame[:] = 7
                     old_bitmap = win32gui.SelectObject(source.hdc, original.resource)
-                pixels = np.full((36, 64, 4), 7, np.uint8)
+                slots = []
                 session = SessionController(manager, writer, source=source)
                 session.lock = session_lock = BudgetCountingLock(reentrant=True)
                 session._replay_condition = threading.Condition(session_lock)
@@ -1051,8 +1290,7 @@ class ProductionBudgetTests(unittest.TestCase):
                     if native:
                         self.assertEqual(source.CaptureOneFrame(), BitBlt.SUCCESS)
                     else:
-                        frame = SimpleNamespace(width=64, height=36,
-                                                crop=lambda *args: SimpleNamespace(frame_buffer=pixels))
+                        frame = FakeNativeFrame(slots, value=7, width=64, height=36)
                         source.on_frame_arrived(frame, SimpleNamespace(stop=lambda: None))
                         self.assertIsNone(source._callback_error)
                 try:
@@ -1080,7 +1318,7 @@ class ProductionBudgetTests(unittest.TestCase):
                             self.assertEqual(frame_lock.Count(), 0)
                             self.assertEqual(writer_lock.Count(), 0)
                             self.assertEqual(command_lock.Count(), 0)
-                        self.assertEqual(copies.call_count, 0 if native else 30)
+                        self.assertEqual(copies.call_count, 0)
                         np.testing.assert_array_equal(active.frame, 7)
                         time.sleep(.12)
                         self.assertEqual(writer_lock.Count(), 0)

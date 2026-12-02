@@ -1,12 +1,26 @@
+import ctypes
+import threading
+
+import numpy as np
 import windows_capture
-from windows_capture import Frame, InternalCaptureControl
+from windows_capture import InternalCaptureControl
 
 from ..config import override, LogDebug
+from ..mailbox import FrameSlot
 from .base import PushCaptureBase
 
+
+class _StagingHandle:
+    __slots__ = ("slot", "ptr", "row_pitch")
+
+    def __init__(self, slot, ptr, row_pitch):
+        self.slot = slot
+        self.ptr = ptr
+        self.row_pitch = row_pitch
+
+
 class WindowsCapture(PushCaptureBase):
-    # windows-capture 1.2.0 only binds hwnd in start(), not start_free_threaded().
-    external_stop_supported = False
+    external_stop_supported = True
 
     def __init__(self, can_hide_border, ctx=None):
         super().__init__(ctx=ctx, timer_lease=False)
@@ -18,28 +32,90 @@ class WindowsCapture(PushCaptureBase):
         self.window_size     = (0, 0) # border included
         self.client_size     = (0, 0)
 
-        self._last_wgc_frame = None
         self._callback_error = None
+        self._owner = None
+        self._active_native_frame = None
+        self._local_slot = None
+
+    def Close(self):
+        if self._owner is not None and self._owner is not threading.current_thread() and self._owner.is_alive():
+            self.RequestStop()
+            return
+        super().Close()
+
+    @staticmethod
+    def _WrapStagingView(ptr, width, height, row_pitch):
+        if not ptr or width <= 0 or height <= 0 or row_pitch < width * 4:
+            raise ValueError("Invalid WGC staging buffer")
+        pixels = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_uint8))
+        if row_pitch == width * 4:
+            frame = np.ctypeslib.as_array(pixels, shape=(height, width, 4))
+        else:
+            frame = np.ctypeslib.as_array(pixels, shape=(height, row_pitch))[:, :width * 4]
+            frame = frame.reshape(height, width, 4)
+        frame.setflags(write=False)
+        return frame
+
+    @override
+    def AllocateSlot(self, shape, dtype):
+        if self._active_native_frame is None:
+            return super().AllocateSlot(shape, dtype)
+        if len(shape) != 3 or shape[2] != 4 or np.dtype(dtype) != np.dtype(np.uint8):
+            raise ValueError("WindowsCapture requires 32-bit BGRA pixels")
+        height, width = shape[:2]
+        native_slot = self._active_native_frame.create_staging_slot(width, height)
+        try:
+            ptr, row_pitch = native_slot.ptr, native_slot.row_pitch
+            frame = self._WrapStagingView(ptr, width, height, row_pitch)
+            return FrameSlot(frame, _StagingHandle(native_slot, ptr, row_pitch))
+        except Exception:
+            native_slot.release()
+            raise
+
+    @override
+    def ReleaseSlot(self, slot):
+        if slot.resource is not None:
+            slot.resource.slot.release()
 
     @override
     def OnStart(self, hwnd):
+        self._owner = threading.current_thread()
         # Every Error From on_closed and on_frame_arrived Will End Up Here
         self.capture = windows_capture.WindowsCapture(
             cursor_capture=False,
             draw_border=self.draw_border,
             hwnd=hwnd,
+            direct_slot=True,
         )
         self.capture.event(self.on_frame_arrived)
         self.capture.event(self.on_closed)
 
     @override
     def OnClosed(self):
+        try:
+            if self._local_slot is not None:
+                self.ReleaseSlot(self._local_slot)
+        finally:
+            self._local_slot = None
+            self._active_native_frame = None
+            self.capture = None
         (self.ctx.LogDebug if self.ctx is not None else LogDebug)(info="Window Capture Session Closed")
+
+    @override
+    def RequestStop(self):
+        super().RequestStop()
+        capture = self.capture
+        if capture is not None:
+            try:
+                capture.stop()
+            except Exception:
+                pass
 
     @override
     def MainLoop(self):
         try:
-            self.capture.start()
+            if not self._stop.is_set():
+                self.capture.start()
             if self._callback_error is not None:
                 raise self._callback_error
         finally:
@@ -64,13 +140,10 @@ class WindowsCapture(PushCaptureBase):
         super().OnResize(self.client_size[0], self.client_size[1])
 
     # Called Every Time A New Frame Is Available
-    def on_frame_arrived(self, frame: Frame, capture_control: InternalCaptureControl):
+    def on_frame_arrived(self, frame, capture_control: InternalCaptureControl):
         try:
             if self._stop.is_set():
                 return
-            if frame is self._last_wgc_frame:
-                return
-            self._last_wgc_frame = frame
             if (frame.width, frame.height) != self.window_size:
                 self.OnResize(frame.width, frame.height)
             left, top = self.border_size
@@ -79,11 +152,37 @@ class WindowsCapture(PushCaptureBase):
             if left < 0 or top < 0 or right > frame.width or bottom > frame.height or right <= left or bottom <= top:
                 # Reset cached size so the next frame refreshes GetClientRect() after transient resize/restore.
                 self.window_size = (0, 0)
+                frame.close()
                 self._DeliverRejectedFrame()
                 return
-            cropped = frame.crop(left, top, right, bottom)
-            # The native buffer is borrowed until this callback returns; copy into the hot triple-buffer slot.
-            self._DeliverFrameCopy(cropped.frame_buffer)
+            self._active_native_frame = frame
+            try:
+                shape = (self.client_size[1], self.client_size[0], 4)
+                if self._mailbox is not None:
+                    slot = self._mailbox.AcquireWriteSlot(shape)
+                else:
+                    if self._local_slot is None or self._local_slot.frame.shape != shape:
+                        slot = self.AllocateSlot(shape, np.uint8)
+                        if self._local_slot is not None:
+                            self.ReleaseSlot(self._local_slot)
+                        self._local_slot = slot
+                    slot = self._local_slot
+                if slot is None:
+                    return
+                handle = slot.resource
+                ptr, row_pitch = frame.copy_to_slot(handle.slot, left, top, right, bottom)
+            finally:
+                self._active_native_frame = None
+                # Return the WGC pool buffer before mailbox publication and pacing sleep.
+                frame.close()
+            if ptr != handle.ptr or row_pitch != handle.row_pitch:
+                slot.frame = self._WrapStagingView(ptr, slot.width, slot.height, row_pitch)
+                handle.ptr, handle.row_pitch = ptr, row_pitch
+            if self._mailbox is not None:
+                self._mailbox.CommitWriteSlot(slot)
+            else:
+                self.OnFrameArrived(slot.frame)
+            self.Pace()
         except Exception as exc:
             if self._callback_error is None:
                 self._callback_error = exc

@@ -722,9 +722,32 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(session.last_frame, 2)
         self.assertEqual(session._applied_size, (5, 4))
 
+    @staticmethod
+    def _MakeNativeFrame(width=4, height=3, value=1):
+        class NativeSlot:
+            def __init__(self, slot_width, slot_height):
+                self.buffer = np.zeros((slot_height, slot_width, 4), np.uint8)
+                self.ptr = self.buffer.ctypes.data
+                self.row_pitch = slot_width * 4
+                self.released = False
+            def release(self):
+                self.released = True
+        class NativeFrame:
+            def __init__(self):
+                self.width, self.height, self.closed = width, height, False
+            def create_staging_slot(self, slot_width, slot_height):
+                return NativeSlot(slot_width, slot_height)
+            def copy_to_slot(self, slot, left, top, right, bottom):
+                slot.buffer[:] = value
+                return slot.ptr, slot.row_pitch
+            def close(self):
+                self.closed = True
+        return NativeFrame()
+
     def TestWgcPacesPublishedAndRejectedFrames(self):
         source = WindowsCapture(False)
         waits = []
+        closed_at_wait = []
         writer = ProtocolWriter(SID, RecordingStream())
         manager = FakeManager()
         session = SessionController(manager, writer)
@@ -732,17 +755,21 @@ class CaptureTests(unittest.TestCase):
         source.on_frame = lambda frame: session.OnPacketArrived(FramePacket(frame, frame.shape[1], frame.shape[0], 1))
         rects = iter([((0, 0, 0, 0), (0, 0)), ((0, 0, 4, 3), (0, 0))])
         source.GetClientRect = lambda: next(rects)
-        pixels = np.ones((3, 4, 4), np.uint8)
         control = SimpleNamespace(stop=lambda: None)
+        current = []
+        def record_wait(timeout):
+            closed_at_wait.append(current[-1].closed)
+            waits.append(timeout)
         try:
-            with patch.object(source._stop, "wait", side_effect=waits.append):
+            with patch.object(source._stop, "wait", side_effect=record_wait):
                 for index in range(2):
-                    frame = SimpleNamespace(width=4, height=3,
-                        crop=lambda *args: SimpleNamespace(frame_buffer=pixels))
+                    frame = self._MakeNativeFrame(4, 3, value=1)
+                    current.append(frame)
                     source.on_frame_arrived(frame, control)
-                    source.on_frame_arrived(frame, control)
+                    self.assertTrue(frame.closed)
                     self.assertEqual(len(waits), index)
             self.assertEqual(len(waits), 1)
+            self.assertEqual(closed_at_wait, [True])
             self.assertGreater(waits[0], 0)
             self.assertLessEqual(waits[0], source.frame_interval)
             self.assertEqual(manager.frames, [])
@@ -789,46 +816,42 @@ class CaptureTests(unittest.TestCase):
             session.Close()
             writer.Close()
 
-    def TestWgcDuplicateBorrowedBufferAndCallbackFailurePropagation(self):
-        class Frame:
-            def __init__(self):
-                self.width, self.height = 4, 3
-                self.frame_buffer = np.ones((3, 4, 4), np.uint8)
-            def crop(self, left, top, right, bottom):
-                return SimpleNamespace(frame_buffer=self.frame_buffer[top:bottom, left:right])
+    def TestWgcDirectSlotViewAndCallbackFailurePropagation(self):
         with patch.object(pacer_module.winmm, "timeBeginPeriod") as begin:
             source = WindowsCapture(False)
             begin.assert_not_called()
         samples = []
+        closed_before_callback = []
+        frame = self._MakeNativeFrame(4, 3, value=1)
         def consume(buffer):
-            self.assertTrue(np.shares_memory(buffer, frame.frame_buffer))
+            closed_before_callback.append(frame.closed)
+            self.assertFalse(buffer.flags.writeable)
             samples.append(int(buffer[0, 0, 0]))
         source.on_frame = consume
         source.GetClientRect = lambda: ((0, 0, 4, 3), (0, 0))
         stopped = threading.Event()
         control = SimpleNamespace(stop=stopped.set, is_finished=stopped.is_set)
-        frame = Frame()
-        source.on_frame_arrived(frame, control)
         source.on_frame_arrived(frame, control)
         self.assertEqual(samples, [1])
-        frame.frame_buffer[:] = 99
-        self.assertEqual(samples, [1])
-        source.on_frame = lambda frame: (_ for _ in ()).throw(ValueError("Callback failed"))
-        source.on_frame_arrived(Frame(), control)
+        self.assertEqual(closed_before_callback, [True])
+        source.on_frame = lambda buf: (_ for _ in ()).throw(ValueError("Callback failed"))
+        source.on_frame_arrived(self._MakeNativeFrame(4, 3, value=2), control)
         self.assertTrue(stopped.is_set())
         self.assertIsInstance(source._callback_error, ValueError)
-        source.capture = SimpleNamespace(start=lambda: None)
+        source.capture = SimpleNamespace(start=lambda: None, stop=lambda: None)
         with self.assertRaisesRegex(ValueError, "Callback failed"):
             source.MainLoop()
         source.Close()
 
     def TestWgcUsesHwndStartRecoversCropAndStopsGracefullyWhenIdle(self):
-        class Frame:
-            def __init__(self):
-                self.width, self.height = 4, 3
-                self.frame_buffer = np.ones((3, 4, 4), np.uint8)
-            def crop(self, left, top, right, bottom):
-                return SimpleNamespace(frame_buffer=self.frame_buffer[top:bottom, left:right])
+        self.assertTrue(WindowsCapture.external_stop_supported)
+        source = WindowsCapture(False)
+        with patch("watcher.capture.windows_capture.windows_capture.WindowsCapture") as capture_factory:
+            source.OnStart(123)
+            capture_factory.assert_called_once_with(cursor_capture=False, draw_border=None,
+                                                    hwnd=123, direct_slot=True)
+            self.assertEqual(capture_factory.return_value.event.call_count, 2)
+            source.Close()
 
         # Transient zero client rect must reset window_size so the next frame recovers.
         source = WindowsCapture(False)
@@ -837,10 +860,14 @@ class CaptureTests(unittest.TestCase):
         rects = iter([((0, 0, 0, 0), (0, 0)), ((0, 0, 4, 3), (0, 0))])
         source.GetClientRect = lambda: next(rects)
         control = SimpleNamespace(stop=lambda: None)
-        source.on_frame_arrived(Frame(), control)
+        first = self._MakeNativeFrame(4, 3, value=1)
+        source.on_frame_arrived(first, control)
+        self.assertTrue(first.closed)
         self.assertEqual(frames, [])
         self.assertEqual(source.window_size, (0, 0))
-        source.on_frame_arrived(Frame(), control)
+        second = self._MakeNativeFrame(4, 3, value=1)
+        source.on_frame_arrived(second, control)
+        self.assertTrue(second.closed)
         self.assertEqual(frames, [(3, 4, 4)])
         source.Close()
 
@@ -851,8 +878,8 @@ class CaptureTests(unittest.TestCase):
         def fake_start():
             entered.set()
             source._stop.wait(1)
-            source.on_frame_arrived(Frame(), SimpleNamespace(stop=stop_called.set))
-        source.capture = SimpleNamespace(start=fake_start)
+            source.on_frame_arrived(self._MakeNativeFrame(4, 3, value=1), SimpleNamespace(stop=stop_called.set))
+        source.capture = SimpleNamespace(start=fake_start, stop=lambda: None)
         worker = threading.Thread(target=source.MainLoop)
         worker.start()
         self.assertTrue(entered.wait(1))
@@ -862,7 +889,7 @@ class CaptureTests(unittest.TestCase):
         self.assertTrue(stop_called.is_set())
         source.Close()
 
-        # Idle 0-FPS WGC start() does not emit a false fatal timeout on intentional command stop.
+        # External stop wakes idle 0-FPS capture without abandoning its worker.
         source = WindowsCapture(False)
         release = threading.Event()
         entered = threading.Event()
@@ -870,7 +897,7 @@ class CaptureTests(unittest.TestCase):
         def idle_start():
             entered.set()
             release.wait(2)
-        source.capture = SimpleNamespace(start=idle_start)
+        source.capture = SimpleNamespace(start=idle_start, stop=release.set)
         writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
         session = SessionController(FakeManager(), writer, source=source)
         pipeline = CapturePipeline(source, session)
@@ -886,18 +913,43 @@ class CaptureTests(unittest.TestCase):
         session.Stop("command")
         runner.join(1.5)
         self.assertFalse(runner.is_alive())
+        self.assertTrue(release.is_set())
+        self.assertFalse(pipeline.thread.is_alive())
         self.assertEqual(errors, [])
         self.assertEqual(session.stop_reason, "command")
         self.assertFalse(session._fatal_reported)
-        release.set()
-        pipeline.thread.join(1)
         session.Close()
         self.assertTrue(writer.Close())
+
+        source = WindowsCapture(False)
+        with patch.object(source, "capture") as capture:
+            capture.stop.side_effect = RuntimeError("Stub stop unavailable")
+            source.RequestStop()
+            capture.stop.assert_called_once()
+            source.MainLoop()
+            capture.start.assert_not_called()
+        source.Close()
 
         # Real wheel regression: invalid hwnd must fail immediately rather than capturing the monitor.
         real_source = WindowsCapture(False)
         with self.assertRaises(Exception):
             real_source.Start(hwnd=999999999, on_frame=lambda buf: None)
+
+    @unittest.skipUnless(os.environ.get("LUMITRACKER_TEST_WGC") == "1", "Requires interactive WGC desktop")
+    def TestRealWheelReleasesGilAndStopsExternally(self):
+        for direct in (False, True):
+            with self.subTest(direct_slot=direct):
+                child = subprocess.run([sys.executable, "-E", "-B", "-c", WGC_SCRIPT, str(int(direct))],
+                                       capture_output=True, text=True, timeout=10, cwd=REPO)
+                self.assertEqual(child.returncode, 0, child.stderr)
+                result = json.loads(child.stdout)
+                self.assertEqual(result["errors"], [])
+                self.assertGreater(result["gil_share"], .5)
+                self.assertGreater(result["samples"], 0)
+                self.assertFalse(result["alive"])
+                self.assertLess(result["stop_seconds"], 1)
+                self.assertEqual(result["expired"], direct)
+                self.assertTrue(result["already_running"])
 
     def TestPacerBalancedInterruptibleAndBitBltMinimizedOwnership(self):
         with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
@@ -1348,6 +1400,7 @@ runpy.run_module(entry, run_name="__main__")
             source = ControlledSource()
             writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
             watcher = BackendRuntime()
+            original_name = threading.current_thread().name
             with patch("watcher.context.RuntimeContext", side_effect=context), \
                     patch("watcher.protocol.session.CommandServer", side_effect=OSError("Port unavailable")):
                 with self.assertRaisesRegex(OSError, "Port unavailable"):
@@ -1355,7 +1408,8 @@ runpy.run_module(entry, run_name="__main__")
             self.assertEqual(watcher.session.frame_manager.ctx.cfg.LOG_INTERVAL, 7.5)
             self.assertEqual(watcher.session.frame_manager.fps_interval, .75)
             self.assertTrue(watcher.session.stopped.is_set())
-            self.assertEqual(source.closed_thread, threading.current_thread().name)
+            self.assertEqual(source.closed_thread, "logic")
+            self.assertEqual(threading.current_thread().name, original_name)
             self.assertTrue(writer.Close())
 
     def TestRealSubprocessLivePipelineAsyncWriter(self):
@@ -1405,6 +1459,93 @@ runpy.run_module(entry, run_name="__main__")
                     child.wait()
                 reader.join(1)
                 child.stderr.close()
+
+
+WGC_SCRIPT = r"""
+import ctypes, json, sys, threading, time
+from windows_capture import WindowsCapture
+
+direct = sys.argv[1] == "1"
+capture = WindowsCapture(cursor_capture=False, monitor_index=1, direct_slot=direct)
+first_frame = threading.Event()
+done = threading.Event()
+counter = [0]
+errors = []
+slots, retained, samples = [], [], []
+
+@capture.event
+def on_frame_arrived(frame, control):
+    if direct:
+        if not slots:
+            slots.append(frame.create_staging_slot(frame.width, frame.height))
+            retained.append(frame)
+        ptr, row_pitch = frame.copy_to_slot(slots[0], 0, 0, frame.width, frame.height)
+        assert ptr and row_pitch >= frame.width * 4
+        frame.close()
+        samples.append(ctypes.c_uint8.from_address(ptr).value)
+    else:
+        assert frame.frame_buffer.shape == (frame.height, frame.width, 4)
+        samples.append(int(frame.frame_buffer[0, 0, 0]))
+    first_frame.set()
+
+@capture.event
+def on_closed():
+    pass
+
+def spin():
+    while not done.is_set():
+        counter[0] += 1
+
+def run():
+    try:
+        capture.start()
+    except Exception as exc:
+        errors.append(str(exc))
+    finally:
+        for slot in slots:
+            try:
+                slot.release()
+            except Exception as exc:
+                errors.append(str(exc))
+
+def sample():
+    before = counter[0]
+    start = time.perf_counter()
+    time.sleep(.25)
+    return (counter[0] - before) / (time.perf_counter() - start)
+
+spinner = threading.Thread(target=spin, daemon=True)
+worker = threading.Thread(target=run, daemon=True)
+spinner.start()
+already_running = False
+try:
+    baseline = sample()
+    worker.start()
+    assert first_frame.wait(3), errors
+    assert worker.is_alive(), errors
+    try:
+        capture.start()
+    except Exception:
+        already_running = True
+    gil_share = sample() / baseline
+finally:
+    stop_start = time.perf_counter()
+    capture.stop()
+    worker.join(1)
+    stop_seconds = time.perf_counter() - stop_start
+    done.set()
+    spinner.join(1)
+expired = False
+if direct and not worker.is_alive():
+    try:
+        retained[0].create_staging_slot(1, 1)
+    except RuntimeError as exc:
+        expired = str(exc) == "Native frame expired"
+print(json.dumps(dict(gil_share=gil_share, stop_seconds=stop_seconds,
+                     alive=worker.is_alive(), errors=errors,
+                     samples=len(samples), expired=expired,
+                     already_running=already_running)))
+"""
 
 
 LIVE_SCRIPT = r"""

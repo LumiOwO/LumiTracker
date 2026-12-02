@@ -82,7 +82,7 @@ class CapturePipeline:
         return self._capture_worker.is_task_alive
 
     def MainLoop(self):
-        BackendThreadHost.RunInline("logic", self.RunLogicLoop,
+        BackendThreadHost.RunInline(BackendThreadHost.MAIN_ROLE, self.RunLogicLoop,
                                     on_error=self._OnLogicError, on_exit=self._OnLogicExit)
 
     def RunLogicLoop(self):
@@ -254,104 +254,103 @@ class BackendRuntime:
         return max(0, self.shutdown_deadline - time.monotonic())
 
     def Run(self, params, capture=None, writer=None):
-        host = None
-        ctx = None
-        reset_log_listener = None
-        drained = True
-        owns_writer = writer is None
-        self.capture = capture
-        try:
-            from .config import LoadConfig, SetLogListener, ResetLogListener
-            from .context import RuntimeContext
-            from .engine.frame_manager import FrameManager
-            from .protocol.session import SessionController
-            from .capture.synthetic import SyntheticFrameSource
-
-            host = BackendThreadHost()
-            host.SpawnAll()
-            if owns_writer:
-                writer = ProtocolWriter(params.session_id, async_writer=True, auto_start=False,
-                                        defer_diagnostics_until_ready=True, worker=host.Get("message-out"))
-                writer.Start()
-            reset_log_listener = ResetLogListener
-            SetLogListener(writer.Receive, suppress_logging=True)
-            virtual = params.video is not None and params.video.get("playback") == "fast_forward"
-            ctx = RuntimeContext(cfg=LoadConfig(user_config_path=params.user_config_path,
-                                 overrides={"LOG_INTERVAL": params.log_interval}), event_sink=writer,
-                                 clock=VirtualClock() if virtual else RealClock())
-            if params.capture_type not in {"Synthetic", "VideoFile"}:
-                try:
-                    import ctypes
-                    ctypes.windll.shcore.SetProcessDpiAwareness(2)
-                except Exception as exc:
-                    ctx.LogError(info="Error setting DPI awareness: " + str(exc))
-            ctx.db.Load()
-            manager = FrameManager(params.client_type, params.log_dir, bool(params.test_on_resize), ctx=ctx)
-            if capture is None:
-                if params.capture_type == "BitBlt":
-                    from .capture.bit_blt import BitBlt
-                    capture = BitBlt(ctx=ctx)
-                elif params.capture_type == "WindowsCapture":
-                    from .capture.windows_capture import WindowsCapture
-                    capture = WindowsCapture(params.can_hide_border, ctx=ctx)
-                elif params.capture_type == "VideoFile":
-                    from .capture.video_file import VideoFileCapture
-                    capture = VideoFileCapture(params.video, ctx=ctx)
-                else:
-                    capture = SyntheticFrameSource(ctx=ctx, timer_lease=False)
+        host = BackendThreadHost()
+        with host.BindMainThread():
+            ctx = None
+            reset_log_listener = None
+            drained = True
+            owns_writer = writer is None
             self.capture = capture
-            self.session = SessionController(manager, writer, params.session_mode, capture)
-            self.pipeline = CapturePipeline(capture, self.session, capture_worker=host.Get("capture"))
-            self.session.Start(params.port, server_worker=host.Get("message-in"))
-            ctx.LogDebug(info="LiveCaptureStart", source=type(capture).__name__,
-                         frame_limit=ctx.cfg.frame_limit, session_mode=params.session_mode)
-            self.pipeline.Run(params.hwnd)
-        except Exception as exc:
-            if writer is None or (owns_writer and writer.async_writer and not writer._worker.mounted):
-                stream = None if writer is None else writer.stream
-                if writer is not None:
-                    writer.Close(timeout=0.0)
-                writer = ProtocolWriter(params.session_id, stream=stream, async_writer=False)
-            if self.session is not None:
-                self.session.ReportFatal(exc, "capture_error")
-            elif not self._fatal_reported:
-                self._fatal_reported = True
-                error = exc if isinstance(exc, ProtocolError) else ProtocolError("INTERNAL_ERROR", str(exc))
-                try:
-                    writer.Write("lifecycle", {"event": "error", "fatal": True, "last_frame": 0}, error=error.ToDict())
-                except ProtocolError:
-                    pass
-            raise
-        finally:
-            self.shutdown_deadline = (self.session.shutdown_deadline if self.session is not None else None)
-            if self.shutdown_deadline is None:
-                self.shutdown_deadline = time.monotonic() + 1.2
             try:
-                if self.pipeline is not None:
-                    self.pipeline.Close()
-                elif self.capture is not None:
-                    self.capture.Close()
+                from .config import LoadConfig, SetLogListener, ResetLogListener
+                from .context import RuntimeContext
+                from .engine.frame_manager import FrameManager
+                from .protocol.session import SessionController
+                from .capture.synthetic import SyntheticFrameSource
+
+                host.SpawnAll()
+                if owns_writer:
+                    writer = ProtocolWriter(params.session_id, async_writer=True, auto_start=False,
+                                            defer_diagnostics_until_ready=True, worker=host.Get("message-out"))
+                    writer.Start()
+                reset_log_listener = ResetLogListener
+                SetLogListener(writer.Receive, suppress_logging=True)
+                virtual = params.video is not None and params.video.get("playback") == "fast_forward"
+                ctx = RuntimeContext(cfg=LoadConfig(user_config_path=params.user_config_path,
+                                     overrides={"LOG_INTERVAL": params.log_interval}), event_sink=writer,
+                                     clock=VirtualClock() if virtual else RealClock())
+                if params.capture_type not in {"Synthetic", "VideoFile"}:
+                    try:
+                        import ctypes
+                        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+                    except Exception as exc:
+                        ctx.LogError(info="Error setting DPI awareness: " + str(exc))
+                ctx.db.Load()
+                manager = FrameManager(params.client_type, params.log_dir, bool(params.test_on_resize), ctx=ctx)
+                if capture is None:
+                    if params.capture_type == "BitBlt":
+                        from .capture.bit_blt import BitBlt
+                        capture = BitBlt(ctx=ctx)
+                    elif params.capture_type == "WindowsCapture":
+                        from .capture.windows_capture import WindowsCapture
+                        capture = WindowsCapture(params.can_hide_border, ctx=ctx)
+                    elif params.capture_type == "VideoFile":
+                        from .capture.video_file import VideoFileCapture
+                        capture = VideoFileCapture(params.video, ctx=ctx)
+                    else:
+                        capture = SyntheticFrameSource(ctx=ctx, timer_lease=False)
+                self.capture = capture
+                self.session = SessionController(manager, writer, params.session_mode, capture)
+                self.pipeline = CapturePipeline(capture, self.session, capture_worker=host.Get("capture"))
+                self.session.Start(params.port, server_worker=host.Get("message-in"))
+                ctx.LogDebug(info="LiveCaptureStart", source=type(capture).__name__,
+                             frame_limit=ctx.cfg.frame_limit, session_mode=params.session_mode)
+                self.pipeline.Run(params.hwnd)
+            except Exception as exc:
+                if writer is None or (owns_writer and writer.async_writer and not writer._worker.mounted):
+                    stream = None if writer is None else writer.stream
+                    if writer is not None:
+                        writer.Close(timeout=0.0)
+                    writer = ProtocolWriter(params.session_id, stream=stream, async_writer=False)
+                if self.session is not None:
+                    self.session.ReportFatal(exc, "capture_error")
+                elif not self._fatal_reported:
+                    self._fatal_reported = True
+                    error = exc if isinstance(exc, ProtocolError) else ProtocolError("INTERNAL_ERROR", str(exc))
+                    try:
+                        writer.Write("lifecycle", {"event": "error", "fatal": True, "last_frame": 0}, error=error.ToDict())
+                    except ProtocolError:
+                        pass
+                raise
             finally:
+                self.shutdown_deadline = (self.session.shutdown_deadline if self.session is not None else None)
+                if self.shutdown_deadline is None:
+                    self.shutdown_deadline = time.monotonic() + 1.2
                 try:
-                    if self.session is not None:
-                        self.session.Close()
+                    if self.pipeline is not None:
+                        self.pipeline.Close()
+                    elif self.capture is not None:
+                        self.capture.Close()
                 finally:
                     try:
-                        if host is not None:
-                            host.ShutdownUnmounted(timeout=min(0.2, self.Remaining()))
+                        if self.session is not None:
+                            self.session.Close()
                     finally:
                         try:
-                            # A timed-out capture task retains its database until process termination.
-                            if ctx is not None and not (self.pipeline is not None and self.pipeline.capture_task_alive):
-                                ctx.db.Close()
+                            host.ShutdownUnmounted(timeout=min(0.2, self.Remaining()))
                         finally:
                             try:
-                                if reset_log_listener is not None:
-                                    reset_log_listener()
+                                # A timed-out capture task retains its database until process termination.
+                                if ctx is not None and not (self.pipeline is not None and self.pipeline.capture_task_alive):
+                                    ctx.db.Close()
                             finally:
-                                if owns_writer and writer is not None:
-                                    drained = writer.Close(timeout=self.Remaining())
-        return drained and not self.fatal_reported
+                                try:
+                                    if reset_log_listener is not None:
+                                        reset_log_listener()
+                                finally:
+                                    if owns_writer and writer is not None:
+                                        drained = writer.Close(timeout=self.Remaining())
+            return drained and not self.fatal_reported
 
 
 def main(argv=None):

@@ -25,6 +25,7 @@ def _native_api():
 
 
 _kernel32 = _native_api()
+_active_names = threading.local()
 
 
 def SetCurrentThreadName(name, require_native_restore=False):
@@ -62,10 +63,18 @@ def RestoreCurrentThreadName(saved):
 
 @contextmanager
 def ScopedThreadName(name):
+    stack = getattr(_active_names, "stack", None)
+    if stack and stack[-1] == name:
+        yield
+        return
+    if stack is None:
+        stack = _active_names.stack = []
     saved = SetCurrentThreadName(name, require_native_restore=True)
+    stack.append(name)
     try:
         yield
     finally:
+        stack.pop()
         RestoreCurrentThreadName(saved)
 
 
@@ -186,10 +195,14 @@ class BackendThreadSlot:
 
 
 class BackendThreadHost:
+    MAIN_ROLE = "logic"
     DEFAULT_ROLES = ("message-out", "message-in", "capture")
 
     def __init__(self, roles=DEFAULT_ROLES):
         self._slots = {name: BackendThreadSlot(name) for name in roles}
+
+    def BindMainThread(self, name=None):
+        return ScopedThreadName(self.MAIN_ROLE if name is None else name)
 
     def SpawnAll(self):
         try:
