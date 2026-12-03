@@ -1,12 +1,23 @@
 """Video-backed realtime capture and lossless virtual-time playback."""
 
 import math
+import os
 import time
 from fractions import Fraction
 
 import cv2
 
 from .base import PushCaptureBase
+
+
+def OpenVideoCapture(path):
+    # Prefer OpenCV's built-in MJPEG reader for AVI files so MSMF studio-range YUV scaling does not shift pixels.
+    if str(path).lower().endswith(".avi") and hasattr(cv2, "CAP_OPENCV_MJPEG"):
+        capture = cv2.VideoCapture(path, cv2.CAP_OPENCV_MJPEG)
+        if capture.isOpened():
+            return capture
+        capture.release()
+    return cv2.VideoCapture(path)
 
 
 class VideoFileCapture(PushCaptureBase):
@@ -29,7 +40,7 @@ class VideoFileCapture(PushCaptureBase):
         self._end_t = None
 
     def OnStart(self, hwnd):
-        self._capture = cv2.VideoCapture(self.video["path"])
+        self._capture = OpenVideoCapture(self.video["path"])
         if not self._capture.isOpened():
             raise ValueError("Cannot open video file")
         native_fps = self._capture.get(cv2.CAP_PROP_FPS)
@@ -57,11 +68,26 @@ class VideoFileCapture(PushCaptureBase):
         self._last_index = -1
         self._last_frame = None
 
+    def _ReopenAt(self, index):
+        if not os.path.isfile(self.video["path"]):
+            return False
+        # Windows MSMF cannot read/grab after seeking past EOF; reopen the file once.
+        reopened = OpenVideoCapture(self.video["path"])
+        if not reopened.isOpened():
+            reopened.release()
+            return False
+        self._capture.release()
+        self._capture = reopened
+        if index > 0:
+            self._capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+        return True
+
     def _ReadFrame(self, index):
         if index < len(self._preloaded):
             return self._preloaded[index]
         if index == self._last_index and self._last_frame is not None:
             return self._last_frame
+        sought = False
         if index != self._decode_index:
             # Avoid expensive H.264 keyframe seeks on small forward hops.
             if self._decode_index < index <= self._decode_index + 8:
@@ -73,7 +99,10 @@ class VideoFileCapture(PushCaptureBase):
             else:
                 self._capture.set(cv2.CAP_PROP_POS_FRAMES, index)
                 self._decode_index = index
+                sought = True
         ok, frame = self._capture.read()
+        if not ok and sought and self._ReopenAt(index):
+            ok, frame = self._capture.read()
         if not ok:
             return None
         self._decode_index += 1
@@ -88,11 +117,18 @@ class VideoFileCapture(PushCaptureBase):
             # A failed arbitrary seek cannot establish the clip's exact length.
             self._capture.set(cv2.CAP_PROP_POS_FRAMES, self._verified_count)
             self._decode_index = self._verified_count
+            first_grab = True
             while True:
                 if not self._WaitInterruptible(0.0, end_t):
                     return None
                 if not self._capture.grab():
+                    if first_grab and self._ReopenAt(self._verified_count) and self._capture.grab():
+                        first_grab = False
+                        self._decode_index += 1
+                        self._verified_count = self._decode_index
+                        continue
                     break
+                first_grab = False
                 self._decode_index += 1
                 self._verified_count = self._decode_index
         if not self._WaitInterruptible(0.0, end_t):

@@ -29,27 +29,34 @@ AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
 AppSupportURL={#MyAppURL}
 AppUpdatesURL={#MyAppURL}
-DefaultDirName={commonpf64}\{#MyAppName}-Release
+ArchitecturesAllowed=x64
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+DefaultDirName={autopf64}\{#MyAppName}-Release
 DisableProgramGroupPage=yes
-; Uncomment the following line to run in non administrative install mode (install for current user only.)
-; PrivilegesRequired=lowest
 OutputDir={#MyPublishDir}
 OutputBaseFilename=LumiTracker_v{#MyAppVersion}_Setup
 SetupIconFile={#MyRootDir}\src\LumiTracker\Assets\LumiTracker.ico
-Compression=lzma
+UninstallDisplayIcon={app}\{#MyAppExeName}
+Compression=lzma2/max
+LZMAUseSeparateProcess=yes
 SolidCompression=yes
+CloseApplications=yes
+ShowLanguageDialog=auto
+UsePreviousLanguage=no
 WizardStyle=modern
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+#if FileExists(AddBackslash(CompilerPath) + "Languages\ChineseSimplified.isl")
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+#endif
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "{#MyPublishDir}\{#MyAppName}\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#MyPublishDir}\{#MyAppName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; NOTE: Don't use "Flags: ignoreversion" on any shared system files
 
@@ -58,8 +65,15 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
+[InstallDelete]
+Type: files; Name: "{app}\Utils.bat"
 
-[UninstallRun]
-Filename: "{app}\Utils.bat"; Parameters: "uninstall"; Flags: runhidden; RunOnceId: "RemoveSomeDirectory"
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\LumiTrackerApp-*"
+Type: filesandordirs; Name: "{app}\.staging-*"
+Type: files; Name: "{app}\LumiTracker.ini*"
+Type: files; Name: "{app}\LumiTracker.exe.bak*"
+Type: files; Name: "{app}\.update.lock"
+Type: dirifempty; Name: "{app}"

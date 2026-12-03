@@ -1,8 +1,5 @@
 cicd/wheels/annoy-1.17.0-cp39-cp39-win_amd64.whl
 cicd/wheels/windows_capture-1.2.0-cp39-abi3-win_amd64.whl
-annoy==1.17.0
-windows-capture==1.2.0
-pywin32==306
+cicd/wheels/opencv_python_headless-4.10.0.84-cp39-abi3-win_amd64.whl
 numpy==1.26.4
-opencv-python-headless==4.10.0.84
 overrides==7.7.0

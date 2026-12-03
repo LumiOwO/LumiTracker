@@ -24,12 +24,11 @@ os.chdir(REPO)
 
 import cv2
 import numpy as np
-import win32gui
 from watcher import clock, config
-from watcher.capture import bit_blt
+from watcher.capture import win32_gdi
 from watcher.capture.bit_blt import BitBlt
 from watcher.capture.synthetic import SyntheticFrameSource
-from watcher.capture.video_file import VideoFileCapture
+from watcher.capture.video_file import OpenVideoCapture, VideoFileCapture
 from watcher.capture.windows_capture import WindowsCapture
 from watcher.clock import VirtualClock
 from watcher.context import RuntimeContext
@@ -1266,11 +1265,11 @@ class ProductionBudgetTests(unittest.TestCase):
                 source.GetClientRect = lambda: ((0, 0, 64, 36), (0, 0))
                 original, old_bitmap = None, None
                 if native:
-                    source.hdc = win32gui.CreateCompatibleDC(0)
-                    source.memdc = win32gui.CreateCompatibleDC(0)
+                    source.hdc = win32_gdi.CreateCompatibleDC(0)
+                    source.memdc = win32_gdi.CreateCompatibleDC(0)
                     original = source.AllocateSlot((36, 64, 4), np.uint8)
                     original.frame[:] = 7
-                    old_bitmap = win32gui.SelectObject(source.hdc, original.resource)
+                    old_bitmap = win32_gdi.SelectObject(source.hdc, original.resource)
                 slots = []
                 session = SessionController(manager, writer, source=source)
                 session.lock = session_lock = BudgetCountingLock(reentrant=True)
@@ -1306,8 +1305,8 @@ class ProductionBudgetTests(unittest.TestCase):
                             patch("watcher.mailbox.FrameSlot", side_effect=AssertionError("Slot allocation")), \
                             patch.object(np, "empty", side_effect=AssertionError("Pixel allocation")), \
                             patch.object(np, "copyto", wraps=np.copyto) as copies, \
-                            patch.object(bit_blt.gdi32, "CreateDIBSection", side_effect=AssertionError("DIB allocation")), \
-                            patch.object(bit_blt.win32gui, "DeleteObject", side_effect=AssertionError("DIB release")):
+                            patch.object(win32_gdi, "CreateDIBSection", side_effect=AssertionError("DIB allocation")), \
+                            patch.object(win32_gdi, "DeleteObject", side_effect=AssertionError("DIB release")):
                         for index in range(30):
                             capture()
                             self.assertEqual(mailbox_lock.Count(), 2 * index + 1)
@@ -1346,9 +1345,9 @@ class ProductionBudgetTests(unittest.TestCase):
                     if active is not None:
                         mailbox.Complete(active)
                     if original is not None:
-                        win32gui.SelectObject(source.hdc, old_bitmap)
+                        win32_gdi.SelectObject(source.hdc, old_bitmap)
                         source.ReleaseSlot(original)
-                        win32gui.DeleteDC(source.hdc)
+                        win32_gdi.DeleteDC(source.hdc)
                         source.hdc = None
                     pipeline.Close()
                     session.Close()
@@ -1722,6 +1721,24 @@ class VideoCaptureTests(unittest.TestCase):
             finally:
                 source.Close()
 
+    def TestDiscoverFrameCountRecoversFromStickyEofOnMp4(self):
+        with workspace() as directory:
+            root = Path(directory)
+            path = create_video_fixture(root, count=6, fps=12, suffix=".mp4")
+            for read_first in (False, True):
+                with self.subTest(read_first=read_first):
+                    video = InitConfig.Load(video_init(root, {"path": str(path), "playback": "realtime"})).video
+                    source = VideoFileCapture(video)
+                    source.OnStart(0)
+                    try:
+                        if read_first:
+                            self.assertIsNotNone(source._ReadFrame(0))
+                        self.assertIsNone(source._ReadFrame(20))
+                        self.assertEqual(source._DiscoverFrameCount(None), 6)
+                        self.assertIsNotNone(source._ReadFrame(0))
+                    finally:
+                        source.Close()
+
     def TestRealtimePullUsesSourceRefreshGridAndWallTimeSelection(self):
         with workspace() as directory:
             source, _ = self.RunTimedVideo(Path(directory), {"source_fps": 2, "duration_s": .91,
@@ -1937,7 +1954,7 @@ class VideoParityTests(unittest.TestCase):
     def TestProductionFastForwardParityAcrossRunsAndDirectAdmission(self):
         with workspace() as directory:
             root = Path(directory)
-            path = create_video_fixture(root, count=12, fps=6, suffix=".mp4")
+            path = create_video_fixture(root, count=12, fps=12, suffix=".mp4")
             init = video_init(root, {"path": str(path), "playback": "fast_forward", "source_fps": 6,
                 "duration_s": 3.01, "loop": True, "preload_frames": 3,
                 "resize_at": [{"at_s": 1, "resolution": [320, 180]}]}, log_interval=1, test_on_resize=1)
@@ -1970,7 +1987,7 @@ class VideoParityTests(unittest.TestCase):
                 self.assertEqual(len(list(log_dir.glob("*.png"))), 2)
                 runtime_results.append((list(traces), self.SemanticEmissions(writer)))
 
-            capture = cv2.VideoCapture(str(path))
+            capture = OpenVideoCapture(str(path))
             decoded = []
             try:
                 while True:

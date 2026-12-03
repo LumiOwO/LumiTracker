@@ -118,9 +118,6 @@
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
-    <PostBuildEvent>
-      <Command>$(ProjectDir)Utils.bat $(InformationalVersion) $(TargetDir)</Command>
-    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -138,15 +135,9 @@
       <OptimizeReferences>true</OptimizeReferences>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
-    <PostBuildEvent>
-      <Command>$(ProjectDir)Utils.bat $(InformationalVersion) $(TargetDir)</Command>
-    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="Launcher.cpp" />
-  </ItemGroup>
-  <ItemGroup>
-    <None Include="Utils.bat" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="cxxopts.hpp" />
@@ -159,4 +150,16 @@
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
+  <Target Name="StageDevLauncherFiles" AfterTargets="Build" Condition="'$(Platform)' == 'x64'">
+    <ItemGroup>
+      <_LauncherIniLines Include="[Application]" />
+      <_LauncherIniLines Include="Version = $(InformationalVersion)" />
+      <_LauncherIniLines Include="Console = 0" />
+      <_LauncherIniLines Include="Patch = 0" />
+      <_LauncherIniLines Include="Python = 0" />
+      <_LauncherIniLines Include="Assets = 0" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(TargetDir)..\LumiTracker.ini" Lines="@(_LauncherIniLines)" Overwrite="true" Encoding="ASCII" />
+    <Copy SourceFiles="$(TargetDir)VersionSelector.exe" DestinationFiles="$(TargetDir)..\LumiTracker.exe" OverwriteReadOnlyFiles="true" />
+  </Target>
 </Project>

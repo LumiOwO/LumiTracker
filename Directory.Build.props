@@ -14,7 +14,7 @@
     <InformationalVersion Condition="'$(BetaNumber)' != ''">$(VersionNumber)-beta$(BetaNumber)</InformationalVersion>
 
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <TargetFramework>net8.0-windows10.0.17763.0</TargetFramework>
+    <TargetFramework>net8.0-windows</TargetFramework>
     <Platforms>AnyCPU;x64</Platforms>
     <!-- c# obj path -->
     <BaseIntermediateOutputPath>$(RepoRoot)bin\obj\$(MSBuildProjectName)\</BaseIntermediateOutputPath>

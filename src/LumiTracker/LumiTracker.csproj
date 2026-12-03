@@ -48,6 +48,7 @@
   <Target Name="CopyFiles" AfterTargets="PublishOB">
     <RemoveDir Directories="$(PublishDir)watcher" Condition="Exists('$(PublishDir)watcher')" />
     <Exec Command="xcopy /E /I /Y &quot;$(TargetDir)watcher&quot; &quot;$(PublishDir)watcher&quot; &gt; nul" />
+    <RemoveDir Directories="$(PublishDir)watcher\test" Condition="Exists('$(PublishDir)watcher\test')" />
     <Message Text="Copy of 'watcher' directory to publish folder completed successfully." Importance="high" />
 
     <RemoveDir Directories="$(PublishDir)python" Condition="Exists('$(PublishDir)python')" />
@@ -61,8 +62,6 @@
 
     <Exec Command="copy /Y &quot;$(TargetDir)VersionSelector.exe&quot; &quot;$(PublishDir)VersionSelector.exe&quot;" />
     <Exec Command="copy /Y &quot;$(TargetDir)VersionSelector.exe&quot; &quot;$(PublishDir)..\LumiTracker.exe&quot;" />
-    <Exec Command="copy /Y &quot;$(TargetDir)Utils.bat&quot; &quot;$(PublishDir)Utils.bat&quot;" />
-    <Exec Command="copy /Y &quot;$(TargetDir)Utils.bat&quot; &quot;$(PublishDir)..\Utils.bat&quot;" />
     <Exec Command="copy /Y &quot;$(TargetDir)..\LumiTracker.ini&quot; &quot;$(PublishDir)..\LumiTracker.ini&quot;" />
     <Exec Command="copy /Y &quot;$(RepoRoot)cicd\packaging\README.txt&quot; &quot;$(PublishDir)..\使用说明.txt&quot;" />
     <Exec Command="copy /Y &quot;$(RepoRoot)cicd\packaging\README.txt&quot; &quot;$(PublishDir)..\README.txt&quot;" />

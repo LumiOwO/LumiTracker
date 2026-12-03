@@ -85,7 +85,7 @@ Clone [LumiTracker](https://github.com/LumiOwO/LumiTracker) into a local Windows
 
 ### 1. Install Build Tools
 
-Use 64-bit Windows 10/11, the .NET 8 SDK, and Visual Studio 2022 or its Build Tools with .NET desktop/WPF and Desktop development with C++ components, the MSVC v143 toolset, and a Windows SDK compatible with the target. Projects target `net8.0-windows10.0.17763.0`.
+Use 64-bit Windows 10/11, the .NET 8 SDK, and Visual Studio 2022 or its Build Tools with .NET desktop/WPF and Desktop development with C++ components, the MSVC v143 toolset, and a Windows SDK compatible with the target. Managed projects target `net8.0-windows`.
 
 The .NET runtime alone is insufficient for compilation. The main app references the native `LumiTracker.Launcher.vcxproj`, so use Visual Studio MSBuild rather than assuming `dotnet build` alone can build the solution. NuGet dependencies are declared in the project files and restored during step 5.
 
@@ -112,11 +112,13 @@ It first removes `python/Scripts`, `python/Lib` and `python/images`, then bootst
 
 ```powershell
 .\python\python.exe --version
-.\python\python.exe -E -B -c "import cv2, numpy, annoy, windows_capture, win32api, overrides"
+.\python\python.exe -E -B -c "import cv2, numpy, annoy, windows_capture, overrides; cv2.ORB_create()"
 .\python\python.exe -E -B -m pip check
 ```
 
-Expect Python 3.9 and successful imports. Investigate dependency errors rather than assuming a completed batch file proves the environment is complete. Initial installation normally requires internet access. The checked-in `python/pip.ini` selects the Tsinghua PyPI mirror; if downloads fail, inspect pip's active configuration and that mirror's reachability. The bootstrap also clears Python environment variables in its local batch environment.
+Expect Python 3.9 and successful imports. The custom `windows-capture` wheel declares `opencv-python`, while this runtime intentionally supplies `opencv-python-headless`; `pip check` currently reports that one missing-distribution notice. Investigate any additional dependency errors. Initial installation normally requires internet access. The checked-in `python/pip.ini` selects the Tsinghua PyPI mirror; if downloads fail, inspect pip's active configuration and that mirror's reachability. The bootstrap also clears Python environment variables in its local batch environment.
+
+To rebuild the minimal OpenCV wheel, use the official `opencv-python` tag `84` and OpenCV `4.10.0` source with a full Python 3.9 x64 build interpreter (including headers/import libraries). Install `scikit-build==0.18.1`, `setuptools==59.2.0`, `wheel==0.43.0`, and `numpy==1.26.4` in that interpreter, then run `cicd/wheels/build_opencv_minimal.ps1 -OpenCvPythonDir <checkout> -OpenCvDir <opencv-source> -PythonExe <build-python>`. The script uses VS 2022 and restores its temporary FFmpeg packaging-matcher adjustment after the build. It does not edit OpenCV C++ source. The output wheel filename must match the local reference in `requirements.txt`.
 
 ### 3. Obtain Runtime Images
 

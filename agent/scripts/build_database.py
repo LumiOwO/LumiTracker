@@ -1,9 +1,16 @@
 """Offline database, index, enum and optional image generation."""
 
 import argparse
+import struct
 import sys
+import zlib
 from pathlib import Path
 from types import SimpleNamespace
+
+AVATAR_MAX_SIZE = 128
+AVATAR_QUANTIZE_COLORS = 256
+SNAPSHOT_SIZE = (264, 100)
+SNAPSHOT_JPEG_QUALITY = 82
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE_ROOT / "src/LumiTracker.Watcher"))
@@ -36,6 +43,68 @@ from watcher.config import LoadConfig, LogDebug, LogInfo, LogWarning, LogError
 from watcher.enums import ECtrlType, EAnnType, EActionCardType, EElementType, ECostType, ELanguage
 from watcher.feature import CropBox, ActionCardHandler, CharacterCardHandler, FeatureDistance, GetHashSize, ImageHash
 from watcher.feature import ExtractFeature_Control, ExtractFeature_Digit, ExtractFeature_Control_Single
+
+
+def resize_avatar(image):
+    if image.ndim == 2:
+        image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGRA)
+    elif image.shape[2] == 3:
+        image = cv2.cvtColor(image, cv2.COLOR_BGR2BGRA)
+    if max(image.shape[:2]) <= AVATAR_MAX_SIZE:
+        return image
+
+    # Filter premultiplied colors so invisible RGB cannot bleed into edge pixels.
+    working = image.astype(np.float32)
+    working[:, :, :3] *= working[:, :, 3:4] / 255.0
+    working = cv2.resize(working, (AVATAR_MAX_SIZE, AVATAR_MAX_SIZE), interpolation=cv2.INTER_AREA)
+    alpha = working[:, :, 3:4]
+    np.divide(working[:, :, :3] * 255.0, alpha, out=working[:, :, :3], where=alpha > 0)
+    return np.clip(np.rint(working), 0, 255).astype(np.uint8)
+
+
+def encode_avatar_png(image):
+    image = resize_avatar(image)
+    if AVATAR_QUANTIZE_COLORS == 0:
+        return cv2.imencode('.png', image, [cv2.IMWRITE_PNG_COMPRESSION, 9])[1].tobytes()
+
+    pixels = image.reshape(-1, 4).copy()
+    transparent = pixels[:, 3] == 0
+    pixels[transparent] = 0
+    palette, indices = np.unique(pixels, axis=0, return_inverse=True)
+    if len(palette) > AVATAR_QUANTIZE_COLORS:
+        reserved = int(transparent.any())
+        samples = pixels[~transparent].astype(np.float32) / 255.0
+        cv2.setRNGSeed(0)
+        _, labels, centers = cv2.kmeans(
+            samples, AVATAR_QUANTIZE_COLORS - reserved, None,
+            (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_MAX_ITER, 30, 0.0001),
+            1, cv2.KMEANS_PP_CENTERS)
+        palette = np.clip(np.rint(centers * 255.0), 0, 255).astype(np.uint8)
+        indices = np.zeros(len(pixels), dtype=np.uint8)
+        indices[~transparent] = labels.ravel() + reserved
+        if reserved:
+            palette = np.vstack((np.zeros((1, 4), dtype=np.uint8), palette))
+
+    height, width = image.shape[:2]
+    scanlines = np.zeros((height, width + 1), dtype=np.uint8)
+    scanlines[:, 1:] = indices.reshape(height, width)
+
+    def chunk(kind, data):
+        return (struct.pack('>I', len(data)) + kind + data
+                + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff))
+
+    return (b'\x89PNG\r\n\x1a\n'
+            + chunk(b'IHDR', struct.pack('>IIBBBBB', width, height, 8, 3, 0, 0, 0))
+            + chunk(b'PLTE', palette[:, [2, 1, 0]].tobytes())
+            + chunk(b'tRNS', palette[:, 3].tobytes())
+            + chunk(b'IDAT', zlib.compress(scanlines.tobytes(), 9))
+            + chunk(b'IEND', b''))
+
+
+def encode_snapshot_jpeg(image):
+    snapshot = cv2.resize(image, SNAPSHOT_SIZE, interpolation=cv2.INTER_AREA)
+    return cv2.imencode('.jpg', snapshot, [cv2.IMWRITE_JPEG_QUALITY, SNAPSHOT_JPEG_QUALITY])[1].tobytes()
+
 
 def alert(info):
     raise ValueError(info)
@@ -197,7 +266,9 @@ class DatabaseBuilder:
                     crop_box.top  : crop_box.bottom,
                     crop_box.left : crop_box.right
                 ]
-                self.SaveImage(snapshot, snapshot_path)
+                output = self.CheckWrite(snapshot_path)
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(encode_snapshot_jpeg(snapshot))
 
             handler.frame_buffer = image
             ahash, dhash = handler.ExtractCardFeatures()
@@ -376,9 +447,9 @@ class DatabaseBuilder:
                 dst_file = os.path.join(
                     self.cfg.assets_dir, "images", "avatars", f'{row["id"]}.png'
                     )
-                self.CheckWrite(dst_file)
-                os.makedirs(os.path.dirname(dst_file), exist_ok=True)
-                shutil.copy(src_file, dst_file)
+                output = self.CheckWrite(dst_file)
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(encode_avatar_png(LoadImage(src_file)))
 
         print(f"Loaded {num_characters} images from {characters_dir}")
         self.data["characters"] = characters

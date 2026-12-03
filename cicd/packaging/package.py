@@ -9,7 +9,97 @@ from sortedcontainers import SortedSet
 from tqdm import tqdm
 import subprocess
 import re
+import stat
 from pathlib import Path
+
+def _preflight_staged_dir(target_dir, expected_name, label):
+    root = Path(os.path.abspath(target_dir))
+    if (root.name != expected_name or not root.parent.name.startswith("LumiTrackerApp-")
+            or root.parent.parent.name != "LumiTracker"):
+        raise ValueError(f"Not a staged {label} directory: {root}")
+
+    def check_path(path):
+        info = path.lstat()
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or "_shared" in (part.casefold() for part in path.parts)
+                or "_shared" in (part.casefold() for part in path.resolve().parts)):
+            raise ValueError(f"Refusing shared or reparse-point {label} mutation: {path}")
+
+    for path in (root, *root.parents):
+        check_path(path)
+    if not root.is_dir():
+        raise ValueError(f"{label} directory is missing: {root}")
+    resolved_root = root.resolve()
+    entries = []
+
+    def walk_error(error):
+        raise error
+
+    # Complete preflight before deleting anything, including through inner junctions.
+    for directory, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
+        for name in dirs + files:
+            path = Path(directory) / name
+            check_path(path)
+            if resolved_root not in path.resolve().parents:
+                raise ValueError(f"{label} prune target escapes staging: {path}")
+            entries.append(path)
+    return root, resolved_root, entries
+
+
+def _remove_staged_targets(resolved_root, directories, files, label):
+    selected_dirs = []
+    for path in sorted(directories, key=lambda item: len(item.parts)):
+        if not any(parent in selected_dirs for parent in path.parents):
+            selected_dirs.append(path)
+    targets = selected_dirs + [path for path in files
+                              if not any(parent in selected_dirs for parent in path.parents)]
+    for path in targets:
+        if resolved_root not in path.resolve().parents:
+            raise ValueError(f"{label} prune target escapes staging: {path}")
+    for path in targets:
+        if path.is_dir():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+
+
+def prune_staged_python(python_dir):
+    root, resolved_root, entries = _preflight_staged_dir(python_dir, "python", "Python runtime")
+    package_root = root / "Lib" / "site-packages"
+    tools = {"pip", "setuptools", "wheel", "pkg_resources", "_distutils_hack"}
+    numpy_dirs = {"testing", "f2py", "distutils", "doc", "core/include",
+                  "_core/include", "core/lib", "random/lib"}
+    extensions = {".pyi", ".lib", ".a", ".h", ".hpp", ".pxd", ".c", ".cpp", ".chm"}
+    directories = []
+    files = []
+    for path in entries:
+        relative = path.relative_to(root)
+        in_packages = package_root in path.parents
+        if path.is_dir():
+            remove = relative == Path("Scripts") or path.name == "__pycache__"
+            if in_packages:
+                package_relative = path.relative_to(package_root)
+                parts = package_relative.parts
+                remove |= (len(parts) == 1 and (path.name in tools or
+                    re.fullmatch(r"(?:pip|setuptools|wheel)-.+\.dist-info", path.name) is not None))
+                remove |= (parts[0] == "numpy" and (path.name == "tests" or
+                    "/".join(parts[1:]) in numpy_dirs))
+                remove |= package_relative == Path("cv2/data")
+            if remove:
+                directories.append(path)
+        elif (path.suffix.lower() in {".pyc", ".pyo"}
+                or in_packages and (path.suffix.lower() in extensions
+                    or path == package_root / "distutils-precedence.pth")):
+            files.append(path)
+    _remove_staged_targets(resolved_root, directories, files, "Python")
+
+
+def prune_staged_watcher(watcher_dir):
+    _, resolved_root, entries = _preflight_staged_dir(watcher_dir, "watcher", "watcher")
+    directories = [path for path in entries if path.is_dir() and path.name == "__pycache__"]
+    files = [path for path in entries if path.is_file() and path.suffix.lower() in {".pyc", ".pyo"}]
+    _remove_staged_targets(resolved_root, directories, files, "watcher")
 
 def calculate_stream_md5(stream):
     md5_hash = hashlib.md5()
@@ -246,6 +336,7 @@ def main(publish_dir, skip_full, python_baseline=None, repo_root=None, version=N
     # ================== Packages ==================
     print("Checking Package-Python...")
     python_dir = os.path.join(app_dir, "python")
+    prune_staged_python(python_dir)
     python_files = get_all_files(python_dir)
     package_python(python_files, publish_dir, python_dir, md5s, python_baseline)
     # Exclude the entire runtime, including caches, from Package-Patch.
@@ -259,6 +350,9 @@ def main(publish_dir, skip_full, python_baseline=None, repo_root=None, version=N
     ignored_files = ignored_files | assets_files
 
     print("Packaging Package-Patch...")
+    watcher_dir = os.path.join(app_dir, "watcher")
+    if os.path.lexists(watcher_dir):
+        prune_staged_watcher(watcher_dir)
     patch_files = get_all_files(app_dir)
     package_separate(files=patch_files, ignored_files=ignored_files, dst_dir=publish_dir, root_dir=app_dir, package_name="Patch", md5s=md5s)
 

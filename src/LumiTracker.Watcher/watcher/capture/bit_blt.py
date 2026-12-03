@@ -1,35 +1,13 @@
 import ctypes
-from ctypes import wintypes
 import threading
 
-import win32gui
-import win32con
 import numpy as np
 
 from ..config import override, LogWarning
 from ..mailbox import FrameSlot
+from . import win32_gdi
 from .base import PullCaptureBase
-
-
-class BitmapInfoHeader(ctypes.Structure):
-    _fields_ = [
-        ("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG),
-        ("biHeight", wintypes.LONG), ("biPlanes", wintypes.WORD),
-        ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
-        ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
-        ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD),
-        ("biClrImportant", wintypes.DWORD),
-    ]
-
-
-class BitmapInfo(ctypes.Structure):
-    _fields_ = [("bmiHeader", BitmapInfoHeader), ("bmiColors", wintypes.DWORD * 1)]
-
-
-gdi32 = ctypes.WinDLL("gdi32", use_last_error=True)
-gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.POINTER(BitmapInfo), wintypes.UINT,
-                                   ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
-gdi32.CreateDIBSection.restype = wintypes.HBITMAP
+from .win32_gdi import BitmapInfo, BitmapInfoHeader
 
 
 class BitBlt(PullCaptureBase):
@@ -59,8 +37,8 @@ class BitBlt(PullCaptureBase):
     @override
     def OnStart(self, hwnd):
         self._owner = threading.current_thread()
-        self.hdc = win32gui.GetWindowDC(hwnd)
-        self.memdc = win32gui.CreateCompatibleDC(self.hdc)
+        self.hdc = win32_gdi.GetWindowDC(hwnd)
+        self.memdc = win32_gdi.CreateCompatibleDC(self.hdc)
 
     @override
     def AllocateSlot(self, shape, dtype):
@@ -73,12 +51,10 @@ class BitBlt(PullCaptureBase):
         info.bmiHeader.biHeight = -height
         info.bmiHeader.biPlanes = 1
         info.bmiHeader.biBitCount = 32
-        info.bmiHeader.biCompression = win32con.BI_RGB
+        info.bmiHeader.biCompression = win32_gdi.BI_RGB
         bits = ctypes.c_void_p()
-        bitmap = gdi32.CreateDIBSection(self.hdc, ctypes.byref(info), win32con.DIB_RGB_COLORS,
-                                       ctypes.byref(bits), None, 0)
-        if not bitmap:
-            raise ctypes.WinError()
+        bitmap = win32_gdi.CreateDIBSection(self.hdc, ctypes.byref(info), win32_gdi.DIB_RGB_COLORS,
+                                          ctypes.byref(bits), None, 0)
         try:
             if not bits.value:
                 raise OSError("CreateDIBSection returned no pixel buffer")
@@ -86,12 +62,12 @@ class BitBlt(PullCaptureBase):
             frame = np.ctypeslib.as_array(pixels).reshape((height, width, 4))
             return FrameSlot(frame, bitmap)
         except Exception:
-            win32gui.DeleteObject(bitmap)
+            win32_gdi.DeleteObject(bitmap)
             raise
 
     @override
     def ReleaseSlot(self, slot):
-        win32gui.DeleteObject(slot.resource)
+        win32_gdi.DeleteObject(slot.resource)
 
     @override
     def OnClosed(self):
@@ -100,16 +76,16 @@ class BitBlt(PullCaptureBase):
             self._local_slot = None
         try:
             if self.memdc is not None:
-                win32gui.DeleteDC(self.memdc)
+                win32_gdi.DeleteDC(self.memdc)
                 self.memdc = None
-        except win32gui.error:
+        except win32_gdi.Win32Error:
             self.LogWarning(info="Error deleting capture memory DC")
         finally:
             if self.hdc is not None:
                 try:
-                    win32gui.ReleaseDC(self.hwnd, self.hdc)
+                    win32_gdi.ReleaseDC(self.hwnd, self.hdc)
                     self.hdc = None
-                except win32gui.error:
+                except win32_gdi.Win32Error:
                     self.LogWarning(info="Error releasing window DC")
 
     @override
@@ -145,16 +121,16 @@ class BitBlt(PullCaptureBase):
                     self._local_slot = slot
                 slot = self._local_slot
 
-            old_bitmap = win32gui.SelectObject(self.memdc, slot.resource)
+            old_bitmap = win32_gdi.SelectObject(self.memdc, slot.resource)
             if self._default_bmp is None:
                 self._default_bmp = old_bitmap
             try:
-                win32gui.BitBlt(self.memdc, 0, 0, width, height, self.hdc,
-                               offset[0], offset[1], win32con.SRCCOPY)
+                win32_gdi.BitBlt(self.memdc, 0, 0, width, height, self.hdc,
+                                offset[0], offset[1], win32_gdi.SRCCOPY)
             finally:
-                win32gui.SelectObject(self.memdc, self._default_bmp)
+                win32_gdi.SelectObject(self.memdc, self._default_bmp)
             if self._mailbox is not None:
                 self._mailbox.CommitWriteSlot(slot)
             return slot.frame, BitBlt.SUCCESS
-        except win32gui.error:
+        except win32_gdi.Win32Error:
             return None, BitBlt.FAILED

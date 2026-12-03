@@ -5,15 +5,18 @@ import hashlib
 import importlib.util
 import json
 import os
+import struct
 import subprocess
 import sys
 import unittest
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(Path(__file__).resolve().parent)]
 os.chdir(REPO)
 
+import cv2
 import numpy as np
 from watcher.db import CardDatabase
 from watcher.enums import EAnnType, ECostType, ECtrlType
@@ -71,6 +74,76 @@ def fingerprints(paths):
 
 
 class DatabaseBuilderTests(unittest.TestCase):
+    def AssertIndexedPng(self, encoded, size):
+        self.assertEqual(encoded[:8], b'\x89PNG\r\n\x1a\n')
+        chunks = {}
+        offset = 8
+        while offset < len(encoded):
+            length = struct.unpack_from('>I', encoded, offset)[0]
+            kind = encoded[offset + 4:offset + 8]
+            data = encoded[offset + 8:offset + 8 + length]
+            crc = struct.unpack_from('>I', encoded, offset + 8 + length)[0]
+            self.assertEqual(crc, zlib.crc32(kind + data) & 0xffffffff)
+            chunks[kind] = data
+            offset += length + 12
+        self.assertEqual(offset, len(encoded))
+        self.assertEqual(list(chunks), [b'IHDR', b'PLTE', b'tRNS', b'IDAT', b'IEND'])
+        self.assertEqual(struct.unpack('>IIBBBBB', chunks[b'IHDR']), (*size, 8, 3, 0, 0, 0))
+        self.assertEqual(len(chunks[b'PLTE']) % 3, 0)
+        self.assertLessEqual(len(chunks[b'PLTE']), 256 * 3)
+        self.assertEqual(len(chunks[b'tRNS']), len(chunks[b'PLTE']) // 3)
+        return chunks, cv2.imdecode(np.frombuffer(encoded, dtype=np.uint8), cv2.IMREAD_UNCHANGED)
+
+    def TestAvatarExactPaletteHandlesOneColor256ColorsAndTransparency(self):
+        colors = np.zeros((16, 16, 4), dtype=np.uint8)
+        colors[:, :, 1] = 75
+        colors[:, :, 2] = np.arange(256, dtype=np.uint8).reshape(16, 16)
+        colors[:, :, 3] = 255
+        transparent = np.full((5, 7, 4), 255, dtype=np.uint8)
+        transparent[:, :, 3] = 0
+        semi_transparent = np.array([[[255, 0, 0, 255], [0, 0, 255, 128]],
+                                     [[0, 255, 0, 1], [255, 255, 255, 0]]], dtype=np.uint8)
+        for source in (np.full((3, 4, 4), [3, 5, 7, 99], dtype=np.uint8),
+                       colors, transparent, semi_transparent):
+            with self.subTest(shape=source.shape):
+                before = source.copy()
+                chunks, decoded = self.AssertIndexedPng(builder.encode_avatar_png(source),
+                                                        (source.shape[1], source.shape[0]))
+                expected = source.copy()
+                expected[source[:, :, 3] == 0] = 0
+                np.testing.assert_array_equal(decoded, expected)
+                np.testing.assert_array_equal(source, before)
+                if np.any(source[:, :, 3] == 0):
+                    self.assertEqual(chunks[b'tRNS'][0], 0)
+                    indices = np.frombuffer(zlib.decompress(chunks[b'IDAT']), dtype=np.uint8)
+                    indices = indices.reshape(source.shape[0], source.shape[1] + 1)[:, 1:]
+                    self.assertTrue(np.all(indices[source[:, :, 3] == 0] == 0))
+
+    def TestAvatarDownsamplingUsesPremultipliedAlpha(self):
+        source = np.full((256, 256, 4), 255, dtype=np.uint8)
+        source[:, :, 3] = 0
+        source[110:112, 254:256] = [[[27, 23, 30, 206], [255, 255, 255, 0]],
+                                   [[30, 27, 34, 241], [255, 255, 255, 0]]]
+        before = source.copy()
+        _, decoded = self.AssertIndexedPng(builder.encode_avatar_png(source), (128, 128))
+        np.testing.assert_array_equal(decoded[55, 127], [29, 25, 32, 112])
+        self.assertEqual(np.count_nonzero(decoded[:, :, 3]), 1)
+        np.testing.assert_array_equal(source, before)
+
+    def TestAvatarQuantizationIsRepeatableAndPreservesTransparentPixels(self):
+        source = np.random.RandomState(42).randint(0, 256, (100, 100, 4), dtype=np.uint8)
+        source[0, :, 3] = 0
+        before = source.copy()
+        cv2.setRNGSeed(123)
+        first = builder.encode_avatar_png(source)
+        cv2.setRNGSeed(456)
+        self.assertEqual(first, builder.encode_avatar_png(source))
+        chunks, decoded = self.AssertIndexedPng(first, (100, 100))
+        self.assertEqual(len(chunks[b'PLTE']), 256 * 3)
+        np.testing.assert_array_equal(decoded[source[:, :, 3] == 0], 0)
+        self.assertTrue(np.all(decoded[source[:, :, 3] > 0, 3] > 0))
+        np.testing.assert_array_equal(source, before)
+
     def TestIsolatedCliBuildEnumsIndexesImagesAndNoConfigWrite(self):
         live = [REPO / "assets/config.json", REPO / "src/LumiTracker.Config/Enums.gen.cs",
                 REPO / "src/LumiTracker.Watcher/watcher/_enums_gen.py"] + list((REPO / "assets/database").glob("*"))
@@ -78,6 +151,7 @@ class DatabaseBuilderTests(unittest.TestCase):
         with workspace() as root:
             cards, assets, output_repo = root / "input", root / "output-assets", root / "output-repo"
             make_fixture(cards)
+            source_before = fingerprints(path for path in cards.rglob('*') if path.is_file())
             assets.mkdir()
             config_path = assets / "config.json"
             config_path.write_text('{"sentinel":true}', encoding="utf-8")
@@ -116,6 +190,11 @@ class DatabaseBuilderTests(unittest.TestCase):
             self.assertTrue((assets / "images/avatars/0.png").is_file())
             self.assertTrue((assets / "images/empty.png").is_file())
             self.assertEqual(len(list((assets / "images/costs").glob("*.png"))), len(ECostType.__members__))
+            self.assertEqual(LoadImage(assets / "images/snapshots/3.jpg").shape, (100, 264, 3))
+            self.AssertIndexedPng((assets / "images/avatars/0.png").read_bytes(), (100, 100))
+            for source in list((cards / "costs").glob('*.png')) + [cards / "empty.png"]:
+                self.assertEqual((assets / "images" / source.relative_to(cards)).read_bytes(), source.read_bytes())
+            image_before = fingerprints(path for path in (assets / "images").rglob('*') if path.is_file())
             expected_enums = enum_file.read_bytes()
             bootstrap = "import sys,runpy;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('watcher.database',run_name='__main__')"
             result = subprocess.run([sys.executable, "-E", "-B", "-c", bootstrap,
@@ -124,6 +203,8 @@ class DatabaseBuilderTests(unittest.TestCase):
                                      "--repo-root", str(output_repo)], cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(enum_file.read_bytes(), expected_enums)
+            self.assertEqual(fingerprints(Path(path) for path in image_before), image_before)
+            self.assertEqual(fingerprints(Path(path) for path in source_before), source_before)
         self.assertEqual(fingerprints(live), before)
 
     def TestGuardRejectsSharedAndJunctionOutputsBeforeWrites(self):

@@ -16,9 +16,8 @@ sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(Path(__file__).resolv
 os.chdir(REPO)
 
 import numpy as np
-import win32gui
 from watcher import config, threading_utils
-from watcher.capture import bit_blt
+from watcher.capture import win32_gdi
 from watcher.capture.base import CaptureBase
 from watcher.capture.bit_blt import BitBlt
 from watcher.capture.windows_capture import WindowsCapture
@@ -391,18 +390,130 @@ class MailboxTests(unittest.TestCase):
         self.assertEqual(len(released), 3)
 
 
+class Win32HelperTests(unittest.TestCase):
+    def TestPointerWidthSurvivesNativeCallBoundary(self):
+        self.assertEqual(ctypes.sizeof(ctypes.c_void_p), 8)
+        window = 0x123456789ABC
+        handle = 0x23456789ABCD
+        cases = (
+            (win32_gdi._user32, "GetWindowDC", lambda: win32_gdi.GetWindowDC(window), [window]),
+            (win32_gdi._user32, "MonitorFromWindow", lambda: win32_gdi.MonitorFromWindow(window),
+             [window, win32_gdi.MONITOR_DEFAULTTONEAREST]),
+            (win32_gdi._gdi32, "CreateCompatibleDC", lambda: win32_gdi.CreateCompatibleDC(window), [window]),
+            (win32_gdi._gdi32, "SelectObject", lambda: win32_gdi.SelectObject(window, handle), [window, handle]),
+        )
+        for library, name, invoke, expected in cases:
+            with self.subTest(api=name):
+                native = getattr(library, name)
+                observed = []
+                def callback(*args):
+                    observed.extend(args)
+                    return handle
+                boundary = ctypes.WINFUNCTYPE(native.restype, *native.argtypes)(callback)
+                with patch.object(library, name, boundary):
+                    self.assertEqual(invoke(), handle)
+                self.assertEqual(observed, expected)
+
+    def TestCoordinatesUseBoolStatusAndPreserveNegativeOrZeroValues(self):
+        def rect(hwnd, output):
+            value = ctypes.cast(output, ctypes.POINTER(ctypes.wintypes.RECT)).contents
+            value.left, value.top, value.right, value.bottom = -1920, 0, 0, 1080
+            return 1
+        def point(hwnd, output):
+            value = ctypes.cast(output, ctypes.POINTER(ctypes.wintypes.POINT)).contents
+            value.x, value.y = 0, -100
+            return 1
+        with patch.object(win32_gdi._user32, "GetWindowRect", side_effect=rect), \
+                patch.object(win32_gdi._user32, "GetClientRect", side_effect=rect), \
+                patch.object(win32_gdi._user32, "ClientToScreen", side_effect=point):
+            self.assertEqual(win32_gdi.GetWindowRect(1), (-1920, 0, 0, 1080))
+            self.assertEqual(win32_gdi.GetClientRect(1), (-1920, 0, 0, 1080))
+            self.assertEqual(win32_gdi.ClientToScreen(1, (0, 0)), (0, -100))
+        def fail(*args):
+            ctypes.set_last_error(1400)
+            return 0
+        for name, invoke in (
+                ("GetWindowRect", lambda: win32_gdi.GetWindowRect(1)),
+                ("GetClientRect", lambda: win32_gdi.GetClientRect(1)),
+                ("ClientToScreen", lambda: win32_gdi.ClientToScreen(1, (0, 0)))):
+            with self.subTest(api=name), patch.object(win32_gdi._user32, name, side_effect=fail):
+                with self.assertRaises(win32_gdi.Win32Error) as raised:
+                    invoke()
+                self.assertIsInstance(raised.exception, OSError)
+                self.assertEqual(raised.exception.winerror, 1400)
+
+    def TestMonitorInfoLayoutAndDpiHandle(self):
+        self.assertEqual(ctypes.sizeof(win32_gdi.MonitorInfo), 40)
+        self.assertEqual(win32_gdi.MonitorInfo.rcMonitor.offset, 4)
+        self.assertEqual(win32_gdi.MonitorInfo.rcWork.offset, 20)
+        self.assertEqual(win32_gdi.MonitorInfo.dwFlags.offset, 36)
+        monitor = 0x123456789ABC
+        def monitor_info(actual, output):
+            self.assertEqual(actual, monitor)
+            value = ctypes.cast(output, ctypes.POINTER(win32_gdi.MonitorInfo)).contents
+            self.assertEqual(value.cbSize, 40)
+            value.rcMonitor = ctypes.wintypes.RECT(-1920, 0, 0, 1080)
+            value.rcWork = ctypes.wintypes.RECT(-1920, 0, 0, 1040)
+            value.dwFlags = 1
+            return 1
+        def dpi(actual, kind, x, y):
+            self.assertEqual(actual.value, monitor)
+            self.assertEqual(kind, 0)
+            ctypes.cast(x, ctypes.POINTER(ctypes.c_uint))[0] = 144
+            ctypes.cast(y, ctypes.POINTER(ctypes.c_uint))[0] = 144
+            return 0
+        with patch.object(win32_gdi._user32, "GetMonitorInfoW", side_effect=monitor_info), \
+                patch.object(win32_gdi, "MonitorFromWindow", return_value=monitor), \
+                patch.object(ctypes.windll.shcore, "GetDpiForMonitor", side_effect=dpi):
+            self.assertEqual(win32_gdi.GetMonitorInfo(monitor),
+                             {"Monitor": (-1920, 0, 0, 1080), "Work": (-1920, 0, 0, 1040), "Flags": 1})
+            self.assertEqual(CaptureBase.GetMonitorScale(SimpleNamespace(hwnd=1)), 1.5)
+
+    def TestSelectObjectRejectsNullAndPointerSizedError(self):
+        for result in (None, 0, win32_gdi.HGDI_ERROR):
+            with self.subTest(result=result), patch.object(win32_gdi._gdi32, "SelectObject", return_value=result):
+                with self.assertRaises(win32_gdi.Win32Error):
+                    win32_gdi.SelectObject(1, 2)
+
+    def TestCleanupFailureDoesNotReuseStaleLastError(self):
+        for library, name, invoke in (
+                (win32_gdi._user32, "ReleaseDC", lambda: win32_gdi.ReleaseDC(1, 2)),
+                (win32_gdi._gdi32, "DeleteDC", lambda: win32_gdi.DeleteDC(2)),
+                (win32_gdi._gdi32, "DeleteObject", lambda: win32_gdi.DeleteObject(2))):
+            with self.subTest(api=name), patch.object(library, name, return_value=0):
+                ctypes.set_last_error(5)
+                with self.assertRaises(win32_gdi.Win32Error) as raised:
+                    invoke()
+                self.assertEqual(raised.exception.winerror, 0)
+
+    def TestCaptureCleanupStillReleasesWindowAfterDeleteFailure(self):
+        source = BitBlt()
+        source.memdc, source.hdc = 1, 2
+        with patch.object(win32_gdi, "DeleteDC", side_effect=win32_gdi.Win32Error(0, "Delete failed")), \
+                patch.object(win32_gdi, "ReleaseDC") as release, patch.object(source, "LogWarning") as warning:
+            source.Close()
+            release.assert_called_once_with(0, 2)
+            warning.assert_called_once()
+
+    def TestNativeMonitorInfoUsesExpectedStructure(self):
+        monitor = win32_gdi.MonitorFromWindow(0)
+        rect = win32_gdi.GetMonitorInfo(monitor)["Monitor"]
+        self.assertGreater(rect[2] - rect[0], 0)
+        self.assertGreater(rect[3] - rect[1], 0)
+
+
 class NativeCaptureTests(unittest.TestCase):
     def TestNativeTripletReusesDibsAndProtectsActiveReader(self):
         source = BitBlt()
-        source.hdc = win32gui.CreateCompatibleDC(0)
-        source.memdc = win32gui.CreateCompatibleDC(0)
+        source.hdc = win32_gdi.CreateCompatibleDC(0)
+        source.memdc = win32_gdi.CreateCompatibleDC(0)
         original = source.AllocateSlot((2, 3, 4), np.uint8)
         original.frame[:] = 7
-        old = win32gui.SelectObject(source.hdc, original.resource)
+        old = win32_gdi.SelectObject(source.hdc, original.resource)
         source.GetClientRect = lambda: ((0, 0, 3, 2), (0, 0))
         source._mailbox = FrameMailbox(source.AllocateSlot, source.ReleaseSlot)
         try:
-            with patch.object(bit_blt.gdi32, "CreateDIBSection", wraps=bit_blt.gdi32.CreateDIBSection) as create, \
+            with patch.object(win32_gdi, "CreateDIBSection", wraps=win32_gdi.CreateDIBSection) as create, \
                     patch.object(np.ctypeslib, "as_array", wraps=np.ctypeslib.as_array) as views, \
                     patch.object(np, "copyto", wraps=np.copyto) as copies:
                 source.CaptureWindow()
@@ -418,28 +529,28 @@ class NativeCaptureTests(unittest.TestCase):
                 source._mailbox.Complete(packet)
                 self.assertEqual(source._mailbox.ConsumeMetrics(), (31, 29))
         finally:
-            win32gui.SelectObject(source.hdc, old)
+            win32_gdi.SelectObject(source.hdc, old)
             source.ReleaseSlot(original)
-            win32gui.DeleteDC(source.hdc)
+            win32_gdi.DeleteDC(source.hdc)
             source.hdc = None
             source.Close()
 
     def TestDibTopDownBgraParityAndStandaloneReuse(self):
         source = BitBlt()
-        source.hdc = win32gui.CreateCompatibleDC(0)
-        source.memdc = win32gui.CreateCompatibleDC(0)
+        source.hdc = win32_gdi.CreateCompatibleDC(0)
+        source.memdc = win32_gdi.CreateCompatibleDC(0)
         original = source.AllocateSlot((2, 3, 4), np.uint8)
         original.frame[:] = np.arange(24, dtype=np.uint8).reshape(2, 3, 4)
-        old = win32gui.SelectObject(source.hdc, original.resource)
+        old = win32_gdi.SelectObject(source.hdc, original.resource)
         source.GetClientRect = lambda: ((0, 0, 3, 2), (0, 0))
         headers = []
-        native_create = bit_blt.gdi32.CreateDIBSection
+        native_create = win32_gdi.CreateDIBSection
         def create(hdc, info, *args):
-            header = ctypes.cast(info, ctypes.POINTER(bit_blt.BitmapInfo)).contents.bmiHeader
+            header = ctypes.cast(info, ctypes.POINTER(win32_gdi.BitmapInfo)).contents.bmiHeader
             headers.append((header.biSize, header.biHeight, header.biBitCount, header.biCompression))
             return native_create(hdc, info, *args)
         try:
-            with patch.object(bit_blt.gdi32, "CreateDIBSection", side_effect=create) as allocation:
+            with patch.object(win32_gdi, "CreateDIBSection", side_effect=create) as allocation:
                 frame, status = source.CaptureWindow()
                 self.assertEqual(status, BitBlt.SUCCESS)
                 np.testing.assert_array_equal(frame, original.frame)
@@ -448,9 +559,9 @@ class NativeCaptureTests(unittest.TestCase):
                 self.assertEqual(allocation.call_count, 1)
                 self.assertEqual(headers, [(40, -2, 32, 0)])
         finally:
-            win32gui.SelectObject(source.hdc, old)
+            win32_gdi.SelectObject(source.hdc, old)
             source.ReleaseSlot(original)
-            win32gui.DeleteDC(source.hdc)
+            win32_gdi.DeleteDC(source.hdc)
             source.hdc = None
             source.Close()
 
@@ -462,8 +573,8 @@ class NativeCaptureTests(unittest.TestCase):
                 if not null_bits:
                     ctypes.cast(bits, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(pixels)
                 return 0 if null_handle else 123
-            with patch.object(bit_blt.gdi32, "CreateDIBSection", side_effect=create), \
-                    patch.object(bit_blt.win32gui, "DeleteObject") as delete, \
+            with patch.object(win32_gdi._gdi32, "CreateDIBSection", side_effect=create), \
+                    patch.object(win32_gdi, "DeleteObject") as delete, \
                     patch.object(np.ctypeslib, "as_array", side_effect=ValueError("View failed")):
                 with self.assertRaises((OSError, ValueError)):
                     source.AllocateSlot((2, 3, 4), np.uint8)
@@ -475,8 +586,8 @@ class NativeCaptureTests(unittest.TestCase):
         source.memdc, source.hdc = 1, 2
         source.GetClientRect = lambda: ((0, 0, 3, 2), (0, 0))
         source._mailbox = FrameMailbox(lambda shape, dtype: FrameSlot(np.empty(shape, dtype), 42))
-        with patch.object(bit_blt.win32gui, "SelectObject", return_value=99) as select, \
-                patch.object(bit_blt.win32gui, "BitBlt", side_effect=win32gui.error(6, "BitBlt", "failed")):
+        with patch.object(win32_gdi, "SelectObject", return_value=99) as select, \
+                patch.object(win32_gdi, "BitBlt", side_effect=win32_gdi.Win32Error(6, "BitBlt failed")):
             self.assertEqual(source.CaptureWindow(), (None, BitBlt.FAILED))
             self.assertEqual([call.args for call in select.call_args_list], [(1, 42), (1, 99)])
         self.assertEqual(source._mailbox.ConsumeMetrics(), (0, 0))
@@ -501,8 +612,8 @@ class NativeCaptureTests(unittest.TestCase):
             original_close()
             entered.set()
         with patch.object(mailbox, "Close", side_effect=close), \
-                patch.object(bit_blt.win32gui, "DeleteDC", side_effect=lambda dc: operations.append("dc")), \
-                patch.object(bit_blt.win32gui, "ReleaseDC", side_effect=lambda *args: operations.append("window")):
+                patch.object(win32_gdi, "DeleteDC", side_effect=lambda dc: operations.append("dc")), \
+                patch.object(win32_gdi, "ReleaseDC", side_effect=lambda *args: operations.append("window")):
             producer = threading.Thread(target=source.Close, name="capture")
             producer.start()
             self.assertTrue(entered.wait(1))

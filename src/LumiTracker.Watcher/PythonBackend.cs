@@ -8,7 +8,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Threading.Channels;
-using Windows.Foundation.Metadata;
 
 namespace LumiTracker.Watcher
 {
@@ -50,7 +49,7 @@ namespace LumiTracker.Watcher
                 ClientType = info.ClientType.ToString(),
                 CaptureType = (EnumHelpers.BitBltUnavailable(info.ClientType)
                     ? ECaptureType.WindowsCapture : info.CaptureType).ToString(),
-                CanHideBorder = ApiInformation.IsPropertyPresent(
+                CanHideBorder = WinRtApiInformation.IsPropertyPresent(
                     "Windows.Graphics.Capture.GraphicsCaptureSession", "IsBorderRequired") ? 1 : 0,
                 LogDir = Configuration.LogDir,
                 UserConfigPath = Configuration.UserConfigPath,

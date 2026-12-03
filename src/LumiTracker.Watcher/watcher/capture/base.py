@@ -1,5 +1,3 @@
-import win32gui
-import win32api
 import ctypes
 import time
 import threading
@@ -10,6 +8,7 @@ import numpy as np
 from ..config import cfg, LogDebug, LogInfo
 from ..mailbox import FrameSlot
 from ..pacer import winmm
+from . import win32_gdi
 
 
 class IFrameSource(ABC):
@@ -160,30 +159,29 @@ class CaptureBase(IFrameSource):
 
     def GetClientRect(self):
         # Get window rect
-        window_left, window_top, window_right, window_bot = win32gui.GetWindowRect(self.hwnd)
+        window_left, window_top, window_right, window_bot = win32_gdi.GetWindowRect(self.hwnd)
 
         # Get client rect
-        client_rect = win32gui.GetClientRect(self.hwnd)
+        client_rect = win32_gdi.GetClientRect(self.hwnd)
         client_left, client_top, client_right, client_bot = client_rect
 
         # Compute client rect offset
-        client_left, client_top = win32gui.ClientToScreen(self.hwnd, (client_left, client_top))
+        client_left, client_top = win32_gdi.ClientToScreen(self.hwnd, (client_left, client_top))
         offset = (client_left - window_left, client_top - window_top)
 
         return client_rect, offset
 
     def GetMonitorScale(self):
-        MONITOR_DEFAULTTONEAREST = 0x00000002
         MDT_EFFECTIVE_DPI = 0
 
-        hMonitor = win32api.MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST)
-        monitorInfo = win32api.GetMonitorInfo(hMonitor)
+        hMonitor = win32_gdi.MonitorFromWindow(self.hwnd, win32_gdi.MONITOR_DEFAULTTONEAREST)
+        monitorInfo = win32_gdi.GetMonitorInfo(hMonitor)
         physicalHeight = monitorInfo['Monitor'][3] - monitorInfo['Monitor'][1]
 
         dpiX = ctypes.c_uint()
         dpiY = ctypes.c_uint()
         ctypes.windll.shcore.GetDpiForMonitor(
-            hMonitor.handle,
+            ctypes.c_void_p(hMonitor),
             MDT_EFFECTIVE_DPI,
             ctypes.byref(dpiX),
             ctypes.byref(dpiY)
