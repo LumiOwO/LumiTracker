@@ -131,8 +131,16 @@
             Margin="5,20,0,0" 
             FontSize="12"
             Text="{Binding ViewModel.AppVersion, Mode=OneWay}" />
-        <TextBlock 
-            Margin="5,10,0,0" 
+        <TextBlock
+            Margin="5,4,0,0"
+            FontSize="12"
+            Visibility="{Binding ViewModel.GameVersionVisibility, Mode=OneWay}">
+            <Run Text="{svs:Localization GameVersion}" />
+            <Run Text=" " />
+            <Run Text="{Binding ViewModel.GameVersion, Mode=OneWay}" />
+        </TextBlock>
+        <TextBlock
+            Margin="5,10,0,0"
             FontSize="12">
             <Run>Copyright © 2024 LumiOwO </Run>
         </TextBlock>

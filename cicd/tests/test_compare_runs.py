@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-SPEC = importlib.util.spec_from_file_location("compare_runs", ROOT / "cicd/compare_runs.py")
+SPEC = importlib.util.spec_from_file_location("compare_runs", ROOT / "cicd/scripts/compare_runs.py")
 COMPARE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(COMPARE)
 

@@ -417,7 +417,7 @@ class EActionCard(enum.Enum):
     NymphsDream = enum.auto()
     Seymour = enum.auto()
     LostLegaciesInTheSand = enum.auto()
-    NarzissenkreuzAdventure = enum.auto()
+    TheNarzissenkreuzAdventure = enum.auto()
     PlanToSaveTheWorld = enum.auto()
     FarToFall = enum.auto()
     TrailsAmidstTheForestFog = enum.auto()
@@ -553,6 +553,10 @@ class EActionCard(enum.Enum):
     WindboundExecution = enum.auto()
     BurningBlessingMaximalFerocity = enum.auto()
     BurningBlessingSupremeSymphony = enum.auto()
+    Collectible = enum.auto()
+    MoondriftHarmony = enum.auto()
+    SeedsOfDeceit = enum.auto()
+    RadiantHues = enum.auto()
     
     NumActions = enum.auto()
     NumSharables = 489

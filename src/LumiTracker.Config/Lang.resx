@@ -635,4 +635,7 @@
   <data name="OB_OpView" xml:space="preserve">
     <value>Opponent's View</value>
   </data>
+  <data name="GameVersion" xml:space="preserve">
+    <value>Genshin Version</value>
+  </data>
 </root>

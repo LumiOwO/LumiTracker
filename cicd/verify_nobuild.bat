@@ -1,6 +1,6 @@
 @echo off
 setlocal DisableDelayedExpansion
-set "VERIFY_SCRIPT=%~dp0verify.ps1"
+set "VERIFY_SCRIPT=%~dp0scripts\verify.ps1"
 if defined LUMITRACKER_VERIFY_SCRIPT set "VERIFY_SCRIPT=%LUMITRACKER_VERIFY_SCRIPT%"
 set "NO_PAUSE=0"
 set "FORWARDED_ARGS="

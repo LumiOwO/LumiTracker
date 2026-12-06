@@ -11,6 +11,12 @@ namespace LumiTracker.ViewModels.Pages
         [ObservableProperty]
         private string _appVersion = "";
 
+        [ObservableProperty]
+        private string _gameVersion = "";
+
+        [ObservableProperty]
+        private Visibility _gameVersionVisibility = Visibility.Collapsed;
+
         public void OnNavigatedTo()
         {
             if (!_isInitialized)
@@ -24,6 +30,10 @@ namespace LumiTracker.ViewModels.Pages
         private void InitializeViewModel()
         {
             AppVersion = $"{Lang.AppName} v{Configuration.AppVersion}";
+            GameVersion = Configuration.GameVersion;
+            GameVersionVisibility = string.IsNullOrEmpty(GameVersion)
+                ? Visibility.Collapsed
+                : Visibility.Visible;
             _isInitialized = true;
         }
 

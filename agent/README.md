@@ -4,6 +4,15 @@ Start with [AGENTS.md](../AGENTS.md) for project rules. Paths and PowerShell com
 
 ## Architecture and Entry Points
 
+Card Studio uses `cicd/card_studio/` for its shared CLI/core and `web/` for its
+stdlib server and zero-build modular web UI. Launch it with `cicd/card_studio.bat`; a worktree
+reuses its existing instance or preferred loopback port. Runtime files belong in
+`temp/card_studio/` (gitignored by `/temp`): `updates/<version>/` for batches,
+images, review hints and `.rollback/`, `logs/` for flushed/archived session logs,
+and `instance.json` for instance discovery. Workbook verification also stages
+under this runtime root. `agent/temp/` remains Agent scratch space and the home
+of disposable isolated test fixtures. CLI/API path overrides keep tests isolated.
+
 Open the [Architecture & Runtime Dataflow Map](architecture.html) for interactive runtime,
 project/module, thread, configuration, and milestone views. Update `agent/architecture.html`
 only on structural/milestone changes, never routine card updates or small bug fixes.
@@ -62,13 +71,13 @@ and human upgrade/rollback acceptance remain separate release gates.
 | UI or navigation | `src/LumiTracker/Views/`, `ViewModels/`, `Controls/`, and `App.xaml.cs` |
 | Deck import, tracking, history | `src/LumiTracker.Core/Decks/`, `State/`; `src/LumiTracker.UI/Models/CardList.cs`; `src/LumiTracker/Models/DeckData.cs`, `ViewModels/Pages/DeckViewModel.cs` |
 | Game detection or backend lifecycle | `src/LumiTracker/Models/GameWatcher.cs`; `src/LumiTracker.Watcher/ProcessWatcher.cs`, `Backend.cs`, `src/LumiTracker.Config/BackendEntrypoint.cs` |
-| Recognition or capture | `src/LumiTracker.Watcher/watcher/main.py`, `__main__.py`, `mailbox.py`, `pacer.py`, `clock.py`, `threading_utils.py`, `capture/`, `engine/frame_manager.py`, `states/`, `tasks/`, `feature.py` |
+| Recognition or capture | `src/LumiTracker.Watcher/watcher/main.py`, `__main__.py`, `mailbox.py`, `pacer.py`, `clock.py`, `threading_utils.py`, `capture/`, `engine/frame_manager.py`, `states/`, `tasks/`, `feature.py` (when upgrading feature extraction to distinguish color/art variants, review `cards/metadata.json` `obc_triage.deferred_variants` per [card-update.md](card-update.md#4-triage-persistence-rollback--cli-reference)) |
 | Backend messaging and session control | `src/LumiTracker.Watcher/watcher/protocol/{schema,framing,mailer,command_server,session}.py` |
 | Recognition regions | `src/LumiTracker.Watcher/watcher/regions.py`, `src/LumiTracker.Config/Regions.cs`, `assets/regions.json` |
 | Events shared across languages | `src/LumiTracker.Watcher/GameEventHook.cs`, `src/LumiTracker.Config/Enums.cs`, `src/LumiTracker.Watcher/watcher/enums.py` |
 | Configuration or localization | `src/LumiTracker.Config/Configuration.cs`, `Localization.cs`, `Lang*.resx`; `assets/config.json`, `assets/obconfig.json` |
 | Observer connections | `src/LumiTracker.Core/Protocol/OBClientService.cs`; `src/LumiTracker.OB/Services/OBServerService.cs`, `Models/OBGameWatcherProxy.cs` |
-| Card data and generated enums | [Card-update workflow](scripts/README.md); `src/LumiTracker.Watcher/watcher/database.py` |
+| Card data and generated enums | [Card-update runbook](card-update.md) (Agent), [Card Studio guide](../cicd/card_studio/README.md) (Human UI); `cicd/card_studio/`; `src/LumiTracker.Watcher/watcher/database.py` |
 | Updates, launcher, release | [Release pipeline and current boundaries](release.md); `src/LumiTracker.Core/Updating/`, `src/LumiTracker.UI/Services/UpdateService.cs`, `src/LumiTracker.Launcher/`, `Directory.Build.props`, `cicd/` |
 
 ## Fresh-Clone Setup
@@ -154,7 +163,7 @@ if (-not (Get-Item -LiteralPath .\watcher -Force -ErrorAction SilentlyContinue))
 .\python\python.exe -E -B -c "import watcher; print(watcher.__file__)"
 ```
 
-Expect the imported package to resolve through the junction to `src/LumiTracker.Watcher/watcher/`. Do not replace an existing directory or broken link blindly. The junction does not install packages or supply card data. Python runtime defaults live in `watcher/config.py` and never read `assets/config.json` by default. The latter contains 19 frontend/app defaults; offline ANN build settings live in `agent/scripts/build_database.py`. Live sessions overlay an explicit user config and the host's validated per-session `log_interval` (0.1 through 3600 seconds). Explicit test-only `base_config_path` precedes user overrides; Stage 1A uses internal defaults without user overlays. Launching `watcher.main` directly also requires live initialization parameters; use the app for normal capture testing.
+Expect the imported package to resolve through the junction to `src/LumiTracker.Watcher/watcher/`. Do not replace an existing directory or broken link blindly. The junction does not install packages or supply card data. Python runtime defaults live in `watcher/config.py` and never read `assets/config.json` by default. The latter contains 19 frontend/app defaults; offline ANN build settings live in `cicd/card_studio/build_database.py`. Live sessions overlay an explicit user config and the host's validated per-session `log_interval` (0.1 through 3600 seconds). Explicit test-only `base_config_path` precedes user overrides; Stage 1A uses internal defaults without user overlays. Launching `watcher.main` directly also requires live initialization parameters; use the app for normal capture testing.
 
 ### 5. Restore, Build and Run
 
@@ -168,7 +177,7 @@ This restores NuGet packages and builds all projects. Use `Release` when release
 
 Check the versioned output for `LumiTrackerApp.exe`, `LumiTrackerOB.exe`, and the `assets`, `python` and `watcher` junctions. The launcher hook also creates the parent `LumiTracker.ini` and launcher files. These are generated during the build, not inputs to copy from the maintainer's machine. Changing files through output junctions changes their targets.
 
-After steps 2-3, run `LumiTrackerApp.exe` or `LumiTrackerOB.exe` from that output directory. Alternatively, open `LumiTracker.sln` in Visual Studio and select the desired startup project with Debug/x64. Live recognition requires a supported game/client window. User configuration, deck builds and logs are created under the Windows Documents special folder's `LumiTracker` directory; see `AppPaths.cs` and `AppEnvironment.cs`. `LUMITRACKER_DATA_ROOT` overrides this root for isolated runs; `LUMITRACKER_INSTANCE_ID` adds a mutex/pipe suffix. Main logs use `log/LumiTracker.log`; OB uses `ob/LumiTrackerOB.log` (existing logs are archived on launch as `<name>_yyyy-MM-dd_HH-mm-ss_fff.log`, retaining the latest 200).
+After steps 2-3, run `LumiTrackerApp.exe` or `LumiTrackerOB.exe` from that output directory. Alternatively, open `LumiTracker.sln` in Visual Studio and select the desired startup project with Debug/x64. Live recognition requires a supported game/client window. User configuration, deck builds and logs are created under the Windows Documents special folder's `LumiTracker` directory; see `AppPaths.cs` and `AppEnvironment.cs`. `LUMITRACKER_DATA_ROOT` overrides this root for isolated runs; `LUMITRACKER_INSTANCE_ID` adds a mutex/pipe suffix. Main logs use `log/LumiTracker.log` (including Python `watcher` logs forwarded via IPC/stderr); OB uses `ob/LumiTrackerOB.log` (existing logs are archived on launch as `<name>_yyyy-MM-dd_HH-mm-ss_fff.log`, retaining the latest 200).
 
 ### Without Internet
 
@@ -177,13 +186,13 @@ Building/publishing offline requires installed tools, restored packages valid fo
 ## Isolated Milestone Verification
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\cicd\verify.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\cicd\scripts\verify.ps1
 dotnet test tests/LumiTracker.Tests/LumiTracker.Tests.csproj -p:Configuration=Debug -p:Platform=x64 -p:LumiTestBuild=true
 ```
 
-`verify.ps1` discovers VS 2022 MSBuild, builds Debug/Release x64, checks test output isolation, runs both EXEs with `--smoke-resources` in both configurations, then runs the backend unit suites, tooling Python card-script tests and `cicd/tests/`, Stage 1A `validate --all`, and the selected suite (default `fast`). Any unit-test failure fails verification. Smoke mode initializes resources/configuration and exercises Main shutdown with injected backends, without opening windows or launching capture processes. Temporary user roots are created and removed under `agent/temp/smoke-resources/`.
+`cicd/scripts/verify.ps1` discovers VS 2022 MSBuild, builds Debug/Release x64, checks test output isolation, runs both EXEs with `--smoke-resources` in both configurations, then runs the backend unit suites, tooling Python card-script tests and `cicd/tests/`, Stage 1A `validate --all`, and the selected suite (default `fast`). Any unit-test failure fails verification. Smoke mode initializes resources/configuration and exercises Main shutdown with injected backends, without opening windows or launching capture processes. Temporary user roots are created and removed under `agent/temp/smoke-resources/`.
 
-Use `-Suite all -Benchmark -Repeat 3 -BaselineReport <report.json>` for benchmark comparison. `cicd/compare_runs.py` enforces identical case sets unless `--allow-subset` is explicit, preserves PASS/XFAIL/OBSERVED status and normalized semantics, and limits p95 regression to the larger of 25% or 2 ms. Verification enables subset comparison for `fast` (or `-CompareSubset`) and skips latency unless `-Benchmark` is set. `-SkipBuild` reuses existing EXEs; `-CheckClean` requires an empty Git status.
+Use `-Suite all -Benchmark -Repeat 3 -BaselineReport <report.json>` for benchmark comparison. `cicd/scripts/compare_runs.py` enforces identical case sets unless `--allow-subset` is explicit, preserves PASS/XFAIL/OBSERVED status and normalized semantics, and limits p95 regression to the larger of 25% or 2 ms. Verification enables subset comparison for `fast` (or `-CompareSubset`) and skips latency unless `-Benchmark` is set. `-SkipBuild` reuses existing EXEs; `-CheckClean` requires an empty Git status.
 
 `-Jobs N` accepts 1 through 61 (default 1) and forwards `--jobs N` to non-benchmark
 Stage 1A runs when N is greater than 1. `-Benchmark` requires `-Jobs 1`; conflicting
@@ -201,10 +210,10 @@ Three shortcuts work from Explorer or any working directory, including paths wit
 Extra PowerShell arguments are forwarded, including `-BaselineReport "path with spaces/report.json"`.
 The wrappers strip `--no-pause`; otherwise they pause at the end unless `CI=1`.
 They return PowerShell's exit code even after a pause. `LUMITRACKER_VERIFY_SCRIPT` can
-override the script path for stub-based wrapper tests; normal use resolves `verify.ps1`
-beside the batch file. Full-corpus runs require the private corpus described below.
+override the script path for stub-based wrapper tests; normal use resolves `scripts\verify.ps1`
+under `cicd\`. Full-corpus runs require the private corpus described below.
 
-Bare-root worktrees share immutable inputs through junctions. Use `cicd/worktree_init.ps1` for initialization, leave `_shared` and other worktrees untouched, and keep per-worktree output under `bin/` or `agent/temp/`. The direct test property redirects all referenced project outputs to `bin/tests/` and disables runtime junctions. Full solution builds also keep test/xUnit binaries out of app output.
+Bare-root worktrees share immutable inputs through junctions. Use `cicd/scripts/worktree_init.ps1` for initialization, leave `_shared` and other worktrees untouched, and keep per-worktree output under `bin/` or `agent/temp/`. The direct test property redirects all referenced project outputs to `bin/tests/` and disables runtime junctions. Full solution builds also keep test/xUnit binaries out of app output.
 
 ## Optional Maintenance and Test Tools
 
@@ -222,7 +231,7 @@ Expect the executable under `agent/temp/tools/`. If shell policy prevents activa
 
 | Task | Additional dependencies / verification imports |
 | --- | --- |
-| Full verification (`cicd/verify.ps1`) | `Pillow`, `tqdm`, `py7zr`, `sortedcontainers` (required by `test_card_scripts.py` and `cicd/tests/test_packaging.py`) |
+| Full verification (`cicd/scripts/verify.ps1`) | `Pillow`, `tqdm`, `py7zr`, `sortedcontainers` (required by `test_card_scripts.py` and `cicd/tests/test_packaging.py`) |
 | Card fetch/update | `tqdm`, `Pillow`; import `tqdm` and `PIL.Image` |
 | Release packaging | `py7zr`, `sortedcontainers`, `tqdm`; full installer creation also needs Inno Setup |
 | Private spreadsheet generation | `pandas`, `xlwings`, an XLSX engine such as `openpyxl`; the fallback repair path needs installed Excel |
@@ -248,7 +257,7 @@ python -m pip install pandas xlwings openpyxl
 python -B -c "import pandas, xlwings, openpyxl"
 ```
 
-These tools have no repository-wide version lock; the commands describe required packages, not a tested compatibility matrix. Preserve the pinned backend requirements when adding plotting dependencies to a recognition environment. Existing image scripts also need compatibility review and local fixtures. See [card maintenance](scripts/README.md) and [packaging](release.md#packaging-contract) for inputs and operations; check the configured Inno Setup path on your machine before packaging.
+These tools have no repository-wide version lock; the commands describe required packages, not a tested compatibility matrix. Preserve the pinned backend requirements when adding plotting dependencies to a recognition environment. Existing image scripts also need compatibility review and local fixtures. See [card maintenance](card-update.md) and [packaging](release.md#packaging-contract) for inputs and operations; check the configured Inno Setup path on your machine before packaging.
 
 ## Source and Generated Files
 
@@ -257,8 +266,9 @@ These tools have no repository-wide version lock; the commands describe required
 | `src/LumiTracker.Watcher/watcher/` | Canonical Python source; root/output `watcher/` paths are junctions |
 | `cards/` | Not public for now; it may be made public in the future. The maintainer's dataset is a separate nested Git repository, ignored by the parent and not a registered submodule. Review its changes independently when available |
 | `cards/generate.py` and its spreadsheet | Rewrites `cards/generated/*.csv`; this is the spreadsheet workflow, distinct from the agent CSV-update workflow |
-| `agent/scripts/update_cards_db.py` | Updates card CSVs and copies art into `cards/`; does not rebuild runtime recognition data |
-| `watcher.database` | Reads card CSVs/images; writes `assets/database/db.json`, `.ann` indexes, `Enums.gen.cs`, `_enums_gen.py`; `image` also exports runtime images |
+| `cicd/card_studio/` (`cicd/card_studio.bat`) | Deterministic card update pipeline (`cli.py`, `apply.py`, `build_database.py`, multi-source fetchers, share-code tools, workbook verifier, Eagle sync) and one-stop local Card Studio web app |
+| `cicd/run_app.bat`, `cicd/build_release.bat`, `cicd/scripts/` | One-click app launcher, no-VS MSBuild Release x64 build (`build.ps1`), verification/worktree helpers, and ordered GitHub/Gitee release publisher (`publish.py`, `--dry-run` by default) |
+| `watcher.database` | Thin forwarding shim to `cicd/card_studio/build_database.py`; writes `assets/database/db.json` (including `game_version`), `.ann` indexes, `Enums.gen.cs`, `_enums_gen.py`; `image` also exports runtime images |
 | `src/LumiTracker.Config/Lang.resx` | Base localization resources; Visual Studio's `PublicResXFileCodeGenerator` produces `Lang.Designer.cs` |
 | `Lang.zh-HANS.resx`, `Lang.ja-JP.resx` | Translated resources; maintain corresponding keys when changing UI text |
 | `Directory.Build.props`, publish profile, `cicd/` | Version/build/package configuration; `bin/` and `publish/` contain generated output |
@@ -271,11 +281,12 @@ These tools have no repository-wide version lock; the commands describe required
 | `assets/images/` | Ignored generated runtime images; included in release distributions |
 | Installed packages under `python/` | Local runtime dependencies; the bundled interpreter is tracked, while installed package directories are generally ignored and included in distributions |
 | `bin/`, `publish/` | Generated build and release output |
+| `temp/card_studio/` | Ignored Card Studio runtime workspace (batches, images, rollback snapshots, `logs/studio.log`, `instance.json`) |
 | `agent/temp/` | Ignored temporary agent work |
 
 Ignored does not mean private. Keep private repository addresses, credentials, and access instructions in private documentation; public guidance records roles and prerequisites only. Parent Git status does not track the private card changes or ignored generated images.
 
-Keep temporary scripts, captures, and logs for agent work under `agent/temp/`. Some legacy debug paths still reference root `temp/`; inspect and redirect those paths for new agent work rather than copying that convention.
+Keep temporary scripts, captures, and logs for agent work under `agent/temp/`, and keep Card Studio runtime state under `temp/card_studio/`. Some legacy debug paths outside `temp/card_studio/` still reference root `temp/`; inspect and redirect those paths for new agent work rather than copying that convention.
 
 ## Validation by Change Type
 
@@ -347,7 +358,7 @@ Publishing invokes copy hooks and publishes OB with the same explicit `PublishDi
 
 ## Keeping Guidance Small
 
-Keep mandatory rules in `AGENTS.md`, navigation/build guidance here, card commands in `scripts/README.md`, and release state in `release.md`. Update the relevant section when an entry point or command changes instead of adding a parallel guide. Consult existing specs under `agent/openspec/specs/` for the relevant behavior; create or manage OpenSpec artifacts only under `agent/openspec/`.
+Keep mandatory rules in `AGENTS.md`, navigation/build guidance here, card commands in `card-update.md`, and release state in `release.md`. Update the relevant section when an entry point or command changes instead of adding a parallel guide. Consult existing specs under `agent/openspec/specs/` for the relevant behavior; create or manage OpenSpec artifacts only under `agent/openspec/`.
 
 
 ### Video capture and ordinary list follow-up

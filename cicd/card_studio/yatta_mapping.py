@@ -1,3 +1,5 @@
+"""Static enum mappings from Yatta GCG API tags/props to LumiTracker CSV values."""
+
 ELEMENT_TAGS = {
     "GCG_TAG_ELEMENT_ANEMO": "Anemo",
     "GCG_TAG_ELEMENT_CRYO": "Cryo",
@@ -5,7 +7,7 @@ ELEMENT_TAGS = {
     "GCG_TAG_ELEMENT_ELECTRO": "Electro",
     "GCG_TAG_ELEMENT_GEO": "Geo",
     "GCG_TAG_ELEMENT_HYDRO": "Hydro",
-    "GCG_TAG_ELEMENT_PYRO": "Pyro"
+    "GCG_TAG_ELEMENT_PYRO": "Pyro",
 }
 
 TYPE_TAGS = {
@@ -23,7 +25,7 @@ TYPE_TAGS = {
     "GCG_TAG_WEAPON_SWORD": "Sword",
     "GCG_TAG_TALENT": "Talent",
     "GCG_TAG_VEHICLE": "Technique",
-    "GCG_TAG_CARD_BLESSING": "Transfiguration"
+    "GCG_TAG_CARD_BLESSING": "Transfiguration",
 }
 
 COST_PROPS = {
@@ -35,10 +37,23 @@ COST_PROPS = {
     "GCG_COST_DICE_HYDRO": "Hydro",
     "GCG_COST_DICE_PYRO": "Pyro",
     "GCG_COST_DICE_SAME": "Same",
-    "GCG_COST_DICE_VOID": "Any"
+    "GCG_COST_DICE_VOID": "Any",
 }
 
-# Tags that indicate a character is a monster
 MONSTER_TAGS = [
-    "GCG_TAG_CAMP_MONSTER"
+    "GCG_TAG_CAMP_MONSTER",
 ]
+
+OBC_TYPE_TAG_MAP = {
+    "标签/天赋": "Talent",
+    "标签/武器": "Event",
+    "标签/圣遗物": "Artifact",
+    "标签/场地": "Location",
+    "标签/伙伴": "Companion",
+    "标签/道具": "Item",
+    "标签/秘传": "ArcaneLegend",
+    "标签/元素共鸣": "Resonance",
+    "标签/料理": "Food",
+    "标签/特技": "Technique",
+    "标签/元素幻变": "Transfiguration",
+}

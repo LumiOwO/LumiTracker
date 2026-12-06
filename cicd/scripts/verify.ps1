@@ -12,7 +12,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($Benchmark -and $Jobs -gt 1) { throw '-Benchmark requires -Jobs 1 for noise-free latency measurements.' }
-$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if ($BaselineReport) { $BaselineReport = [IO.Path]::GetFullPath($BaselineReport) }
 
 function Invoke-Checked {
@@ -179,7 +179,7 @@ try {
     $reportPath = Join-Path $report.run_dir 'report.json'
     Write-Host "Stage 1A report: $reportPath"
     if ($BaselineReport) {
-        $compare = @('-E', '-B', 'cicd\compare_runs.py', '--base', $BaselineReport, '--target', $reportPath)
+        $compare = @('-E', '-B', 'cicd\scripts\compare_runs.py', '--base', $BaselineReport, '--target', $reportPath)
         if ($CompareSubset -or $Suite -eq 'fast') { $compare += '--allow-subset' }
         if (-not $Benchmark) { $compare += '--skip-latency' }
         Invoke-Checked $python $compare

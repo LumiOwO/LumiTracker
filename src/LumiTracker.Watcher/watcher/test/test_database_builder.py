@@ -23,7 +23,7 @@ from watcher.enums import EAnnType, ECostType, ECtrlType
 from watcher.image_io import LoadImage, SaveImage
 from pipeline.test_pipeline import workspace
 
-spec = importlib.util.spec_from_file_location("build_database", REPO / "agent/scripts/build_database.py")
+spec = importlib.util.spec_from_file_location("build_database", REPO / "cicd/card_studio/build_database.py")
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 
@@ -155,7 +155,7 @@ class DatabaseBuilderTests(unittest.TestCase):
             assets.mkdir()
             config_path = assets / "config.json"
             config_path.write_text('{"sentinel":true}', encoding="utf-8")
-            result = subprocess.run([sys.executable, "-E", "-B", str(REPO / "agent/scripts/build_database.py"),
+            result = subprocess.run([sys.executable, "-E", "-B", str(REPO / "cicd/card_studio/build_database.py"),
                                      "--cards-dir", str(cards), "--assets-dir", str(assets),
                                      "--repo-root", str(output_repo), "--images"], cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -177,6 +177,7 @@ class DatabaseBuilderTests(unittest.TestCase):
                 self.assertEqual(db.data["extras"], [0, 2, 2])
                 self.assertEqual(db.data["talent_to_character"], {"0": 0})
                 self.assertEqual(db.data["artifacts_order"], {"1": 0})
+                self.assertNotIn("game_version", db.data)
                 self.assertEqual([ann.get_n_items() for ann in db.anns], [7, 7, 13, 20, 1, 1])
                 for ann_type in EAnnType:
                     if ann_type == EAnnType.ANN_COUNT:
@@ -205,6 +206,13 @@ class DatabaseBuilderTests(unittest.TestCase):
             self.assertEqual(enum_file.read_bytes(), expected_enums)
             self.assertEqual(fingerprints(Path(path) for path in image_before), image_before)
             self.assertEqual(fingerprints(Path(path) for path in source_before), source_before)
+            (cards / "metadata.json").write_text(json.dumps({"game_version": "7.2"}), encoding="utf-8")
+            result = subprocess.run([sys.executable, "-E", "-B", str(REPO / "cicd/card_studio/build_database.py"),
+                                     "--cards-dir", str(cards), "--assets-dir", str(assets),
+                                     "--repo-root", str(output_repo)], cwd=root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            db_payload = json.loads((assets / "database/db.json").read_text(encoding="utf-8"))
+            self.assertEqual(db_payload.get("game_version"), "7.2")
         self.assertEqual(fingerprints(live), before)
 
     def TestGuardRejectsSharedAndJunctionOutputsBeforeWrites(self):

@@ -18,7 +18,7 @@ The system SHALL fetch detailed structured card information in three languages b
 - **THEN** the script matches them across the language APIs to aggregate the translations
 
 ### Requirement: Temporary CSVs Generation & Output Artifacts
-The system SHALL store the fetched data in the `./agent/temp/updates/{version-number}` directory by generating 3 separate files: `actions.csv`, `characters.csv`, and `tokens.csv`. Their headers MUST exactly match the local database. If no tokens exist, `tokens.csv` will contain only the header row. It SHALL also save the raw JSON API response to `raw_api_data.json` and generate a concise `TODO-list.md` advising the user on required manual steps.
+The system SHALL store the fetched data in the `./temp/card_studio/updates/{version-number}` directory by generating 3 separate files: `actions.csv`, `characters.csv`, and `tokens.csv`. Their headers MUST exactly match the local database. If no tokens exist, `tokens.csv` will contain only the header row. It SHALL also save the raw JSON API response to `raw_api_data.json` and generate a concise `TODO-list.md` advising the user on required manual steps.
 
 #### Scenario: Generating the CSVs
 - **WHEN** data is successfully fetched
@@ -29,4 +29,4 @@ The system SHALL download the corresponding card images from the website using t
 
 #### Scenario: Image retrieval process
 - **WHEN** an `icon` name is discovered from the API response
-- **THEN** the script downloads the uncompressed 420x720 PNG image and saves it in `./agent/temp/updates/{version-number}/images/{icon}.png`, and adds instructions to the TODO list for the avatar image.
+- **THEN** the script downloads the uncompressed 420x720 PNG image and saves it in `./temp/card_studio/updates/{version-number}/images/{icon}.png`, and adds instructions to the TODO list for the avatar image.

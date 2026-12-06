@@ -100,7 +100,7 @@ builtins.open = guarded_open
 io.open = guarded_open
 from watcher.config import cfg, LoadConfig
 assert cfg.frame_limit == 50 and LoadConfig().LOG_INTERVAL == 10
-spec = importlib.util.spec_from_file_location('builder', root / 'agent/scripts/build_database.py')
+spec = importlib.util.spec_from_file_location('builder', root / 'cicd/card_studio/build_database.py')
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 instance = builder.DatabaseBuilder('unused-input', 'unused-assets', 'unused-repo')

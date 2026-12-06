@@ -635,4 +635,7 @@
   <data name="OB_OpView" xml:space="preserve">
     <value>对方视角</value>
   </data>
+  <data name="GameVersion" xml:space="preserve">
+    <value>对应原神版本</value>
+  </data>
 </root>

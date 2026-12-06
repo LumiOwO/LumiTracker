@@ -6,7 +6,7 @@
 
 LumiTracker is a Windows Genshin Impact TCG tracker: Python recognizes captured game frames, and the C# WPF apps display card tracking and match information.
 
-Read [the working guide](agent/README.md) for task entry points, build/run instructions, and validation. Read [the card-update workflow](agent/scripts/README.md) when changing card data, and [the release guide](agent/release.md) for the full pipeline, human checks, and current automation boundaries.
+Read [the working guide](agent/README.md) for general architecture, build/run instructions, and validation. For routine card-data updates, go straight to [the card-update runbook](agent/card-update.md) (self-contained; no need to read `agent/README.md` first). Read [the release guide](agent/release.md) for packaging, human checks, and release boundaries.
 
 | Path | Responsibility |
 | --- | --- |
@@ -21,12 +21,28 @@ Read [the working guide](agent/README.md) for task entry points, build/run instr
 | `tests/LumiTracker.Tests/` | Non-WPF xUnit tests; references Config, Core, Watcher |
 | `assets/`, `cicd/` | Published runtime defaults; setup, verification, packaging tools |
 | `agent/` | Agent guidance, scripts, OpenSpec, temporary work |
+| `cicd/card_studio/` | Shared card pipeline CLI and `web/` Card Studio server/UI |
+| `temp/card_studio/` | Ignored Studio runtime: batches, images, rollback snapshots, logs, instance state |
 
 The solution has eight projects. M1 scaffolds Core/UI/Tests; later milestones move the domain and shared UI implementations and remove OB's legacy Main/Watcher dependencies. Config owns injectable `IAppPaths` and disposable `AppEnvironment`; the static `Configuration` facade remains compatible.
 
+## Runtime Logs (Portable Quick Reference)
+
+Never hardcode machine-local paths or assume `%APPDATA%` / `%USERPROFILE%\Documents` (Windows `MyDocuments` may be redirected). Resolve the app data root identically to `AppPaths.cs`:
+
+```powershell
+$dataRoot = if ($env:LUMITRACKER_DATA_ROOT) { $env:LUMITRACKER_DATA_ROOT } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'LumiTracker' }
+```
+
+| Component | Active Log File | Archives & Notes |
+| --- | --- | --- |
+| **Main App** (`LumiTrackerApp`) | `$dataRoot\log\LumiTracker.log` | Rotated on launch to `LumiTracker_yyyy-MM-dd_HH-mm-ss_fff.log` (latest 200). Python `watcher` logs (`LogDebug`/`LogError`) are forwarded here via IPC/stderr; there is no separate Python log file. |
+| **OB App** (`LumiTrackerOB`) | `$dataRoot\ob\LumiTrackerOB.log` | Rotated on launch to `LumiTrackerOB_*.log` (latest 200). |
+| **Card Studio** | `./temp/card_studio/logs/studio.log` | Rotated on launch to `studio_YYYY-MM-DD_HH-MM-SS.log` (latest 200); isolated per worktree. |
+
 ## Worktree and Compatibility Rules
 
-- Bare-root layout: `{.git,_shared,develop,<milestone-worktrees>}`. Work only in the assigned worktree. Never modify `develop`, `develop/publish`, or `_shared` during refactoring. Keep relative Git pointers with `repositoryformatversion = 0`; use `cicd/worktree_init.ps1` for worktree initialization.
+- Bare-root layout: `{.git,_shared,develop,<milestone-worktrees>}`. Work only in the assigned worktree. Never modify `develop`, `develop/publish`, or `_shared` during refactoring. Keep relative Git pointers with `repositoryformatversion = 0`; use `cicd/scripts/worktree_init.ps1` for worktree initialization.
 - Junctions are writable aliases. `cicd/setup_python.bat` rejects reparse/shared Python paths unless explicitly authorized with `--allow-shared-write`. Never bypass this guard for routine setup or tests. Keep temporary output under `agent/temp/`.
 - Preserve recognition algorithms, thresholds, regions, generated IDs, IPC payloads, update feeds/package layout, INI/launcher behavior, user data formats, and OBS exports. Leave the native launcher unchanged. The first refactor release must use a distinct `InfoName` for old-client upgrade compatibility.
 - Published configs contain no development keys. C# user overrides and `LUMITRACKER_DATA_ROOT` provide isolation; Python missing-key defaults are safe in M1, with user-override propagation deferred to M2.
@@ -36,7 +52,7 @@ The solution has eight projects. M1 scaffolds Core/UI/Tests; later milestones mo
 ## 1. Agent File Location Constraints
 
 - **OpenSpec Artifacts:** When managing specs or proposing changes, you MUST operate within the `./agent` directory and NOT the repository root. All OpenSpec files and changes are located in `./agent/openspec`.
-- **Temporary Files:** If you require a temporary workspace or scratchpad file, you MUST save those temporary files to `./agent/temp/`. Do NOT create temporary files in the repository root or anywhere else.
+- **Temporary Files:** Agent scratchpads and disposable test fixtures MUST stay under `./agent/temp/`. Card Studio's own runtime workspace is `./temp/card_studio/` (ignored via `/temp`): `updates/<version>/` contains batches, cached images, review hints and `.rollback/`; `logs/` contains session logs; `instance.json` records the per-worktree server. Keep injectable runtime paths for isolated tests. Do not mix Studio runtime state with Agent scratchpads.
 
 ## 2. Code Generation Conventions
 
@@ -75,4 +91,4 @@ You MUST adhere to the project's established multi-language coding conventions.
 - Setup, database generation, publishing, and packaging change files. Run them only when relevant to the task, and review their outputs separately from ordinary build checks.
 - Preserve unrelated working-tree changes. Report what was checked and any checks blocked by missing tools, assets, or a running game.
 
-Use `cicd/verify.ps1` for Debug/Release x64 builds, isolated xUnit tests, Main/OB resource smoke checks, and Stage 1A. Direct tests must pass `-p:LumiTestBuild=true` to isolate the entire dependency graph under `bin/tests/` and disable runtime junction hooks.
+Use `cicd/scripts/verify.ps1` (or clickable `cicd/verify_fast.bat`) for Debug/Release x64 builds, isolated xUnit tests, Main/OB resource smoke checks, and Stage 1A. Direct tests must pass `-p:LumiTestBuild=true` to isolate the entire dependency graph under `bin/tests/` and disable runtime junction hooks.

@@ -81,7 +81,7 @@ class VerifyCliTests(unittest.TestCase):
 
     def test_benchmark_parallelism_fails_before_build_in_three_seconds(self):
         start = time.monotonic()
-        result = self.run_powershell("-File", str(ROOT / "cicd/verify.ps1"), "-Benchmark", "-Jobs", "2", timeout=3)
+        result = self.run_powershell("-File", str(ROOT / "cicd/scripts/verify.ps1"), "-Benchmark", "-Jobs", "2", timeout=3)
         self.assertLess(time.monotonic() - start, 3)
         self.assertNotEqual(result.returncode, 0, result.stdout)
         self.assertIn("-Benchmark requires -Jobs 1 for noise-free latency measurements.", result.stdout)
@@ -91,7 +91,7 @@ class VerifyCliTests(unittest.TestCase):
         for jobs in ("0", "62"):
             with self.subTest(jobs=jobs):
                 start = time.monotonic()
-                result = self.run_powershell("-File", str(ROOT / "cicd/verify.ps1"), "-Jobs", jobs, timeout=3)
+                result = self.run_powershell("-File", str(ROOT / "cicd/scripts/verify.ps1"), "-Jobs", jobs, timeout=3)
                 self.assertLess(time.monotonic() - start, 3)
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("ParameterArgumentValidationError", result.stdout)
@@ -108,7 +108,7 @@ class VerifyCliTests(unittest.TestCase):
         py_b.mkdir()
         (py_a / "python.exe").write_bytes(b"")
         (py_b / "python.exe").write_bytes(b"")
-        env = dict(os.environ, VERIFY_SOURCE=str(ROOT / "cicd/verify.ps1"),
+        env = dict(os.environ, VERIFY_SOURCE=str(ROOT / "cicd/scripts/verify.ps1"),
                    PATH=str(py_a) + os.pathsep + str(py_b) + os.pathsep + os.environ.get("PATH", ""))
         result = self.run_powershell("-File", str(script), env=env)
         self.assertEqual(result.returncode, 0, result.stdout)
@@ -177,8 +177,8 @@ class VerifyCliTests(unittest.TestCase):
 
     def test_script_relative_lookup_works_in_a_path_with_spaces(self):
         scripts = self.work / "repo with spaces !" / "cicd"
-        scripts.mkdir(parents=True)
-        (scripts / "verify.ps1").write_text(STUB, encoding="ascii")
+        (scripts / "scripts").mkdir(parents=True)
+        (scripts / "scripts/verify.ps1").write_text(STUB, encoding="ascii")
         for wrapper, defaults in WRAPPERS.items():
             with self.subTest(wrapper=wrapper):
                 batch = scripts / wrapper

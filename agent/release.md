@@ -1,8 +1,8 @@
 # Release Pipeline: Current State
 
-This guide records the repository and maintainer-confirmed workflow reviewed on 2026-11-04. It documents existing behavior, human checks, and unresolved questions; it does not introduce new automation. Start with [the working guide](README.md) and [card-update commands](scripts/README.md).
+This guide records the repository and maintainer-confirmed workflow, human checks, and automation boundaries. Start with [the working guide](README.md) and [the card-update guide](card-update.md).
 
-The pipeline consists of separately invoked scripts and build targets. There is no unified end-to-end release command, and the maintainer currently performs the final upload manually.
+The pipeline consists of separately invoked scripts, Card Studio actions, and build targets. Live dataset/Eagle/release writes remain explicitly maintainer-authorized checkpoints.
 
 ## Pipeline and Responsibilities
 
@@ -10,16 +10,16 @@ The pipeline consists of separately invoked scripts and build targets. There is 
 
 | Stage | Already scripted | Human work / current boundary |
 | --- | --- | --- |
-| 1. Fetch new cards | Yatta API requests, name comparison, downloads, field mapping, provisional IDs, some talent/token discovery | Review completeness and API results; existing-card changes are not comprehensively detected |
-| 2. Complete inputs | Temporary CSVs and a TODO list | Confirm IDs, translations, types/costs, talent ownership, token classification, images and crop positions; supply missing art/avatars |
-| 3. Update private dataset | CSV/PNG/reference validation, ID assignment, CSV updates and image copies | Review the separate `cards/` changes; update artifact ordering when required |
-| 3a. Synchronize workbook | Existing exporter converts a downloaded workbook to CSVs | Manually sync reviewed CSV changes to online Excel, resolve collaborative edits, download again, and check an isolated export for zero differences against the reviewed CSV snapshot |
-| 4. Generate runtime data | Recognition indexes, database JSON, C#/Python enums and runtime images | Check generated results; generation success does not establish recognition accuracy |
+| 1. Fetch new cards | Multi-source fetch via `cicd/card_studio/` (Yatta trilingual catalogs/details + effect summaries, Card Square avatars/cards, OBC art/token candidates, Miyoushe announcement excerpts) and existing-card cost/element/name diffs | Review completeness, source health, and non-CSV balance/text changes |
+| 2. Complete inputs | Card Studio (`cicd/card_studio.bat`) three-stage UI (`temp/card_studio/updates/<version>/batch.json`), offline share-code decoder/encoder, token triage, visual drag-crop preview, and optional Agent `review_hints.json` | Confirm share IDs, translations, types/costs, talent ownership, token triage, crop positions, and artifact ordering; supply missing art if any source degrades |
+| 3. Update private dataset | Dry-run preview, transactional apply, CSV/PNG/reference validation, ID assignment, QQ Docs TSV export, and pure-file rollback (`↩ 撤销本次写入` / `cli rollback`, zero Git calls) | Review the separate `cards/` changes and manage `cards/` Git history manually |
+| 3a. Synchronize workbook | Isolated `verify-workbook` / Card Studio `.xlsx` verifier exports a downloaded workbook and compares all six CSVs byte-for-byte | Manually sync reviewed CSV changes to online Excel, resolve collaborative edits, download again, and confirm 6/6 zero diff |
+| 4. Generate runtime data | Recognition indexes, database JSON (including `game_version`), C#/Python enums and runtime images (`watcher.database` forwarding to `cicd/card_studio/build_database.py`) | Check generated results; generation success does not establish recognition accuracy |
 | 5. Prepare app release | Version, beta and patch fields are supported by build properties | Choose version/channel, prepare release notes and any necessary behavior changes |
-| 6. Build and test | MSBuild compiles C#, WPF and the native C++ launcher | Check errors, card display, deck import and live recognition; no general automated acceptance suite |
+| 6. Build and test | No-IDE VS 2022 MSBuild (`cicd/build_release.bat`), `cicd/scripts/verify.ps1` (Debug/Release x64 build, isolated xUnit, resource smoke, Python suites, Stage 1A) | Check errors, card display, deck import and live recognition; live game capture remains a human check |
 | 7. Publish locally | Main app and OB publishing, dependency/asset staging, release configuration resets | Check the intended version, staging contents and configuration |
 | 8. Package | Update ZIPs and metadata; full mode also creates portable archive and installer | Check staging selection and actual output artifacts |
-| 9. Upload and announce | No upload automation found in the inspected repository | Maintainer manually uploads artifacts and release information; automation is a discussion TODO |
+| 9. Upload and announce | `cicd/scripts/publish.py` (`--dry-run` default validates version, checksums, trilingual `----------` changelog, and ordered GitHub-before-Gitee plan; explicit `--execute` performs API upload) | Maintainer reviews dry-run plan and explicitly authorizes/runs live upload and announcements |
 | 10. Verify distribution | The client implements update discovery, download checks and installation | Check a fresh install/portable launch and upgrade from the previous version |
 
 ### Human Review Points
@@ -34,15 +34,20 @@ Supplying files, editing artifact ordering, invoking commands and transferring u
 
 ## Data and Version Preparation
 
-Follow [the card workflow](scripts/README.md) through runtime generation. The `cards/` source dataset is not public for now; it may be made public in the future. Contact the author for the source inputs needed to rebuild ANN indexes or update/test feature-extraction algorithms. The maintainer's dataset is a nested Git repository with separate history, not a registered submodule; parent Git status does not cover it. Public guidance intentionally omits its remote address and access details. For frontend testing without the dataset, use [release resources](README.md#3-obtain-runtime-images).
+The shared card-update engine is `cicd/card_studio/` with its browser interface in
+`web/`; `python -B -m cicd.card_studio.cli` and `cicd/card_studio.bat` use the same
+implementation. File-only rollback and draft reset are described in the card guide;
+Studio never invokes Git, and repository history remains developer-managed.
 
-The agreed version-update workflow is CSV-first: update and review CSVs, manually synchronize changes to the collaborative online Excel workbook, download it again, then export in isolation and require zero CSV differences against the reviewed pre-export snapshot. This checks synchronization, not game-data correctness, and does not require the intended version changes to disappear from Git diff. Follow the [synchronization checkpoint](scripts/README.md#3-synchronize-the-collaborative-workbook); dataset users have additional schema and procedure details in their separate `cards/README.md`.
+Follow [the card workflow](card-update.md) through runtime generation. The `cards/` source dataset is not public for now; it may be made public in the future. Contact the author for the source inputs needed to rebuild ANN indexes or update/test feature-extraction algorithms. The maintainer's dataset is a nested Git repository with separate history, not a registered submodule; parent Git status does not cover it. Public guidance intentionally omits its remote address and access details. For frontend testing without the dataset, use [release resources](README.md#3-obtain-runtime-images).
+
+The agreed version-update workflow is CSV-first: update and review CSVs, manually synchronize changes to the collaborative online Excel workbook, download it again, then export in isolation and require zero CSV differences against the reviewed pre-export snapshot. This checks synchronization, not game-data correctness, and does not require the intended version changes to disappear from Git diff. Follow [the card-update guide](card-update.md) (`verify-workbook` or Card Studio's `.xlsx` verifier).
 
 `cards/generate.py` exports the local workbook; it does not synchronize online. The legacy `[2] update_database.bat` has been removed; it combined spreadsheet export with runtime generation and could overwrite unreconciled CSV changes. Use the explicit steps and human checkpoints in the card guide. Spreadsheet-first updating is the historical workflow; online synchronization and round-trip verification are currently supervised manual steps.
 
 [Directory.Build.props](../Directory.Build.props) defines `VersionNumber`, `BetaNumber` and `PatchNumber`. The informational version and output directory include the base version and optional beta suffix; `PatchNumber` is assembly metadata rather than part of the output directory name. [AppVersion](../src/LumiTracker.Config/Version.cs) and [Configuration](../src/LumiTracker.Config/Configuration.cs) determine the running version.
 
-`CHANGELOG.md` records app changes. A local `publish/changelog.md` was also present with multilingual release text; no generator or upload automation for it was found. Release-note preparation and review remain manual.
+`CHANGELOG.md` records app changes, and `cicd/scripts/publish.py` validates the trilingual `----------` release-note format during dry-run and upload. Release-note authoring and review remain manual.
 
 ## Build and Publish Without Opening Visual Studio
 
@@ -54,7 +59,7 @@ The existing solution build command, using Release for distribution, is:
 msbuild .\LumiTracker.sln /restore /m /p:Configuration=Release /p:Platform=x64
 ```
 
-From a shell where `msbuild` is not on PATH, use Visual Studio Developer PowerShell or the installed VS 2022 `MSBuild.exe` directly. Managed projects use `RepoRoot` from `Directory.Build.props`. Build the native launcher through the solution. Run `cicd/verify.ps1` for automated build, isolated xUnit, WPF resource, and Stage 1A checks; interactive acceptance remains separate.
+From a shell where `msbuild` is not on PATH, run `cicd\build_release.bat` (which invokes `cicd/scripts/build.ps1` via `vswhere` to locate VS 2022 MSBuild) or use Visual Studio Developer PowerShell directly. Launch the latest built app via `cicd\run_app.bat`. Run `cicd/scripts/verify.ps1` (or `cicd\verify_fast.bat`) for automated build, isolated xUnit, WPF resource, and Stage 1A checks; run `python -B -m cicd.scripts.publish --channel stable --dry-run` to validate package checksums, trilingual `----------` changelog, and ordered GitHub/Gitee release plan before any live upload.
 
 For command-line publishing, the existing main project target is `Publish`, with `Configuration=Release`, `Platform=x64` and `PublishProfile=publish-x64`. The [publish profile](../src/LumiTracker/Properties/PublishProfiles/publish-x64.pubxml) is framework-dependent (`SelfContained=false`). [The main project](../src/LumiTracker/LumiTracker.csproj) then invokes `PublishOB` and `CopyFiles` to:
 
@@ -117,7 +122,7 @@ Current limitations to check:
 - Old artifacts can remain in `publish/`. Their presence alone does not show that the current run succeeded.
 - `--repo-root` defaults to the packager's repository root and locates `cicd/packaging/setup.iss`; it is independent of the staging directory. `--python-baseline` accepts any concrete file path.
 - Card-data updates restore CSV/art changes after reported Python failures; this is not recovery from process termination or power loss. Application updates restore pre-commit installation state after handled failures. Packaging checks do not replace actual installer and human upgrade/rollback acceptance.
-- Database debug modes use legacy local fixtures. Follow the card guide's debug-setting handling rather than treating generation as a read-only test.
+- Offline database generation is driven by `cicd/card_studio/build_database.py` (via `watcher.database`); treat generation as a write operation affecting `assets/database/`, `assets/images/`, and generated enum files rather than a read-only test.
 
 ## Manual Upload and Client Expectations
 

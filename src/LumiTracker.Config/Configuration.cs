@@ -76,6 +76,7 @@ namespace LumiTracker.Config
 
         public static string AppName => Assembly.GetEntryAssembly()?.GetName().Name ?? "LumiTracker";
         public static AppVersion AppVersion { get; } = GetAppVersion();
+        public static string GameVersion => GetDatabaseGameVersion(Database);
         public static AppConstants Constants => Current.Constants;
         public static JObject Database => Current.Database;
         public static ILogger Logger => Current.Logger;
@@ -118,6 +119,29 @@ namespace LumiTracker.Config
         public static void RemoveTemporal(string key) => Current.RemoveTemporal(key);
         public static bool Save() => Current.Save();
         public static Guid GetOrCreateGuid(out bool isNewlyCreated) => Current.GetOrCreateGuid(out isNewlyCreated);
+
+        public static string FormatGameVersion(string? raw)
+        {
+            string trimmed = (raw ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(trimmed))
+            {
+                return string.Empty;
+            }
+            if (trimmed[0] >= '0' && trimmed[0] <= '9')
+            {
+                return $"v{trimmed}";
+            }
+            return trimmed;
+        }
+
+        public static string GetDatabaseGameVersion(JObject? database)
+        {
+            if (database == null)
+            {
+                return string.Empty;
+            }
+            return FormatGameVersion(database["game_version"]?.ToString());
+        }
 
         private static AppVersion GetAppVersion()
         {

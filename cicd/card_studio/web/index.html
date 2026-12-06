@@ -1,0 +1,315 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="icon" href="/favicon.ico" />
+<title>LumiTracker Card Studio · 七圣卡牌工作台</title>
+<link rel="stylesheet" href="/static/studio.css" />
+</head>
+<body>
+<div id="toast" class="toast hidden"></div>
+
+<!-- TOP BAR -->
+<header class="topbar">
+  <div class="brand">
+    <div class="brand-mark">L</div>
+    <div>
+      <div class="brand-title">LumiTracker Card Studio</div>
+      <span class="brand-sub" id="metaSub">七圣召唤卡牌更新工作台</span>
+    </div>
+  </div>
+
+  <div class="topbar-center">
+    <select id="batchSelect" title="切换已有更新批次"></select>
+    <nav class="stage-nav" id="stageNav">
+      <button class="stage-btn active" data-stage="1">
+        <span class="stage-num" id="s1Badge">1</span>
+        <span>采集与公告</span>
+      </button>
+      <span class="stage-arrow">›</span>
+      <button class="stage-btn" data-stage="2">
+        <span class="stage-num" id="s2Badge">2</span>
+        <span id="s2Label">核对与微调</span>
+      </button>
+      <span class="stage-arrow">›</span>
+      <button class="stage-btn" data-stage="3">
+        <span class="stage-num" id="s3Badge">3</span>
+        <span>写入与发布</span>
+      </button>
+    </nav>
+  </div>
+
+  <div class="topbar-right">
+    <span id="connectionStatus" class="pill ok"><span class="dot-ind dot-ok"></span>服务在线</span>
+    <span class="save-state"><span id="saveStatus" class="muted"><svg class="ui-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.2L6.4 11.5L13 4.8"/></svg>已保存</span><button id="btnRetrySave" class="ghost xs hidden">重试</button></span>
+    <button id="btnUndoDraft" class="sm" title="撤销上一步修改 (Ctrl+Z)" aria-label="撤销上一步修改" disabled>↶</button>
+    <button id="btnOpenGuide" class="sm">? 使用指南</button>
+    <button id="btnSettings" class="ghost sm" aria-label="字体设置" aria-expanded="false">⚙</button>
+    <div id="settingsPopover" class="settings-popover hidden">
+      <label for="fontSizeRange"><strong>界面字号</strong></label>
+      <input id="fontSizeRange" type="range" min="12" max="20" step="0.5" value="16" />
+      <div class="row">
+        <div class="input-group">
+          <input id="fontSizeInput" type="number" min="12" max="20" step="0.5" value="16" aria-label="界面字号" />
+          <span>px</span>
+        </div>
+        <button id="btnResetFontSize" class="sm">重置</button>
+      </div>
+    </div>
+  </div>
+</header>
+
+<!-- FULL-VIEWPORT WORKSPACE -->
+<main class="workspace">
+  <div id="disconnectBanner" class="connection-banner hidden">
+    <span>后台服务已断开（可能关闭了控制台窗口）。重新双击 cicd/card_studio.bat 启动后将自动重连，当前界面修改将暂存，重连后自动保存。</span>
+    <button id="btnReconnect" class="warn sm">立即重连</button>
+  </div>
+  <!-- STAGE 1: FETCH & ANNOUNCEMENT -->
+  <section id="stage-1" class="stage-view active">
+    <div class="pane s1-left">
+      <div class="pane-head">
+        <span class="pane-title">采集设置</span>
+        <span class="pill info" id="metaDbVer">当前库: -</span>
+      </div>
+      <div class="pane-body scroll">
+        <div class="subcard">
+          <div class="subcard-title">版本与拉取</div>
+          <div class="field" style="margin-bottom:10px;">
+            <label for="fetchVersion">原神版本号</label>
+            <input id="fetchVersion" placeholder="如 7.2" />
+          </div>
+          <div class="source-toggles">
+            <label><input type="checkbox" id="optCardSquare" checked />头像</label>
+            <label><input type="checkbox" id="optObc" checked />OBC</label>
+            <label><input type="checkbox" id="optAnnouncement" checked />公告</label>
+          </div>
+          <button id="btnFetchAll" class="primary" style="width:100%;">拉取数据</button>
+          <div id="draftActions" class="hidden">
+            <button id="btnRescanObc" class="sm" title="增量扫描 OBC 新增卡图与衍生卡，保留已有草稿">增量补图</button>
+            <button id="btnResetDraft" class="danger sm hidden" disabled>清空草稿</button>
+          </div>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-title">数据源</div>
+          <div id="sourcesGrid" class="source-grid">
+            <div class="muted" style="grid-column:span 2;">尚未拉取数据，请输入版本号后点击「拉取数据」。</div>
+          </div>
+        </div>
+
+
+      </div>
+
+    </div>
+
+    <div class="pane s1-right">
+      <div class="pane-body scroll">
+        <div class="kpi-strip" id="s1KpiStrip"></div>
+        <div id="hintsBanner" class="alert purple hidden"></div>
+        <div class="subcard">
+          <div class="subcard-title">
+            <span>官方更新公告</span>
+            <div class="row"><span id="annDirectLink"></span><button id="btnToggleAnn" class="xs">更换公告</button></div>
+          </div>
+          <div id="annPickerWrap" class="hidden">
+            <select id="announcementSelect" aria-label="近期公告"></select>
+            <div class="inline-controls">
+              <input id="announcementInput" placeholder="公告链接或帖子编号" />
+              <button id="btnRefetchAnn" class="tonal sm">更新公告</button>
+            </div>
+          </div>
+          <div id="announcementNotice" class="hidden"></div>
+          <div id="announcementExcerpts">
+            <div class="muted">拉取后自动定位最新原神版本更新公告，并按段落提取全部「七圣召唤」更新与平衡性调整内容。</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- STAGE 2: 3-COLUMN MASTER-DETAIL-PREVIEW STUDIO -->
+  <section id="stage-2" class="stage-view">
+    <!-- Left Rail -->
+    <div class="pane s2-rail">
+      <div class="pane-body scroll" style="padding:10px;">
+        <div id="s2NavList"></div>
+      </div>
+
+    </div>
+
+    <!-- Center Editor / Overview -->
+    <div class="pane s2-center">
+      <div class="pane-head">
+        <span class="pane-title" id="s2CenterTitle">校对编辑区</span>
+        <div class="row" id="s2CenterActions"></div>
+      </div>
+      <div class="pane-body scroll">
+        <div id="s2CenterBody"><div class="muted">请先在「阶段 1」拉取数据，或从顶部下拉框选择已有批次。</div></div>
+      </div>
+    </div>
+
+    <!-- Right WYSIWYG Preview & Crop Inspector -->
+    <div class="pane s2-preview" id="s2PreviewPane">
+      <div class="pane-head" id="s2PreviewHeader">
+        <span class="pane-title" id="s2PreviewTitle">所见即所得预览</span>
+        <span id="s2PreviewHealth"></span>
+      </div>
+      <div class="pane-body scroll" id="s2PreviewBody">
+        <div class="muted">点击左侧任意卡牌，此处实时展示原图体检、拖拽裁剪与 LumiTracker 牌表行效果。</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- STAGE 3: APPLY, VALIDATION, SYNC & RELEASE -->
+  <section id="stage-3" class="stage-view">
+    <div class="pane s3-col">
+      <div class="pane-body scroll">
+        <div class="subcard s3-hero-card">
+          <div class="subcard-title">
+            <span>本地构建与验证</span>
+            <span class="pill" id="s3PipelinePill">待执行</span>
+          </div>
+          <button id="btnRunAllPipeline" class="hero-pipeline">一键执行全部流程</button>
+          <div id="s3Stepper" class="s3-stepper"></div>
+          <div id="s3LastSummary" class="s3-summary hidden"></div>
+          <div class="s3-step-grid s3-step-grid-inset">
+            <button id="btnDryRun" class="tonal">预检 Dry-Run</button>
+            <button id="btnApplyBuild" class="tonal">写入并重建 DB</button>
+            <button id="btnOpsBuild" class="tonal">编译 Release x64</button>
+            <button id="btnOpsVerifyFast" class="tonal">冒烟与快速回归</button>
+          </div>
+          <div id="rollbackRow" class="s3-rollback-inline hidden">
+            <span class="muted">撤销将还原 <span class="mono">cards/</span> 快照并同步重建旧版 DB，保留阶段 2 编辑</span>
+            <button id="btnRollback" class="warn sm" disabled>撤销本次写入</button>
+          </div>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-title">
+            <span>本地验收</span>
+            <div class="row">
+              <span class="pill" id="s3BuildReadyPill">尚未编译</span>
+              <button id="btnGenTestCodes" class="tonal sm">生成测试码</button>
+            </div>
+          </div>
+          <button id="btnOpsLaunch" class="primary s3-launch-btn">启动 LumiTrackerApp</button>
+          <div id="testCodesBox" class="s3-codes-wrap"></div>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-title">
+            <span>Eagle 图库同步</span>
+            <span id="s3EaglePill" class="pill">未同步</span>
+          </div>
+          <div class="col-grid-2 s3-control-row">
+            <button id="btnEagleCheck" class="tonal">只读检查缺失</button>
+            <button id="btnEagleSync" class="warn">同步缺失 PNG</button>
+          </div>
+          <div id="eagleResultBox" class="s3-eagle-result"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pane s3-col">
+      <div class="pane-body scroll">
+        <div class="subcard">
+          <div class="subcard-title">
+            <span>打包与发布预演</span>
+            <div class="row">
+              <span id="s3PkgPill" class="pill">未打包</span>
+              <div class="row" id="propsPills"></div>
+              <span id="changelogBadge" class="pill">未校验</span>
+            </div>
+          </div>
+          <div class="col-grid-2 s3-control-row">
+            <button id="btnOpsPkgPatch" class="tonal">打包补丁包</button>
+            <button id="btnOpsPkgFull" class="tonal">打包完整安装包</button>
+          </div>
+          <textarea id="changelogInput" rows="5" class="mono s3-changelog" placeholder="### 新增功能&#10;- 添加了 7.3 版本新卡牌&#10;----------&#10;### New Features&#10;- Added 7.3 cards&#10;----------&#10;### 新機能&#10;- 7.3 カードを追加"></textarea>
+          <div class="inline-controls release-controls">
+            <select id="releaseChannel">
+              <option value="stable">正式版</option>
+              <option value="beta">内测版</option>
+            </select>
+            <button id="btnValidateChangelog" class="tonal">校验分隔符</button>
+            <button id="btnReleaseDryRun" class="primary">发布预演 Dry-Run（只读）</button>
+          </div>
+          <div id="releaseDryRunSummary" class="s3-summary hidden"></div>
+        </div>
+
+        <div class="subcard">
+          <div class="subcard-title">
+            <span>QQ 文档同步与 <span class="mono">.xlsx</span> 校验</span>
+            <span id="s3WorkbookPill" class="pill">未校验</span>
+          </div>
+          <div id="qqCopyButtons" class="row s3-btn-row">
+            <button id="btnLoadQqPaste" class="tonal sm" onclick="loadQqPaste()">生成粘贴块</button>
+          </div>
+          <div class="inline-controls s3-control-row">
+            <input id="workbookPathInput" placeholder="输入或拖入 cards/ 下的 .xlsx 路径" />
+            <button id="btnVerifyWorkbook" class="tonal">校验 .xlsx</button>
+          </div>
+          <div id="xlsxDropzone" class="dropzone">拖入或点击选择 .xlsx</div>
+          <input id="xlsxFileInput" type="file" accept=".xlsx" class="hidden" />
+          <div id="qqModHints" class="s3-mod-hints hidden"></div>
+          <div id="workbookVerifyResult" class="s3-result-wrap"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- COLLAPSIBLE BOTTOM LOG BAR (collapsed by default, auto-expands on error only) -->
+<footer id="logBar" class="logbar collapsed">
+  <div id="logBarResize" class="logbar-resize" title="拖动调整日志面板高度"></div>
+  <div class="logbar-head" id="logBarToggle">
+    <strong>实时运行日志</strong>
+    <span id="jobStatusPill" class="pill">空闲</span>
+    <span class="spacer"></span>
+    <span class="muted" id="logBarHint">点击展开</span>
+    <button id="btnClearLogs" class="ghost sm" title="清空当前视图（不删除磁盘日志文件）">清空视图</button>
+    <button id="btnOpenLogs" class="ghost sm">打开日志目录</button>
+  </div>
+  <div id="logBarBody" class="logbar-body scroll"></div>
+</footer>
+
+<!-- BUILT-IN QUICK GUIDE MODAL -->
+<div id="guideModal" class="modal-mask hidden">
+  <div class="modal-card">
+    <div class="pane-head">
+      <span class="pane-title">LumiTracker Card Studio · 三步上手指南</span>
+      <button id="btnCloseGuide" class="sm">关闭</button>
+    </div>
+    <div class="pane-body scroll">
+      <div class="guide-step"><div class="guide-num">1</div><div><strong>阶段 1 · 采集与公告</strong><p class="muted">输入原神版本号拉取数据；更换公告只更新公告内容。点击上方 KPI 卡片可直达阶段 2 对应分组。</p></div></div>
+      <div class="guide-step"><div class="guide-num">2</div><div><strong>阶段 2 · 核对与微调</strong><p class="muted">核对分享码、卡牌与 AI 建议，拖动裁剪框调整预览。修改自动保存，断线后暂存并在重连时写回。</p></div></div>
+      <div class="guide-step"><div class="guide-num">3</div><div><strong>阶段 3 · 写入与发布</strong><p class="muted">左栏「一键执行全部流程」完成预检、写入建库、编译 Release、冒烟回归与测试码生成，并可启动 App 验收、全量同步撤销与本地 Eagle 同步；右栏置顶打包与发布预演，下方完成 QQ 文档同步与 .xlsx 校验。</p></div></div>
+      <div class="subcard">
+        <div class="subcard-title">状态圆点与快捷键</div>
+        <div class="row" style="gap:14px;margin-bottom:6px;">
+          <span class="row"><span class="dot-ind dot-ok"></span> 图片与字段正常</span>
+          <span class="row"><span class="dot-ind dot-warn"></span> 待人工分诊 / 裁剪建议确认</span>
+          <span class="row"><span class="dot-ind dot-err"></span> 缺图 / WebP 或尺寸异常</span>
+        </div>
+        <div class="muted" style="font-size: 0.86rem;">
+          • <code>↑</code> / <code>↓</code>：阶段 2 裁剪框每次微调 5px &nbsp;|&nbsp;
+          • <code>[</code> / <code>]</code>：快速切换上一张 / 下一张卡 &nbsp;|&nbsp;
+          • <code>Ctrl + S</code>：立即写回草稿；<code>Ctrl + Z</code>：撤销上一步（文本框内保留原生撤销）
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script defer src="/static/js/state.js"></script>
+<script defer src="/static/js/stage1.js"></script>
+<script defer src="/static/js/ai_review.js"></script>
+<script defer src="/static/js/overview.js"></script>
+<script defer src="/static/js/stage2.js"></script>
+<script defer src="/static/js/stage3_local.js"></script>
+<script defer src="/static/js/stage3_release.js"></script>
+<script defer src="/static/js/app.js"></script>
+</body>
+</html>

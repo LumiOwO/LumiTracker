@@ -160,7 +160,7 @@ namespace LumiTracker.Config {
                 return ResourceManager.GetString("CanvasWindowTitle", resourceCulture);
             }
         }
-        
+
         /// <summary>
         ///   Looks up a localized string similar to Capture Type.
         /// </summary>
@@ -583,7 +583,16 @@ namespace LumiTracker.Config {
                 return ResourceManager.GetString("GameNotStarted", resourceCulture);
             }
         }
-        
+
+        /// <summary>
+        ///   Looks up a localized string similar to Genshin Version.
+        /// </summary>
+        public static string GameVersion {
+            get {
+                return ResourceManager.GetString("GameVersion", resourceCulture);
+            }
+        }
+
         /// <summary>
         ///   Looks up a localized string similar to Detecting game window....
         /// </summary>
