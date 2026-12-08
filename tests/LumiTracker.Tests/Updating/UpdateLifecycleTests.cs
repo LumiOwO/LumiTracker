@@ -72,14 +72,23 @@ public sealed class UpdateLifecycleTests
     }
 
     [Theory]
-    [InlineData("LumiTrackerApp.exe")]
-    [InlineData("LumiTrackerOB.exe")]
-    [InlineData("python/python.exe")]
-    public async Task IncompleteCommittedInstallationCannotBeReportedAsAlreadyInstalled(string missing)
+    [InlineData("no-exe")]
+    [InlineData("empty-python")]
+    public async Task IncompleteCommittedInstallationCannotBeReportedAsAlreadyInstalled(string defect)
     {
         using var workspace = new UpdateWorkspace();
         string live = workspace.AddInstallation("1.3.15-Patch1");
-        File.Delete(Path.Combine(live, missing));
+        if (defect == "no-exe")
+        {
+            foreach (string exe in Directory.EnumerateFiles(live, "*.exe"))
+            {
+                File.Delete(exe);
+            }
+        }
+        else if (defect == "empty-python")
+        {
+            File.Delete(Path.Combine(live, "python", "python.exe"));
+        }
         File.WriteAllText(workspace.Paths.IniFilePath, "[Application]\nVersion = 1.3.15-Patch1\n");
         using var client = new HttpClient(new MockUpdateHttp((_, _) => throw new InvalidOperationException("Unexpected HTTP.")));
         var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
@@ -87,6 +96,64 @@ public sealed class UpdateLifecycleTests
             new ReleaseInstaller(workspace.Paths), workspace.Paths);
         await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.InstallAsync(AppVersion.Parse("1.3.14"),
             new ReleaseMeta { version = AppVersion.Parse("1.3.15-Patch1"), assets = [] }, workspace.Ids));
+    }
+
+    [Theory]
+    [InlineData("no-ob")]
+    [InlineData("renamed-exe")]
+    [InlineData("no-python")]
+    public async Task ForwardCompatibleCommittedLayoutsWithoutLegacyFilesAreAccepted(string variant)
+    {
+        using var workspace = new UpdateWorkspace("1.3.14");
+        string live = workspace.AddInstallation("1.4.0");
+        if (variant == "no-ob")
+        {
+            File.Delete(Path.Combine(live, "LumiTrackerOB.exe"));
+        }
+        else if (variant == "renamed-exe")
+        {
+            File.Delete(Path.Combine(live, "LumiTrackerApp.exe"));
+            File.Delete(Path.Combine(live, "LumiTrackerOB.exe"));
+            UpdateWorkspace.Write(Path.Combine(live, "FutureTracker.exe"), "future");
+        }
+        else if (variant == "no-python")
+        {
+            Directory.Delete(Path.Combine(live, "python"), recursive: true);
+        }
+        File.WriteAllText(workspace.Paths.IniFilePath, "[Application]\nVersion = 1.4.0\nPatch = p14\nAssets = assets\nPython = python\n");
+        using var client = new HttpClient(new MockUpdateHttp((_, _) => throw new InvalidOperationException("Unexpected HTTP.")));
+        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
+            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client),
+            new ReleaseInstaller(workspace.Paths), workspace.Paths);
+        var result = await coordinator.InstallAsync(AppVersion.Parse("1.3.14"),
+            new ReleaseMeta { version = AppVersion.Parse("1.4.0"), assets = [] }, workspace.Ids);
+        Assert.True(result.AlreadyInstalledByAnotherProcess);
+        Assert.Equal("1.4.0", result.ActivatedDirectoryToken);
+    }
+
+    [Fact]
+    public async Task UpgradeReusingMissingResourceDirectoryFailsBeforeDownload()
+    {
+        using var workspace = new UpdateWorkspace("1.3.14");
+        string live = workspace.AddInstallation("1.4.0");
+        Directory.Delete(Path.Combine(live, "python"), recursive: true);
+        File.WriteAllText(workspace.Paths.IniFilePath,
+            "[Application]\nVersion = 1.4.0\nPatch = p14\nAssets = assets\nPython = python\n");
+        using var client = new HttpClient(new MockUpdateHttp((_, _) => throw new InvalidOperationException("Unexpected download.")));
+        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
+            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client),
+            new ReleaseInstaller(workspace.Paths), workspace.Paths);
+        var release = new ReleaseMeta
+        {
+            version = AppVersion.Parse("1.4.1"),
+            assets =
+            [
+                new AttachMeta { name = "Package-Patch-p141-1-00000000000000000000000000000000.txt" },
+                new AttachMeta { name = "Package-Assets-assets-1-00000000000000000000000000000000.txt" },
+                new AttachMeta { name = "Package-Python-python-1-00000000000000000000000000000000.txt" },
+            ]
+        };
+        await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids));
     }
 
     [Fact]

@@ -42,7 +42,7 @@
   </ItemGroup>
 
   <Target Name="PublishOB" AfterTargets="Publish">
-    <MSBuild Projects="$(RepoRoot)src\LumiTracker.OB\LumiTracker.OB.csproj" Targets="Publish" Properties="PublishDir=$(PublishDir);Configuration=$(Configuration);Platform=$(Platform);VersionNumber=$(VersionNumber);BetaNumber=$(BetaNumber);PatchNumber=$(PatchNumber)" />
+    <MSBuild Projects="$(RepoRoot)src\LumiTracker.OB\LumiTracker.OB.csproj" Targets="Publish" RemoveProperties="PublishProfile" Properties="PublishDir=$(PublishDir);Configuration=$(Configuration);Platform=$(Platform);VersionNumber=$(VersionNumber);BetaNumber=$(BetaNumber);PatchNumber=$(PatchNumber)" />
   </Target>
 
   <Target Name="CopyFiles" AfterTargets="PublishOB">

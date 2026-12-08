@@ -24,7 +24,13 @@ from .. import REPO_ROOT, studio_runtime_dir
 from .instance import APP_ID, find_running_instance, preferred_port_for_repo
 from .logging_utils import StudioLogger
 from . import ops as _ops
-from .ops import JobManager, read_build_props, validate_trilingual_changelog
+from .ops import (
+    JobManager,
+    read_build_props,
+    read_runtime_db_version,
+    validate_trilingual_changelog,
+    write_build_props,
+)
 from ..apply import (
     PartialRecoveryError, ROLLBACK_DIR_NAME, apply_planned_writes, compute_artifact_insertions,
     format_plan_report, has_rollback_snapshot, plan_update, reset_batch_draft,
@@ -44,7 +50,14 @@ from ..batch import (
     set_workflow_flags,
     utc_now_iso,
 )
+from ..credentials import (
+    default_credentials_file,
+    get_credentials_status,
+    update_local_credentials,
+    verify_credentials,
+)
 from ..eagle_sync import plan_and_sync_eagle
+from ..qq_docs import check_language_resx_drift, sync_qq_docs, sync_resx_to_language_csv
 from ..rules import (
     ACTION_TYPE_LABELS_ZH,
     ACTION_TYPE_OPTIONS,
@@ -64,7 +77,7 @@ from ..share_code import (
 )
 from ..sources import cardsquare, miyoushe, obc, token_enrich, yatta
 from ..sources.http_utils import download_png
-from ..verify_workbook import verify_workbook
+from ..verify_workbook import WORKBOOK_FILENAME, verify_workbook
 
 SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9._\-\u4e00-\u9fff\u3040-\u30ff]+$")
 
@@ -74,6 +87,86 @@ def _safe_segment(value, label="segment"):
     if not value or "/" in value or "\\" in value or ".." in value or not SAFE_SEGMENT_RE.match(value):
         raise ValueError(f"Invalid {label}: {value!r}")
     return value
+
+
+DOMAIN_CONFLICTS = {
+    "cards_write": frozenset({"cards_write", "build_pkg", "eagle", "qq_docs", "fetch"}),
+    "build_pkg": frozenset({"cards_write", "build_pkg"}),
+    "eagle": frozenset({"cards_write", "eagle"}),
+    "qq_docs": frozenset({"cards_write", "qq_docs"}),
+    "fetch": frozenset({"cards_write", "fetch"}),
+}
+
+DOMAIN_CONFLICT_MESSAGES = {
+    "cards_write": "当前正在写入或还原 cards/ 数据集，请等待完成后再执行此操作。",
+    "build_pkg": "已有编译、回归、打包或发布任务正在运行，请等待当前构建类任务完成。",
+    "eagle": "已有 Eagle 图库同步任务正在运行，请等待完成。",
+    "qq_docs": "已有 QQ 文档比对、同步或表格校验任务正在运行，请等待完成。",
+    "fetch": "已有数据拉取或补图任务正在运行，请等待完成。",
+}
+
+
+class DomainLockManager:
+    """Deadlock-free scoped concurrency manager allowing non-conflicting domains in parallel."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._active = {}
+
+    def try_acquire(self, domain):
+        conflicts = DOMAIN_CONFLICTS.get(domain, frozenset({domain}))
+        with self._lock:
+            blocking = [d for d in conflicts if self._active.get(d, 0) > 0]
+            if blocking:
+                return False, blocking
+            self._active[domain] = self._active.get(domain, 0) + 1
+            return True, []
+
+    def downgrade(self, old_domain, new_domain):
+        with self._lock:
+            if self._active.get(old_domain, 0) > 0:
+                self._active[old_domain] -= 1
+                if self._active[old_domain] <= 0:
+                    del self._active[old_domain]
+            self._active[new_domain] = self._active.get(new_domain, 0) + 1
+
+    def release(self, domain):
+        with self._lock:
+            if self._active.get(domain, 0) > 0:
+                self._active[domain] -= 1
+                if self._active[domain] <= 0:
+                    del self._active[domain]
+
+    def is_blocked(self, domain):
+        conflicts = DOMAIN_CONFLICTS.get(domain, frozenset({domain}))
+        with self._lock:
+            return any(self._active.get(d, 0) > 0 for d in conflicts)
+
+    def active_domains(self):
+        with self._lock:
+            return sorted(d for d, count in self._active.items() if count > 0)
+
+    def conflict_message(self, domain, blocking=None):
+        blocking = list(blocking or [])
+        if "cards_write" in blocking:
+            return DOMAIN_CONFLICT_MESSAGES["cards_write"]
+        if domain == "cards_write" and blocking:
+            return "已有构建、Eagle 或 QQ 文档任务正在运行，请等待完成后再写入或还原 cards/。"
+        return DOMAIN_CONFLICT_MESSAGES.get(domain, "已有冲突任务正在运行，请等待当前任务完成。")
+
+
+class _DatasetLockCompat:
+    """Backward-compatible acquire/release shim backed by DomainLockManager('cards_write')."""
+
+    def __init__(self, manager):
+        self._manager = manager
+
+    def acquire(self, blocking=True):
+        ok, _ = self._manager.try_acquire("cards_write")
+        return ok
+
+    def release(self):
+        self._manager.release("cards_write")
 
 
 class StudioContext:
@@ -90,6 +183,7 @@ class StudioContext:
         logs_dir=None,
         instance_file=None,
         opener=None,
+        credentials_file=None,
     ):
         self.repo_root = Path(repo_root).resolve()
         self.cards_dir = Path(cards_dir).resolve() if cards_dir else (self.repo_root / "cards").resolve()
@@ -104,6 +198,7 @@ class StudioContext:
         runtime_dir = studio_runtime_dir(self.repo_root)
         self.logs_dir = check_write(logs_dir or runtime_dir / "logs", allow_shared_write)
         self.instance_file = Path(instance_file or runtime_dir / "instance.json").resolve()
+        self.credentials_file = Path(credentials_file or default_credentials_file(self.repo_root)).resolve()
         self.log_file = self.logs_dir / "studio.log"
         self.url = ""
         self.logger = None
@@ -111,27 +206,42 @@ class StudioContext:
         self.opener = opener or getattr(os, "startfile", None)
         self.jobs = JobManager(self.log)
         self._batch_lock = threading.Lock()
-        self._dataset_lock = threading.Lock()
+        self._domain_locks = DomainLockManager()
+        self._dataset_lock = _DatasetLockCompat(self._domain_locks)
         self._applying_version = None
+        self._last_eagle_reachable = None
         self.web_dir = Path(__file__).resolve().parent
         self.index_html_path = self.web_dir / "index.html"
 
-    def start_exclusive_job(self, name, target):
-        """Start a dataset/build/package job only if no other mutation job holds _dataset_lock."""
-        if not self._dataset_lock.acquire(blocking=False):
-            return None
+    def start_domain_job(self, domain, name, target):
+        """Start a background job holding `domain` unless a conflicting domain is active."""
+        ok, blocking = self._domain_locks.try_acquire(domain)
+        if not ok:
+            return None, self._domain_locks.conflict_message(domain, blocking)
+        held = {"domain": domain}
 
         def _wrapped(log_fn):
+            def _downgrade(next_domain):
+                if held["domain"] != next_domain:
+                    self._domain_locks.downgrade(held["domain"], next_domain)
+                    held["domain"] = next_domain
+
+            log_fn.downgrade_lock = _downgrade
             try:
                 return target(log_fn)
             finally:
-                self._dataset_lock.release()
+                self._domain_locks.release(held["domain"])
 
         try:
-            return self.jobs.start(name, _wrapped)
+            return self.jobs.start(name, _wrapped), ""
         except BaseException:
-            self._dataset_lock.release()
+            self._domain_locks.release(domain)
             raise
+
+    def start_exclusive_job(self, name, target):
+        """Start a dataset-exclusive job holding 'cards_write'."""
+        job_id, _ = self.start_domain_job("cards_write", name, target)
+        return job_id
 
     def log(self, message):
         if self.logger is not None:
@@ -217,8 +327,10 @@ class StudioContext:
             "rollback_info": has_rollback_snapshot(udir),
         }
 
-    def run_subprocess_logged(self, cmd, log_fn, cwd=None, env=None, timeout=None):
-        return _ops.run_subprocess_logged(cmd, log_fn, cwd=cwd or self.repo_root, env=env, timeout=timeout)
+    def run_subprocess_logged(self, cmd, log_fn, cwd=None, env=None, timeout=None, on_line=None):
+        return _ops.run_subprocess_logged(
+            cmd, log_fn, cwd=cwd or self.repo_root, env=env, timeout=timeout, on_line=on_line
+        )
 
     def find_app_dir(self, configuration="Auto"):
         return _ops.find_app_dir(self.repo_root, configuration=configuration)
@@ -228,6 +340,9 @@ class StudioContext:
 
     def run_msbuild(self, log_fn, configuration="Release"):
         return _ops.run_msbuild(self, log_fn, configuration=configuration)
+
+    def run_publish_and_package(self, log_fn, mode="patch", publish_dir=None):
+        return _ops.run_publish_and_package(self, log_fn, mode=mode, publish_dir=publish_dir)
 
     def find_default_workbook_path(self):
         return _ops.find_default_workbook_path(self.cards_dir)
@@ -242,6 +357,14 @@ class StudioHTTPServer(ThreadingHTTPServer):
     def __init__(self, server_address, handler_cls, context):
         self.studio_ctx = context
         super().__init__(server_address, handler_cls)
+
+    def handle_error(self, request, client_address):
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        if isinstance(exc, OSError) and getattr(exc, "winerror", None) in (10053, 10054):
+            return
+        self.studio_ctx.log(f"[HTTP Server Error] client={client_address}\n{traceback.format_exc()}")
 
     def server_close(self):
         try:
@@ -287,20 +410,26 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
     def _send_json(self, status, payload):
         self._error = payload.get("error", "")
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            self._status = None
 
     def _send_bytes(self, status, data, content_type, cache_control="no-store"):
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", cache_control)
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", cache_control)
+            self.end_headers()
+            self.wfile.write(data)
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            self._status = None
 
     def _read_json_body(self):
         length = int(self.headers.get("Content-Length") or "0")
@@ -350,22 +479,51 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return self._handle_list_batches()
             if path == "/api/props":
                 return self._send_json(HTTPStatus.OK, {"ok": True, "props": read_build_props(self.ctx.repo_root)})
+            if path == "/api/credentials":
+                status = get_credentials_status(
+                    repo_root=self.ctx.repo_root,
+                    credentials_file=self.ctx.credentials_file,
+                )
+                return self._send_json(HTTPStatus.OK, {"ok": True, **status})
             if path == "/api/eagle/status":
-                res = plan_and_sync_eagle(self.ctx.cards_dir, execute=False)
-                if res.get("skipped"):
-                    self.ctx.log(f"[Eagle Check] skipped: {res.get('reason', '')}")
-                else:
-                    self.ctx.log(
-                        f"[Eagle Check] version={res.get('eagle_version', '')} "
-                        f"missing={res.get('total_to_add', 0)}"
-                    )
-                return self._send_json(HTTPStatus.OK, res)
+                query = urllib.parse.parse_qs(parsed.query)
+                quiet = query.get("quiet", ["0"])[0] in ("1", "true", "yes")
+                ver = str(query.get("version", [""])[0] or "").strip()
+                res = plan_and_sync_eagle(self.ctx.cards_dir, execute=False, lightweight=quiet)
+                reachable = not bool(res.get("skipped"))
+                changed = self.ctx._last_eagle_reachable is not None and self.ctx._last_eagle_reachable != reachable
+                self.ctx._last_eagle_reachable = reachable
+                batch = None
+                if not quiet and ver and res.get("ok") and reachable and int(res.get("total_to_add") or 0) == 0:
+                    udir = self.ctx.batch_dir(ver)
+                    with self.ctx._batch_lock:
+                        loaded = load_batch(udir)
+                        if loaded is not None:
+                            loaded["workflow_state"]["eagle_synced"] = True
+                            save_batch(udir, loaded, allow_shared_write=self.ctx.allow_shared_write)
+                            batch = loaded
+                if not quiet or changed:
+                    if res.get("skipped"):
+                        self.ctx.log(f"[Eagle Check] offline: {res.get('reason', '')}")
+                    elif res.get("lightweight"):
+                        self.ctx.log(f"[Eagle Check] online version={res.get('eagle_version', '')}")
+                    else:
+                        self.ctx.log(
+                            f"[Eagle Check] online version={res.get('eagle_version', '')} "
+                            f"missing={res.get('total_to_add', 0)}"
+                        )
+                out = {**res, "reachable": reachable}
+                if batch is not None:
+                    out["batch"] = batch
+                return self._send_json(HTTPStatus.OK, out)
             if path == "/api/jobs":
                 return self._send_json(HTTPStatus.OK, {"ok": True, "jobs": self.ctx.jobs.list_recent()})
 
             m_job = re.match(r"^/api/jobs/([A-Za-z0-9_-]+)(?:/logs)?$", path)
             if m_job:
-                job = self.ctx.jobs.get(m_job.group(1))
+                query = urllib.parse.parse_qs(parsed.query)
+                include_logs = query.get("include_logs", ["1"])[0] not in ("0", "false", "no")
+                job = self.ctx.jobs.get(m_job.group(1), include_logs=include_logs)
                 if job is None:
                     return self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Job not found"})
                 return self._send_json(HTTPStatus.OK, {"ok": True, "job": job})
@@ -431,6 +589,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return self._send_bytes(HTTPStatus.OK, img_path.read_bytes(), ctype)
 
             return self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown route: {path}"})
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            self._status = None
+            return
         except ValueError as exc:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
         except Exception as exc:
@@ -450,8 +611,26 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 self.ctx.opener(str(self.ctx.logs_dir))
                 return self._send_json(HTTPStatus.OK, {"ok": True})
 
+            if path == "/api/shutdown":
+                return self._handle_shutdown(body)
+
             if path == "/api/changelog/validate":
                 return self._send_json(HTTPStatus.OK, validate_trilingual_changelog(body.get("text", "")))
+
+            if path == "/api/props":
+                return self._handle_update_props(body)
+            if path == "/api/props/check-remote":
+                return self._handle_check_remote_version(body)
+            if path == "/api/credentials":
+                return self._handle_update_credentials(body)
+            if path == "/api/credentials/verify":
+                return self._handle_verify_credentials(body)
+            if path == "/api/language/sync-resx":
+                return self._handle_sync_resx_language(body)
+            if path == "/api/qq-docs/diff":
+                return self._handle_qq_docs(body, execute=False)
+            if path == "/api/qq-docs/sync":
+                return self._handle_qq_docs(body, execute=True)
 
             if path == "/api/ops/build":
                 return self._handle_ops_build(body)
@@ -463,6 +642,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 return self._handle_ops_package(body)
             if path == "/api/ops/release-dry-run":
                 return self._handle_ops_release_dry_run(body)
+            if path == "/api/ops/release-execute":
+                return self._handle_ops_release_execute(body)
 
             m_act = re.match(r"^/api/batch/([^/]+)/([a-z0-9-]+)$", path)
             if m_act:
@@ -496,16 +677,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 if action == "rollback":
                     return self._handle_rollback(ver, body)
                 if action == "reset-draft":
-                    if not self.ctx._dataset_lock.acquire(blocking=False):
+                    ok, blocking = self.ctx._domain_locks.try_acquire("cards_write")
+                    if not ok:
                         return self._send_json(
                             HTTPStatus.CONFLICT,
-                            {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
+                            {"ok": False, "error": self.ctx._domain_locks.conflict_message("cards_write", blocking)},
                         )
                     try:
                         with self.ctx._batch_lock:
                             result = reset_batch_draft(self.ctx.batch_dir(ver), self.ctx.allow_shared_write)
                     finally:
-                        self.ctx._dataset_lock.release()
+                        self.ctx._domain_locks.release("cards_write")
                     return self._send_json(HTTPStatus.OK, {"ok": True, "result": result})
                 if action == "verify-workbook":
                     return self._handle_verify_workbook(ver, body)
@@ -513,6 +695,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     return self._handle_eagle_sync(ver, body)
 
             return self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown route: {path}"})
+        except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+            self._status = None
+            return
         except ValueError as exc:
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
         except Exception as exc:
@@ -560,6 +745,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             ],
         }
         max_sid = max((int(r["share_id"]) for r in shares if r.get("share_id")), default=0)
+        next_token_id = max((int(r["id"]) for r in tokens if str(r.get("id", "")).isdigit()), default=-1) + 1
+        cards_meta = read_cards_metadata(self.ctx.cards_dir)
         return self._send_json(
             HTTPStatus.OK,
             {
@@ -570,8 +757,15 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "log_file": str(self.ctx.log_file),
                 "updates_root": str(self.ctx.updates_root),
                 "initial_version": self.ctx.initial_version,
-                "cards_metadata": read_cards_metadata(self.ctx.cards_dir),
+                "cards_metadata": cards_meta,
+                "cards_version": str((cards_meta or {}).get("game_version") or ""),
+                "db_version": read_runtime_db_version(self.ctx.assets_dir),
                 "props": read_build_props(self.ctx.repo_root),
+                "credentials": get_credentials_status(
+                    repo_root=self.ctx.repo_root,
+                    credentials_file=self.ctx.credentials_file,
+                ),
+                "language_resx_drift": check_language_resx_drift(self.ctx.repo_root, self.ctx.cards_dir),
                 "release_ready": self.ctx.find_app_dir("Release") is not None,
                 "default_workbook_path": self.ctx.find_default_workbook_path(),
                 "character_element_options": CHARACTER_ELEMENT_OPTIONS,
@@ -582,6 +776,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 "snapshot_rules": SNAPSHOT_RULES,
                 "existing_char_count": len(chars),
                 "existing_share_max": max_sid,
+                "existing_token_next_id": next_token_id,
                 "existing_characters": char_shares,
                 "existing_cards": existing_cards,
             },
@@ -623,6 +818,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             "announcement",
             "share_codes",
             "changelog_draft",
+            "patch_notes_draft",
+            "manual_checklist",
             "hints_review",
         )
         draft_content_keys = (
@@ -645,7 +842,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     HTTPStatus.CONFLICT,
                     {"ok": False, "error": "当前批次正在写入 cards/，请等待写入完成后再保存草稿修改。"},
                 )
-            changelog_changed = "changelog_draft" in body and body["changelog_draft"] != batch.get("changelog_draft")
+            changelog_changed = (
+                ("changelog_draft" in body and body["changelog_draft"] != batch.get("changelog_draft"))
+                or ("patch_notes_draft" in body and body["patch_notes_draft"] != batch.get("patch_notes_draft"))
+            )
             for key in editable_keys:
                 if key in body:
                     batch[key] = body[key]
@@ -698,6 +898,23 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         use_ann = bool(body.get("use_announcement", True))
 
         def _work(log_fn):
+            set_prog = getattr(log_fn, "set_progress", lambda data: None)
+            set_prog({"pct": 5, "detail": "准备拉取数据源"})
+
+            def _tracked_log(msg):
+                text = str(msg)
+                if "[1/4]" in text:
+                    set_prog({"pct": 15, "detail": "拉取 Yatta 三语库"})
+                elif "[2/4]" in text:
+                    set_prog({"pct": 35, "detail": "拉取卡牌广场立绘"})
+                elif "[3/4]" in text:
+                    set_prog({"pct": 55, "detail": "拉取 OBC 卡图与衍生卡"})
+                elif "[4/4]" in text:
+                    set_prog({"pct": 72, "detail": "拉取米游社公告"})
+                elif "Downloading " in text:
+                    set_prog({"pct": 88, "detail": "并行下载卡图与头像"})
+                log_fn(msg)
+
             batch = fetch_batch(
                 version=_safe_segment(version, "version"),
                 cards_dir=self.ctx.cards_dir,
@@ -707,9 +924,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 use_cardsquare=use_cs,
                 use_obc=use_obc,
                 use_announcement=use_ann,
-                log_cb=log_fn,
+                log_cb=_tracked_log,
                 batch_lock=self.ctx._batch_lock,
             )
+            set_prog({"pct": 100, "detail": "拉取完成"})
             return {
                 "version": batch["version"],
                 "characters": len(batch["characters"]),
@@ -721,27 +939,41 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         if body.get("sync"):
             res = _work(lambda m: None)
             return self._send_json(HTTPStatus.OK, {"ok": True, "result": res, **self.ctx.load_batch_bundle(version)})
-        job_id = self.ctx.jobs.start(f"fetch {version}", _work)
+        job_id, err_msg = self.ctx.start_domain_job("fetch", f"fetch {version}", _work)
+        if job_id is None:
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
         return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
     def _handle_batch_rescan_obc(self, version, body):
         udir = self.ctx.batch_dir(version)
 
         def _work(log_fn):
+            set_prog = getattr(log_fn, "set_progress", lambda data: None)
+            set_prog({"pct": 15, "detail": "扫描 OBC 图库与衍生卡"})
+
+            def _tracked_log(msg):
+                text = str(msg)
+                if "Downloading " in text or "Enriching " in text:
+                    set_prog({"pct": 70, "detail": "补查词条与下载增量图"})
+                log_fn(msg)
+
             res = rescan_obc_batch(
                 version=_safe_segment(version, "version"),
                 cards_dir=self.ctx.cards_dir,
                 updates_dir=udir,
                 allow_shared_write=self.ctx.allow_shared_write,
-                log_cb=log_fn,
+                log_cb=_tracked_log,
                 batch_lock=self.ctx._batch_lock,
             )
+            set_prog({"pct": 100, "detail": "增量补图完成"})
             return {"added": res["added"], "backfilled": res["backfilled"], "noise_filtered": res["noise_filtered"]}
 
         if body.get("sync"):
             res = _work(lambda m: None)
             return self._send_json(HTTPStatus.OK, {"ok": True, "result": res, **self.ctx.load_batch_bundle(version)})
-        job_id = self.ctx.jobs.start(f"rescan-obc {version}", _work)
+        job_id, err_msg = self.ctx.start_domain_job("fetch", f"rescan-obc {version}", _work)
+        if job_id is None:
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
         return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
     def _handle_enrich_tokens(self, version, body):
@@ -924,22 +1156,32 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
         return self._send_json(HTTPStatus.OK, {"ok": True, "row": new_row, "batch": batch})
 
-    def _encode_test_codes_for_batch(self, batch, key_val=None):
+    def _encode_test_codes_for_batch(self, batch, key_val=None, allow_fallback_only=True):
         shares = read_csv_rows(self.ctx.cards_dir / "generated/share_code.csv")
         fb_chars = [int(r["share_id"]) for r in shares if int(r["is_character"]) == 1]
         fb_actions = [int(r["share_id"]) for r in shares if int(r["is_character"]) == 0]
         new_chars = [int(r["share_id"]) for r in (batch.get("characters") or []) if str(r.get("share_id") or "").strip()]
         new_actions = [int(r["share_id"]) for r in (batch.get("actions") or []) if str(r.get("share_id") or "").strip()]
-        return generate_test_deck_codes(new_chars, new_actions, fb_chars, fb_actions, key=key_val)
+        return generate_test_deck_codes(
+            new_chars,
+            new_actions,
+            fb_chars,
+            fb_actions,
+            key=key_val,
+            allow_fallback_only=allow_fallback_only,
+        )
 
     def _handle_encode_test_codes(self, version, body):
         udir = self.ctx.batch_dir(version)
-        batch = load_batch(udir)
-        if batch is None:
-            return self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Batch not found"})
-        key = body.get("key")
-        key_val = int(key) if key is not None and str(key).strip() != "" else None
-        decks = self._encode_test_codes_for_batch(batch, key_val=key_val)
+        with self.ctx._batch_lock:
+            batch = load_batch(udir)
+            if batch is None:
+                return self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Batch not found"})
+            key = body.get("key")
+            key_val = int(key) if key is not None and str(key).strip() != "" else None
+            decks = self._encode_test_codes_for_batch(batch, key_val=key_val, allow_fallback_only=True)
+            batch["test_decks"] = decks
+            save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
         keys = ", ".join(str(d["key"]) for d in decks)
         self.ctx.log(f"[Test Codes {version}] Generated {len(decks)} deck code(s) (keys: {keys})")
         return self._send_json(HTTPStatus.OK, {"ok": True, "decks": decks})
@@ -1101,6 +1343,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                             "workbook_verified": False,
                             "eagle_synced": False,
                             "packaged": False,
+                            "packaged_mode": "",
                         })
                         save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
                         wf = dict(batch["workflow_state"])
@@ -1123,6 +1366,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         "built": False,
                         "fast_verified": False,
                         "packaged": False,
+                        "packaged_mode": "",
                     })
                     save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
                     wf = dict(batch["workflow_state"])
@@ -1140,35 +1384,37 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         run_fast = bool(body.get("run_fast_verify", False))
 
         def _work(log_fn):
+            set_prog = getattr(log_fn, "set_progress", lambda data: None)
+            set_prog({"pct": 25, "detail": "写入 cards/ 并生成数据库"})
             step_res = self._execute_apply_and_db_step(
                 udir, log_fn, run_db=run_db, run_images=run_images,
             )
             if run_fast:
+                set_prog({"pct": 70, "detail": "冒烟与快速回归"})
                 self.ctx.run_release_smoke_and_fast_verify(log_fn)
                 with self.ctx._batch_lock:
                     batch = load_batch(udir)
                     if batch is not None:
                         batch["workflow_state"]["fast_verified"] = True
                         save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
+            set_prog({"pct": 100, "detail": "写入与建库完成"})
             return {"summary": step_res["summary"], "qq_paste": step_res["qq_paste"]}
 
         if body.get("sync"):
-            if not self.ctx._dataset_lock.acquire(blocking=False):
+            ok, blocking = self.ctx._domain_locks.try_acquire("cards_write")
+            if not ok:
                 return self._send_json(
                     HTTPStatus.CONFLICT,
-                    {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
+                    {"ok": False, "error": self.ctx._domain_locks.conflict_message("cards_write", blocking)},
                 )
             try:
                 res = _work(lambda m: None)
             finally:
-                self.ctx._dataset_lock.release()
+                self.ctx._domain_locks.release("cards_write")
             return self._send_json(HTTPStatus.OK, {"ok": True, "result": res, **self.ctx.load_batch_bundle(version)})
-        job_id = self.ctx.start_exclusive_job(f"apply-and-build {version}", _work)
+        job_id, err_msg = self.ctx.start_domain_job("cards_write", f"apply-and-build {version}", _work)
         if job_id is None:
-            return self._send_json(
-                HTTPStatus.CONFLICT,
-                {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
-            )
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
         return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
     def _handle_run_stage3_pipeline(self, version, body):
@@ -1187,10 +1433,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             set_prog = getattr(log_fn, "set_progress", lambda data: None)
 
             def mark(step_id, status):
+                detail = ""
+                done_count = 0
                 for s in steps:
                     if s["id"] == step_id:
                         s["status"] = status
-                set_prog({"current": step_id, "steps": [dict(s) for s in steps]})
+                    if s["status"] in ("done", "skipped"):
+                        done_count += 1
+                    elif s["status"] == "running":
+                        detail = s["label"]
+                pct = int(done_count * 100 / len(steps))
+                if not detail and done_count < len(steps):
+                    detail = next((s["label"] for s in steps if s["id"] == step_id), "")
+                set_prog({"current": step_id, "pct": pct, "detail": detail, "steps": [dict(s) for s in steps]})
 
             set_prog({"current": "", "steps": [dict(s) for s in steps]})
             with self.ctx._batch_lock:
@@ -1239,6 +1494,32 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     mark("apply_db", "error")
                     raise
 
+            # cards/ writes are finished; downgrade lock to build_pkg so Eagle/QQ can run concurrently.
+            downgrade = getattr(log_fn, "downgrade_lock", None)
+            if callable(downgrade):
+                downgrade("build_pkg")
+
+            def scoped_log(step_id, start_pct, end_pct):
+                def _inner(msg):
+                    log_fn(msg)
+
+                def _sub_prog(data):
+                    if not isinstance(data, dict):
+                        return
+                    sub_pct = data.get("pct")
+                    mapped = start_pct
+                    if isinstance(sub_pct, (int, float)):
+                        mapped = int(start_pct + (end_pct - start_pct) * max(0, min(100, sub_pct)) / 100)
+                    set_prog({
+                        "current": step_id,
+                        "pct": mapped,
+                        "detail": str(data.get("detail") or ""),
+                        "steps": [dict(s) for s in steps],
+                    })
+
+                _inner.set_progress = _sub_prog
+                return _inner
+
             # Step 3: Build Release x64
             if wf.get("built"):
                 mark("build", "skipped")
@@ -1247,7 +1528,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 mark("build", "running")
                 try:
                     log_fn(f"=== [Step 3/5 编译 Release x64 {version}] ===")
-                    self.ctx.run_msbuild(log_fn, configuration="Release")
+                    self.ctx.run_msbuild(scoped_log("build", 40, 60), configuration="Release")
                     with self.ctx._batch_lock:
                         batch = load_batch(udir)
                         batch["workflow_state"]["built"] = True
@@ -1267,7 +1548,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 mark("verify", "running")
                 try:
                     log_fn(f"=== [Step 4/5 冒烟与快速回归 {version}] ===")
-                    verify_res = self.ctx.run_release_smoke_and_fast_verify(log_fn)
+                    verify_res = self.ctx.run_release_smoke_and_fast_verify(scoped_log("verify", 60, 80))
                     with self.ctx._batch_lock:
                         batch = load_batch(udir)
                         batch["workflow_state"]["fast_verified"] = True
@@ -1283,7 +1564,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 log_fn(f"=== [Step 5/5 生成测试卡组分享码 {version}] ===")
                 with self.ctx._batch_lock:
                     batch = load_batch(udir)
-                decks = self._encode_test_codes_for_batch(batch, key_val=None)
+                    decks = self._encode_test_codes_for_batch(batch, key_val=None, allow_fallback_only=True)
+                    batch["test_decks"] = decks
+                    save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
                 keys = ", ".join(str(d["key"]) for d in decks)
                 log_fn(f"Generated {len(decks)} test deck code(s) (keys: {keys})")
                 mark("test_codes", "done")
@@ -1294,31 +1577,30 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return {"decks": decks, "verify": verify_res, "steps": steps}
 
         if body.get("sync"):
-            if not self.ctx._dataset_lock.acquire(blocking=False):
+            ok, blocking = self.ctx._domain_locks.try_acquire("cards_write")
+            if not ok:
                 return self._send_json(
                     HTTPStatus.CONFLICT,
-                    {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
+                    {"ok": False, "error": self.ctx._domain_locks.conflict_message("cards_write", blocking)},
                 )
             try:
                 res = _work(lambda m: None)
             finally:
-                self.ctx._dataset_lock.release()
+                self.ctx._domain_locks.release("cards_write")
             return self._send_json(HTTPStatus.OK, {"ok": True, "result": res, **self.ctx.load_batch_bundle(version)})
-        job_id = self.ctx.start_exclusive_job(f"stage3-pipeline {version}", _work)
+        job_id, err_msg = self.ctx.start_domain_job("cards_write", f"stage3-pipeline {version}", _work)
         if job_id is None:
-            return self._send_json(
-                HTTPStatus.CONFLICT,
-                {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
-            )
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
         return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
     def _handle_rollback(self, version, body):
         udir = self.ctx.batch_dir(version)
         rebuild_db = bool(body.get("rebuild_db", True))
-        if not self.ctx._dataset_lock.acquire(blocking=False):
+        ok, blocking = self.ctx._domain_locks.try_acquire("cards_write")
+        if not ok:
             return self._send_json(
                 HTTPStatus.CONFLICT,
-                {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
+                {"ok": False, "error": self.ctx._domain_locks.conflict_message("cards_write", blocking)},
             )
         lock_handed_off = False
         try:
@@ -1334,7 +1616,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             )
 
             def _work(log_fn):
+                set_prog = getattr(log_fn, "set_progress", lambda data: None)
+                set_prog({"pct": 35, "detail": "重建旧版运行时数据库"})
                 self.ctx.run_db_build(log_fn, build_images=True)
+                set_prog({"pct": 100, "detail": "旧版数据库还原完成"})
                 log_fn("Old runtime database restored in sync with cards/.")
                 return result
 
@@ -1344,7 +1629,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                         try:
                             return _work(log_fn)
                         finally:
-                            self.ctx._dataset_lock.release()
+                            self.ctx._domain_locks.release("cards_write")
 
                     job_id = self.ctx.jobs.start(f"rollback database {version}", _async_work)
                     lock_handed_off = True
@@ -1356,54 +1641,300 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(HTTPStatus.OK, {"ok": True, "result": result, **self.ctx.load_batch_bundle(version)})
         finally:
             if not lock_handed_off:
-                self.ctx._dataset_lock.release()
+                self.ctx._domain_locks.release("cards_write")
 
     def _handle_verify_workbook(self, version, body):
-        udir = self.ctx.batch_dir(version)
-        wb_path_raw = str(body.get("workbook_path") or "").strip()
-        if body.get("data_base64"):
-            b64 = str(body["data_base64"])
-            if "," in b64:
-                b64 = b64.split(",", 1)[1]
-            dest = check_write(udir / "uploaded_cards.xlsx", self.ctx.allow_shared_write)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(base64.b64decode(b64))
-            wb_path = dest
-        elif wb_path_raw:
-            wb_path = Path(wb_path_raw)
-        else:
-            raise ValueError("Provide either workbook_path or uploaded xlsx file data.")
+        ok, blocking = self.ctx._domain_locks.try_acquire("qq_docs")
+        if not ok:
+            return self._send_json(
+                HTTPStatus.CONFLICT,
+                {"ok": False, "error": self.ctx._domain_locks.conflict_message("qq_docs", blocking)},
+            )
+        try:
+            udir = self.ctx.batch_dir(version)
+            wb_path_raw = str(body.get("workbook_path") or "").strip()
+            if body.get("data_base64"):
+                b64 = str(body["data_base64"])
+                if "," in b64:
+                    b64 = b64.split(",", 1)[1]
+                dest = check_write(udir / "uploaded_cards.xlsx", self.ctx.allow_shared_write)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(base64.b64decode(b64))
+                wb_path = dest
+            elif wb_path_raw:
+                wb_path = Path(wb_path_raw)
+            else:
+                wb_path = self.ctx.cards_dir / WORKBOOK_FILENAME
+                if not wb_path.is_file():
+                    raise ValueError(f"未找到默认表格文件：{wb_path}")
 
-        result = verify_workbook(wb_path, self.ctx.cards_dir, scratch_parent=self.ctx.updates_root.parent / "workbook-verify")
-        table_lines = "\n".join(f"  {t.get('table')}: {t.get('status')}" for t in (result.get("tables") or []))
-        self.ctx.log(f"=== [Workbook Verify {version}] ok={result.get('ok')} ===\n{table_lines}")
-        with self.ctx._batch_lock:
-            batch = load_batch(udir)
-            if batch is not None:
-                batch["workflow_state"]["workbook_verified"] = bool(result.get("ok"))
-                save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
-        return self._send_json(HTTPStatus.OK, {"ok": result.get("ok", False), "result": result, "batch": batch})
+            save_local = bool(body.get("save_local_copy", True))
+            save_target = (self.ctx.cards_dir / WORKBOOK_FILENAME) if save_local else None
+            result = verify_workbook(
+                wb_path,
+                self.ctx.cards_dir,
+                scratch_parent=self.ctx.updates_root.parent / "workbook-verify",
+                save_verified_to=save_target,
+                allow_shared_write=self.ctx.allow_shared_write,
+            )
+            table_lines = "\n".join(f"  {t.get('table')}: {t.get('status')}" for t in (result.get("tables") or []))
+            self.ctx.log(
+                f"=== [Workbook Verify {version}] ok={result.get('ok')} saved_local={result.get('saved_local_copy', False)} ===\n"
+                f"{table_lines}"
+            )
+            with self.ctx._batch_lock:
+                batch = load_batch(udir)
+                if batch is not None:
+                    batch["workflow_state"]["workbook_verified"] = bool(result.get("ok"))
+                    save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
+            return self._send_json(HTTPStatus.OK, {"ok": result.get("ok", False), "result": result, "batch": batch})
+        finally:
+            self.ctx._domain_locks.release("qq_docs")
+
+    def _handle_update_props(self, body):
+        props, changed = write_build_props(
+            self.ctx.repo_root,
+            body.get("version_number", ""),
+            body.get("beta_number", ""),
+            body.get("patch_number", "0"),
+            allow_shared_write=self.ctx.allow_shared_write,
+        )
+        batch = None
+        version = str(body.get("version") or "").strip()
+        if changed and version:
+            udir = self.ctx.batch_dir(version)
+            with self.ctx._batch_lock:
+                loaded = load_batch(udir)
+                if loaded is not None:
+                    set_workflow_flags(loaded, {
+                        "built": False,
+                        "fast_verified": False,
+                        "packaged": False,
+                        "packaged_mode": "",
+                        "release_dry_run_ok": False,
+                        "release_published": False,
+                    })
+                    save_batch(udir, loaded, allow_shared_write=self.ctx.allow_shared_write)
+                    batch = loaded
+        self.ctx.log(
+            f"[Build Props] updated={changed} version={props.get('informational_version')} "
+            f"patch={props.get('patch_number')}"
+        )
+        return self._send_json(HTTPStatus.OK, {"ok": True, "changed": changed, "props": props, "batch": batch})
+
+    def _handle_check_remote_version(self, body):
+        from cicd.scripts.publish import check_remote_latest_version, load_tokens as load_release_tokens
+
+        props = read_build_props(self.ctx.repo_root)
+        ver = str(body.get("version_number") if body.get("version_number") is not None else props.get("version_number") or "").strip()
+        beta = str(body.get("beta_number") if body.get("beta_number") is not None else props.get("beta_number") or "").strip()
+        if beta == "0":
+            beta = ""
+        patch = str(body.get("patch_number") if body.get("patch_number") is not None else props.get("patch_number") or "0").strip() or "0"
+        info_ver = f"{ver}-beta{beta}" if beta else ver
+        candidate = {
+            "version_number": ver,
+            "beta_number": beta,
+            "patch_number": patch,
+            "informational_version": info_ver,
+            "tag": f"v{info_ver}" if info_ver else "",
+        }
+        channel = "beta" if beta else "stable"
+        tokens = load_release_tokens(
+            credentials_file=self.ctx.credentials_file,
+            repo_root=self.ctx.repo_root,
+        )
+        res = check_remote_latest_version(
+            channel,
+            candidate,
+            gitee_token=tokens.get("gitee_token", ""),
+            timeout=3,
+        )
+        self.ctx.log(
+            f"[Remote Version Check] channel={channel} local={res.get('local')} "
+            f"remote_latest={res.get('remote_latest') or '-'} ok={res.get('ok')}"
+        )
+        return self._send_json(
+            HTTPStatus.OK,
+            {
+                "ok": True,
+                "remote_ok": bool(res.get("ok")),
+                "channel": channel,
+                "local": res.get("local", ""),
+                "remote_latest": res.get("remote_latest", ""),
+                "remote_repo": res.get("remote_repo", ""),
+                "error": res.get("error", ""),
+                "warnings": res.get("warnings") or [],
+            },
+        )
+
+    def _handle_update_credentials(self, body):
+        updates = body.get("updates") if isinstance(body.get("updates"), dict) else {}
+        clear = body.get("clear") if isinstance(body.get("clear"), list) else []
+        update_local_credentials(
+            updates=updates,
+            clear=clear,
+            repo_root=self.ctx.repo_root,
+            credentials_file=self.ctx.credentials_file,
+            allow_shared_write=self.ctx.allow_shared_write,
+        )
+        updated_keys = sorted(k for k, v in updates.items() if str(v or "").strip())
+        cleared_keys = sorted(str(k) for k in clear)
+        # Never log secret values; log only modified key names.
+        self.ctx.log(f"[Credentials] updated_keys={updated_keys} cleared_keys={cleared_keys}")
+        status = get_credentials_status(
+            repo_root=self.ctx.repo_root,
+            credentials_file=self.ctx.credentials_file,
+        )
+        return self._send_json(HTTPStatus.OK, {"ok": True, **status})
+
+    def _handle_verify_credentials(self, body):
+        res = verify_credentials(
+            repo_root=self.ctx.repo_root,
+            credentials_file=self.ctx.credentials_file,
+        )
+        r = res.get("results") or {}
+        parts = []
+        for label, key in (("github", "GITHUB_TOKEN"), ("gitee", "GITEE_TOKEN"), ("qq_docs", "QQ_DOCS")):
+            item = r.get(key) or {}
+            st = item.get("status", "unknown")
+            if item.get("configured") and not item.get("ok") and item.get("message"):
+                parts.append(f"{label}={st}({item['message']})")
+            else:
+                parts.append(f"{label}={st}")
+        self.ctx.log("[Credentials Verify] " + " ".join(parts))
+        return self._send_json(HTTPStatus.OK, res)
+
+    def _handle_sync_resx_language(self, body):
+        ok, blocking = self.ctx._domain_locks.try_acquire("cards_write")
+        if not ok:
+            return self._send_json(
+                HTTPStatus.CONFLICT,
+                {"ok": False, "error": self.ctx._domain_locks.conflict_message("cards_write", blocking)},
+            )
+        try:
+            res = sync_resx_to_language_csv(
+                self.ctx.repo_root, self.ctx.cards_dir, allow_shared_write=self.ctx.allow_shared_write
+            )
+            drift = check_language_resx_drift(self.ctx.repo_root, self.ctx.cards_dir)
+            self.ctx.log(f"[Language CSV] synced from Lang*.resx: added={res['added']} updated={res['updated']}")
+            return self._send_json(HTTPStatus.OK, {"ok": True, "result": res, "language_resx_drift": drift})
+        finally:
+            self.ctx._domain_locks.release("cards_write")
+
+    def _log_qq_docs_summary(self, version, execute, res):
+        mode = "Sync" if execute else "Diff"
+        if not res.get("configured", True) and res.get("error"):
+            self.ctx.log(f"=== [QQ Docs {mode} {version or '-'}] unconfigured: {res.get('error')} ===")
+            return
+        sheets = res.get("sheets") or {}
+        total_conflicts = res.get("total_conflicts")
+        if total_conflicts is None:
+            total_conflicts = sum(len(s.get("conflicts") or []) for s in sheets.values())
+        lines = [
+            f"=== [QQ Docs {mode} {version or '-'}] ok={res.get('ok')} changes={res.get('has_changes')} "
+            f"appends={res.get('total_appends', 0)} updates={res.get('total_cell_updates', 0)} "
+            f"insertions={res.get('total_insertions', 0)} conflicts={total_conflicts} ==="
+        ]
+        for name, sheet in sheets.items():
+            c_list = sheet.get("conflicts") or []
+            lines.append(
+                f"  [{name}] +{len(sheet.get('appends') or [])} "
+                f"~{len(sheet.get('cell_updates') or [])} "
+                f"ins={len(sheet.get('row_insertions') or [])} conflicts={len(c_list)}"
+            )
+            for item in c_list[:10]:
+                lines.append(f"    [CONFLICT] {item.get('message') or item.get('type')}")
+        if res.get("error"):
+            lines.append(f"  [ERR] {res.get('error')}")
+        self.ctx.log("\n".join(lines))
+
+    def _handle_qq_docs(self, body, execute=False):
+        if execute and not body.get("confirm"):
+            return self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "同步到在线 QQ 文档需要明确确认（confirm=true）。"},
+            )
+        version = str(body.get("version") or "").strip()
+        update_local_xlsx = bool(body.get("update_local_xlsx", True))
+        expected_mod = body.get("expected_modify_time")
+
+        def _work(log_fn):
+            set_prog = getattr(log_fn, "set_progress", lambda data: None)
+            dl_dir = (self.ctx.batch_dir(version) if version else (self.ctx.updates_root / "_qq_docs"))
+            res = sync_qq_docs(
+                cards_dir=self.ctx.cards_dir,
+                repo_root=self.ctx.repo_root,
+                execute=execute,
+                update_local_xlsx=update_local_xlsx,
+                credentials_file=self.ctx.credentials_file,
+                allow_shared_write=self.ctx.allow_shared_write,
+                download_dir=dl_dir,
+                expected_modify_time=expected_mod,
+                log_cb=log_fn,
+                progress_cb=lambda pct, detail: set_prog({"pct": pct, "detail": detail}),
+            )
+            self._log_qq_docs_summary(version, execute, res)
+            auto_verified = (not execute) and res.get("ok") and not res.get("has_conflicts") and not res.get("has_changes")
+            if version and res.get("ok") and (execute or auto_verified):
+                udir = self.ctx.batch_dir(version)
+                with self.ctx._batch_lock:
+                    batch = load_batch(udir)
+                    if batch is not None:
+                        batch["workflow_state"]["workbook_verified"] = True
+                        save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
+            if execute and not res.get("ok"):
+                raise RuntimeError(res.get("error") or "QQ 文档同步或 6 表校验未通过。")
+            return res
+
+        if body.get("sync"):
+            ok, blocking = self.ctx._domain_locks.try_acquire("qq_docs")
+            if not ok:
+                return self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {"ok": False, "error": self.ctx._domain_locks.conflict_message("qq_docs", blocking)},
+                )
+            try:
+                res = _work(lambda m: self.ctx.log(f"[QQ Docs] {m}"))
+            finally:
+                self.ctx._domain_locks.release("qq_docs")
+            return self._send_json(HTTPStatus.OK if res.get("ok") else HTTPStatus.BAD_REQUEST, res)
+        label = f"qq-docs {'sync' if execute else 'diff'} {version or ''}".strip()
+        job_id, err_msg = self.ctx.start_domain_job("qq_docs", label, _work)
+        if job_id is None:
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
+        return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
     def _handle_eagle_sync(self, version, body):
         execute = bool(body.get("execute", False))
         if execute and not body.get("confirm"):
             return self._send_json(
                 HTTPStatus.BAD_REQUEST,
-                {"ok": False, "error": "Explicit confirm=true is required to import items into Eagle."},
+                {"ok": False, "error": "同步到 Eagle 图库需要明确确认（confirm=true）。"},
             )
-        result = plan_and_sync_eagle(self.ctx.cards_dir, execute=execute)
-        self.ctx.log(
-            f"=== [Eagle Sync {version}] execute={execute} ok={result.get('ok')} "
-            f"skipped={result.get('skipped', False)} total_to_add={result.get('total_to_add', 0)} "
-            f"added={result.get('added', 0)} ==="
-        )
-        udir = self.ctx.batch_dir(version)
-        with self.ctx._batch_lock:
-            batch = load_batch(udir)
-            if batch is not None and execute and result.get("ok") and not result.get("skipped"):
-                batch["workflow_state"]["eagle_synced"] = True
-                save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
-        return self._send_json(HTTPStatus.OK, {**result, "batch": batch})
+        ok, blocking = self.ctx._domain_locks.try_acquire("eagle")
+        if not ok:
+            return self._send_json(
+                HTTPStatus.CONFLICT,
+                {"ok": False, "error": self.ctx._domain_locks.conflict_message("eagle", blocking)},
+            )
+        try:
+            result = plan_and_sync_eagle(self.ctx.cards_dir, execute=execute)
+            self.ctx.log(
+                f"=== [Eagle Sync {version}] execute={execute} ok={result.get('ok')} "
+                f"skipped={result.get('skipped', False)} total_to_add={result.get('total_to_add', 0)} "
+                f"added={result.get('added', 0)} ==="
+            )
+            udir = self.ctx.batch_dir(version)
+            with self.ctx._batch_lock:
+                batch = load_batch(udir)
+                zero_missing_pass = (not execute) and result.get("ok") and not result.get("skipped") and int(result.get("total_to_add") or 0) == 0
+                if batch is not None and result.get("ok") and not result.get("skipped") and (execute or zero_missing_pass):
+                    batch["workflow_state"]["eagle_synced"] = True
+                    save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
+            return self._send_json(HTTPStatus.OK, {**result, "batch": batch})
+        finally:
+            self.ctx._domain_locks.release("eagle")
 
     def _handle_ops_build(self, body):
         config = "Debug" if str(body.get("configuration") or "").lower() == "debug" else "Release"
@@ -1422,12 +1953,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                             save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
             return {"configuration": config}
 
-        job_id = self.ctx.start_exclusive_job(f"build {config} x64", _work)
+        job_id, err_msg = self.ctx.start_domain_job("build_pkg", f"build {config} x64", _work)
         if job_id is None:
-            return self._send_json(
-                HTTPStatus.CONFLICT,
-                {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
-            )
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
         return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
     def _handle_ops_verify_fast(self, body):
@@ -1447,24 +1975,53 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return res
 
         if body.get("sync"):
-            if not self.ctx._dataset_lock.acquire(blocking=False):
+            ok, blocking = self.ctx._domain_locks.try_acquire("build_pkg")
+            if not ok:
                 return self._send_json(
                     HTTPStatus.CONFLICT,
-                    {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
+                    {"ok": False, "error": self.ctx._domain_locks.conflict_message("build_pkg", blocking)},
                 )
             try:
                 res = _work(lambda m: None)
             finally:
-                self.ctx._dataset_lock.release()
+                self.ctx._domain_locks.release("build_pkg")
             extra = self.ctx.load_batch_bundle(version) if version else {}
             return self._send_json(HTTPStatus.OK, {"ok": True, "result": res, **(extra or {})})
-        job_id = self.ctx.start_exclusive_job("verify-fast (smoke + fast)", _work)
+        job_id, err_msg = self.ctx.start_domain_job("build_pkg", "verify-fast (smoke + fast)", _work)
         if job_id is None:
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
+        return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
+
+    def _handle_shutdown(self, body):
+        active = self.ctx._domain_locks.active_domains()
+        if active:
             return self._send_json(
                 HTTPStatus.CONFLICT,
-                {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
+                {
+                    "ok": False,
+                    "active_domains": active,
+                    "error": "当前仍有任务正在运行，请等待任务完成后再关闭 Card Studio。",
+                },
             )
-        return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
+        self.ctx.log("[Shutdown] Requested via /api/shutdown")
+        self._send_json(
+            HTTPStatus.OK,
+            {"ok": True, "message": "Card Studio 服务正在关闭..."},
+        )
+        try:
+            self.wfile.flush()
+        except OSError:
+            pass
+        srv = self.server
+
+        def _stop():
+            time.sleep(0.05)
+            try:
+                srv.shutdown()
+            except Exception:
+                pass
+
+        threading.Thread(target=_stop, daemon=True).start()
 
     def _handle_ops_launch(self, body):
         config = str(body.get("configuration") or "Auto")
@@ -1474,75 +2031,172 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.ctx.log(f"[Launch App] {msg}")
             return self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "stderr": msg})
         found_exe = app_dir / "LumiTrackerApp.exe"
-        subprocess.Popen([str(found_exe)], cwd=str(app_dir))
+        popen_kwargs = {
+            "cwd": str(app_dir),
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen([str(found_exe)], **popen_kwargs)
         self.ctx.log(f"[Launch App] Started {found_exe}")
         return self._send_json(HTTPStatus.OK, {"ok": True, "stdout": f"已启动: {found_exe}"})
 
     def _handle_ops_package(self, body):
-        mode = str(body.get("mode") or "patch")
+        mode = "full" if str(body.get("mode") or "patch").lower() == "full" else "patch"
         version = str(body.get("version") or "").strip()
         publish_dir = Path(body.get("publish_dir") or (self.ctx.repo_root / "publish")).resolve()
 
         def _work(log_fn):
-            cmd = [sys.executable, "-B", str(self.ctx.repo_root / "cicd/packaging/package.py"), str(publish_dir)]
-            if mode != "full":
-                cmd.append("skip_full")
-            rc, _ = self.ctx.run_subprocess_logged(cmd, log_fn)
-            if rc != 0:
-                raise RuntimeError(f"package.py failed with exit code {rc}")
+            self.ctx.run_publish_and_package(log_fn, mode=mode, publish_dir=publish_dir)
             if version:
                 udir = self.ctx.batch_dir(version)
                 with self.ctx._batch_lock:
                     batch = load_batch(udir)
-                    if batch is not None and (batch.get("workflow_state") or {}).get("applied"):
-                        batch["workflow_state"]["packaged"] = True
+                    if batch is not None:
+                        set_workflow_flags(batch, {
+                            "built": True,
+                            "packaged": True,
+                            "packaged_mode": mode,
+                            "release_dry_run_ok": False,
+                        })
                         save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
             return {"mode": mode}
 
-        job_id = self.ctx.start_exclusive_job(f"package ({mode})", _work)
+        job_id, err_msg = self.ctx.start_domain_job("build_pkg", f"publish & package ({mode})", _work)
         if job_id is None:
-            return self._send_json(
-                HTTPStatus.CONFLICT,
-                {"ok": False, "error": "已有写入、构建或打包任务正在运行，请等待当前任务完成。"},
-            )
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
         return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
-    def _handle_ops_release_dry_run(self, body):
-        channel = "beta" if str(body.get("channel") or "").lower() == "beta" else "stable"
+    def _prepare_release_command(self, body, execute=False):
+        props = read_build_props(self.ctx.repo_root)
+        raw_channel = str(body.get("channel") or "").strip().lower()
+        if raw_channel in ("beta", "stable"):
+            channel = raw_channel
+        else:
+            channel = "beta" if str(props.get("beta_number") or "").strip() else "stable"
         changelog = str(body.get("changelog") or "")
+        patch_notes = str(body.get("patch_notes") or "")
         version = str(body.get("version") or "").strip()
-        publish_dir = str(body.get("publish_dir") or "").strip()
+        publish_dir = Path(body.get("publish_dir") or (self.ctx.repo_root / "publish")).resolve()
         target_dir = self.ctx.batch_dir(version) if version else (self.ctx.updates_root / "_release")
+
+        patch_num = int(props.get("patch_number") or "0")
+        if patch_num > 0 and patch_notes.strip():
+            patch_md = check_write(publish_dir / f"Patch{patch_num}.md", self.ctx.allow_shared_write)
+            patch_md.parent.mkdir(parents=True, exist_ok=True)
+            patch_md.write_text(patch_notes, encoding="utf-8")
 
         cmd = [
             sys.executable, "-B", "-m", "cicd.scripts.publish",
-            "--channel", channel, "--dry-run", "--json",
+            "--channel", channel,
+            "--publish-dir", str(publish_dir),
+            "--repo-root", str(self.ctx.repo_root),
+            "--credentials-file", str(self.ctx.credentials_file),
         ]
-        if publish_dir:
-            cmd.extend(["--publish-dir", publish_dir])
+        if execute:
+            cmd.extend(["--execute", "--yes"])
+        else:
+            cmd.extend(["--dry-run", "--json"])
+            if body.get("check_remote_version", True):
+                cmd.append("--check-remote-version")
         if changelog.strip():
             cl_file = check_write(target_dir / "changelog_draft.md", self.ctx.allow_shared_write)
             cl_file.parent.mkdir(parents=True, exist_ok=True)
             cl_file.write_text(changelog, encoding="utf-8")
             cmd.extend(["--changelog-file", str(cl_file)])
+        return channel, version, target_dir, props, cmd
 
-        proc = subprocess.run(cmd, cwd=str(self.ctx.repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace")
+    def _handle_ops_release_dry_run(self, body):
+        ok, blocking = self.ctx._domain_locks.try_acquire("build_pkg")
+        if not ok:
+            return self._send_json(
+                HTTPStatus.CONFLICT,
+                {"ok": False, "error": self.ctx._domain_locks.conflict_message("build_pkg", blocking)},
+            )
         try:
-            payload = json.loads(proc.stdout)
-        except json.JSONDecodeError:
-            payload = {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
+            channel, version, target_dir, _, cmd = self._prepare_release_command(body, execute=False)
+            proc = subprocess.run(cmd, cwd=str(self.ctx.repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace")
+            try:
+                payload = json.loads(proc.stdout)
+            except json.JSONDecodeError:
+                payload = {"ok": False, "error": proc.stderr.strip() or proc.stdout.strip()}
 
-        self.ctx.log(
-            f"=== [Release Dry-Run channel={channel} version={version or '-'}] ok={payload.get('ok')} ===\n"
-            + json.dumps(payload, ensure_ascii=False, indent=2)
-        )
-        if version:
-            with self.ctx._batch_lock:
-                batch = load_batch(target_dir)
-                if batch is not None:
-                    batch["workflow_state"]["release_dry_run_ok"] = bool(payload.get("ok"))
-                    save_batch(target_dir, batch, allow_shared_write=self.ctx.allow_shared_write)
-        return self._send_json(HTTPStatus.OK if payload.get("ok") else HTTPStatus.BAD_REQUEST, payload)
+            errors = [str(e) for e in (payload.get("errors") or []) if str(e).strip()]
+            warnings = [str(w) for w in (payload.get("warnings") or []) if str(w).strip()]
+            if not payload.get("ok") and not payload.get("error"):
+                payload["error"] = "；".join(errors) if errors else (proc.stderr.strip() or "发布预演未通过")
+
+            tag = (payload.get("props") or {}).get("tag") or "-"
+            remote_info = payload.get("remote_version_check") or {}
+            remote_latest = remote_info.get("remote_latest") or "-"
+            step_count = len(payload.get("ordered_steps") or [])
+            summary_lines = [
+                f"=== [Release Dry-Run channel={channel} tag={tag} remote_latest={remote_latest} version={version or '-'}] ok={payload.get('ok')} steps={step_count} ==="
+            ]
+            for err in errors:
+                summary_lines.append(f"  [ERR] {err}")
+            for warn in warnings:
+                summary_lines.append(f"  [WARN] {warn}")
+            self.ctx.log("\n".join(summary_lines))
+            if version:
+                with self.ctx._batch_lock:
+                    batch = load_batch(target_dir)
+                    if batch is not None:
+                        batch["workflow_state"]["release_dry_run_ok"] = bool(payload.get("ok"))
+                        save_batch(target_dir, batch, allow_shared_write=self.ctx.allow_shared_write)
+            return self._send_json(HTTPStatus.OK if payload.get("ok") else HTTPStatus.BAD_REQUEST, payload)
+        finally:
+            self.ctx._domain_locks.release("build_pkg")
+
+    def _handle_ops_release_execute(self, body):
+        channel, version, target_dir, props, cmd = self._prepare_release_command(body, execute=True)
+        confirm_tag = str(body.get("confirm_tag") or "").strip()
+        expected_tag = str(props.get("tag") or "").strip()
+        if not expected_tag or confirm_tag != expected_tag:
+            return self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": f"请准确输入待发布 Tag「{expected_tag}」以确认正式上传发布。"},
+            )
+        cl_check = validate_trilingual_changelog(body.get("changelog", ""))
+        if not cl_check.get("ok"):
+            return self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"ok": False, "error": "；".join(cl_check.get("errors") or ["更新日志格式无效"])},
+            )
+
+        def _work(log_fn):
+            set_prog = getattr(log_fn, "set_progress", lambda data: None)
+            set_prog({"pct": 5, "detail": f"准备推送 {expected_tag}"})
+            log_fn(f"=== [Release Execute channel={channel} tag={expected_tag}] ===")
+
+            def _track_release(line):
+                if "[1/4]" in line:
+                    set_prog({"pct": 25, "detail": "上传 GitHub 更新包"})
+                elif "[2/4]" in line:
+                    set_prog({"pct": 50, "detail": "校验 GitHub 资产可达性"})
+                elif "[3/4]" in line:
+                    set_prog({"pct": 75, "detail": f"发布 GitHub {expected_tag}"})
+                elif "[4/4]" in line:
+                    set_prog({"pct": 92, "detail": f"发布 Gitee {expected_tag}"})
+
+            rc, _ = self.ctx.run_subprocess_logged(cmd, log_fn, on_line=_track_release)
+            if rc != 0:
+                raise RuntimeError(f"正式上传发布失败（publish.py 退出码 {rc}），请查看实时日志。")
+            set_prog({"pct": 100, "detail": f"已发布 {expected_tag}"})
+            if version:
+                with self.ctx._batch_lock:
+                    batch = load_batch(target_dir)
+                    if batch is not None:
+                        set_workflow_flags(batch, {"release_dry_run_ok": True, "release_published": True})
+                        save_batch(target_dir, batch, allow_shared_write=self.ctx.allow_shared_write)
+            return {"channel": channel, "tag": expected_tag}
+
+        job_id, err_msg = self.ctx.start_domain_job("build_pkg", f"release {channel} {expected_tag}", _work)
+        if job_id is None:
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
+        return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
 
 def create_studio_server(
@@ -1557,6 +2211,7 @@ def create_studio_server(
     logs_dir=None,
     instance_file=None,
     opener=None,
+    credentials_file=None,
 ):
     ctx = StudioContext(
         repo_root=repo_root,
@@ -1568,6 +2223,7 @@ def create_studio_server(
         logs_dir=logs_dir,
         instance_file=instance_file,
         opener=opener,
+        credentials_file=credentials_file,
     )
     server = StudioHTTPServer((host, port), StudioRequestHandler, ctx)
     try:
@@ -1605,7 +2261,7 @@ def run_studio_server(
     if reuse:
         existing_url = find_running_instance(instance_file, repo_root)
         if existing_url:
-            print(f"Reusing LumiTracker Card Studio at {existing_url}")
+            print(f"检测到 LumiTracker Card Studio 已在运行，直接复用：{existing_url}")
             if open_browser:
                 webbrowser.open(existing_url)
             return
@@ -1626,9 +2282,10 @@ def run_studio_server(
                 raise
     actual_host, actual_port = server.server_address
     url = f"http://{actual_host}:{actual_port}/"
-    print(f"LumiTracker Card Studio running at {url}")
-    print(f"  cards_dir: {server.studio_ctx.cards_dir}")
-    print("  Press Ctrl+C to stop.")
+    print(f"LumiTracker Card Studio 已启动：{url}")
+    print(f"  卡库目录：{server.studio_ctx.cards_dir}")
+    print(f"  日志文件：{server.studio_ctx.log_file}")
+    print("  提示：所有运行日志请查看网页底部「实时运行日志」或上述日志文件；按 Ctrl+C 停止服务。")
     try:
         if reuse:
             save_json_atomic(instance_file, {
@@ -1639,7 +2296,7 @@ def run_studio_server(
             webbrowser.open(url)
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nShutting down LumiTracker Card Studio...")
+        print("\n正在关闭 LumiTracker Card Studio...")
     finally:
         server.server_close()
         if reuse:

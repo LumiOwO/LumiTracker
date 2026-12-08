@@ -11,7 +11,10 @@ import traceback
 import uuid
 from pathlib import Path
 
-from ..batch import utc_now_iso
+from ..batch import load_json_file, utc_now_iso
+from ..rules import check_write
+
+VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 
 
 def read_build_props(repo_root):
@@ -31,21 +34,81 @@ def read_build_props(repo_root):
     ver = result["version_number"]
     beta = result["beta_number"]
     result["informational_version"] = f"{ver}-beta{beta}" if beta else ver
+    result["tag"] = f"v{result['informational_version']}" if result["informational_version"] else ""
     return result
+
+
+def write_build_props(repo_root, version_number, beta_number="", patch_number="0", allow_shared_write=False):
+    """Validate AppVersion bit ranges and update VersionNumber/BetaNumber/PatchNumber in-place."""
+    ver = str(version_number or "").strip()
+    beta = str(beta_number if beta_number is not None else "").strip()
+    patch = str(patch_number if patch_number is not None else "0").strip() or "0"
+
+    m = VERSION_RE.fullmatch(ver)
+    if not m:
+        raise ValueError("版本号格式无效，应为 Major.Minor.Build（如 1.4.0）。")
+    major, minor, build = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if not (0 <= major <= 7 and 0 <= minor <= 31 and 0 <= build <= 255):
+        raise ValueError("版本号超出 AppVersion 位宽限制（Major 0..7, Minor 0..31, Build 0..255）。")
+    if beta != "":
+        if not beta.isdigit():
+            raise ValueError("Beta 版本号须留空、为 0（正式版）或 1..255 的整数。")
+        beta_int = int(beta)
+        if beta_int == 0:
+            beta = ""
+        elif not (1 <= beta_int <= 255):
+            raise ValueError("Beta 版本号须留空、为 0（正式版）或 1..255 的整数。")
+        else:
+            beta = str(beta_int)
+    if not patch.isdigit() or not (0 <= int(patch) <= 255):
+        raise ValueError("Patch 版本号须为 0..255 的整数。")
+    patch = str(int(patch))
+
+    props_path = check_write(Path(repo_root) / "Directory.Build.props", allow_shared_write=allow_shared_write)
+    if not props_path.is_file():
+        raise FileNotFoundError(f"未找到版本配置文件 Directory.Build.props：{props_path}")
+    raw = props_path.read_bytes().decode("utf-8")
+    updated = raw
+    for tag, value in (("VersionNumber", ver), ("BetaNumber", beta), ("PatchNumber", patch)):
+        pattern = rf"(<{tag}>)(.*?)(</{tag}>)"
+        if not re.search(pattern, updated):
+            raise ValueError(f"Directory.Build.props 缺少 <{tag}> 字段。")
+        updated = re.sub(pattern, rf"\g<1>{value}\g<3>", updated, count=1)
+
+    changed = updated != raw
+    if changed:
+        tmp = props_path.with_name(f".{props_path.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(updated.encode("utf-8"))
+            os.replace(tmp, props_path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    return read_build_props(repo_root), changed
+
+
+def read_runtime_db_version(assets_dir):
+    db_path = Path(assets_dir) / "database/db.json"
+    if not db_path.is_file():
+        return ""
+    try:
+        data = load_json_file(db_path, default={})
+        return str(data.get("game_version") or "").strip() if isinstance(data, dict) else ""
+    except (OSError, ValueError):
+        return ""
 
 
 def validate_trilingual_changelog(text):
     """Validate LumiTracker's 3-language changelog separator rule (exactly two '----------' lines)."""
     raw = str(text or "").replace("\r\n", "\n").strip()
     if not raw:
-        return {"ok": False, "sections": 0, "errors": ["Changelog is empty."]}
+        return {"ok": False, "sections": 0, "errors": ["尚未填写更新日志。"]}
     sep_count = len(re.findall(r"(?m)^----------\s*$", raw))
     parts = [p.strip() for p in re.split(r"(?m)^----------\s*$", raw)]
     errors = []
     if sep_count != 2:
-        errors.append(f"Expected exactly 2 '----------' separator lines (en-US / zh-HANS / ja-JP), found {sep_count}.")
+        errors.append(f"更新日志须包含恰好 2 条独立分隔线 '----------'（依次为简体中文 / 英语 / 日语），当前检测到 {sep_count} 条。")
     if any(not p for p in parts):
-        errors.append("One or more language sections are empty.")
+        errors.append("更新日志存在空白语种段落，请补全简体中文、英语与日语三段内容。")
     return {"ok": not errors, "sections": len(parts), "separator_count": sep_count, "errors": errors}
 
 
@@ -105,7 +168,7 @@ class JobManager:
         thread.start()
         return job_id
 
-    def get(self, job_id):
+    def get(self, job_id, include_logs=True):
         with self._lock:
             rec = self._jobs.get(job_id)
             if rec is None:
@@ -116,7 +179,7 @@ class JobManager:
                 "status": rec["status"],
                 "started_at": rec["started_at"],
                 "finished_at": rec["finished_at"],
-                "logs": list(rec["logs"]),
+                "logs": list(rec["logs"]) if include_logs else [],
                 "progress": rec["progress"],
                 "result": rec["result"],
                 "error": rec["error"],
@@ -139,12 +202,18 @@ class JobManager:
             ]
 
 
-def run_subprocess_logged(cmd, log_fn, cwd, env=None, timeout=None):
+TQDM_LINE_RE = re.compile(r"^\s*(\d{1,3})%\|.*\|")
+
+
+def run_subprocess_logged(cmd, log_fn, cwd, env=None, timeout=None, on_line=None):
     log_fn("$ " + " ".join(str(c) for c in cmd))
+    merged_env = dict(os.environ if env is None else env)
+    merged_env.setdefault("PYTHONIOENCODING", "utf-8")
+    merged_env.setdefault("PYTHONUTF8", "1")
     proc = subprocess.Popen(
         [str(c) for c in cmd],
         cwd=str(cwd),
-        env=env,
+        env=merged_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -159,6 +228,15 @@ def run_subprocess_logged(cmd, log_fn, cwd, env=None, timeout=None):
             for line in proc.stdout:
                 text = line.rstrip("\r\n")
                 lines.append(text)
+                if on_line is not None:
+                    try:
+                        on_line(text)
+                    except Exception:
+                        pass
+                # Suppress noisy intermediate tqdm redraw bars in studio.log while keeping 100% summaries.
+                m_tqdm = TQDM_LINE_RE.match(text)
+                if m_tqdm and int(m_tqdm.group(1)) < 100:
+                    continue
                 log_fn(text)
         except (OSError, ValueError):
             pass
@@ -192,8 +270,8 @@ def run_subprocess_logged(cmd, log_fn, cwd, env=None, timeout=None):
             except subprocess.TimeoutExpired:
                 pass
             reader.join(timeout=2)
-            log_fn(f"[timeout after {timeout}s]")
-            raise RuntimeError(f"Command timed out after {timeout}s: {cmd[0]}")
+            log_fn(f"[超时 {timeout}s]")
+            raise RuntimeError(f"子进程执行超时（{timeout}s）：{cmd[0]}")
         reader.join(timeout=5)
     finally:
         try:
@@ -207,10 +285,15 @@ def run_subprocess_logged(cmd, log_fn, cwd, env=None, timeout=None):
 def find_app_dir(repo_root, configuration="Auto"):
     cfg_norm = str(configuration or "Auto").lower()
     configs = ["Debug"] if cfg_norm == "debug" else (["Release"] if cfg_norm == "release" else ["Release", "Debug"])
+    expected_info_ver = str(read_build_props(repo_root).get("informational_version") or "").strip()
     for cfg in configs:
         cfg_root = Path(repo_root) / "bin" / "x64" / cfg
         if not cfg_root.is_dir():
             continue
+        if expected_info_ver:
+            exact = cfg_root / f"LumiTrackerApp-{expected_info_ver}"
+            if exact.is_dir() and (exact / "LumiTrackerApp.exe").is_file():
+                return exact
         app_dirs = sorted(
             (p for p in cfg_root.glob("LumiTrackerApp-*") if p.is_dir()),
             key=lambda p: p.stat().st_mtime,
@@ -248,18 +331,66 @@ def run_db_build(ctx, log_fn, build_images=True):
         cmd.append("--allow-shared-write")
     rc, _ = ctx.run_subprocess_logged(cmd, log_fn)
     if rc != 0:
-        raise RuntimeError(f"build_database.py failed with exit code {rc}")
+        raise RuntimeError(f"数据库构建失败（build_database.py 退出码 {rc}）。")
 
 
 def run_msbuild(ctx, log_fn, configuration="Release"):
+    set_prog = getattr(log_fn, "set_progress", lambda data: None)
+    set_prog({"pct": 10, "detail": f"准备编译 {configuration} x64"})
     cmd = [
         "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(ctx.repo_root / "cicd/scripts/build.ps1"),
         "-Action", "Build", "-Configuration", configuration,
     ]
-    rc, _ = ctx.run_subprocess_logged(cmd, log_fn)
+    built_projects = set()
+
+    def _track_build(line):
+        m = re.search(r"->\s+.*[\\/](LumiTracker[^\\/]*?\.(?:dll|exe))\s*$", line, re.IGNORECASE)
+        if m:
+            proj = m.group(1)
+            built_projects.add(proj.lower())
+            set_prog({"pct": min(92, 15 + len(built_projects) * 11), "detail": f"已编译 {proj}"})
+        elif "Build succeeded." in line:
+            set_prog({"pct": 98, "detail": "编译完成"})
+
+    rc, _ = ctx.run_subprocess_logged(cmd, log_fn, on_line=_track_build)
     if rc != 0:
-        raise RuntimeError(f"MSBuild {configuration} x64 failed with exit code {rc}")
+        raise RuntimeError(f"MSBuild 编译 {configuration} x64 失败（退出码 {rc}）。")
+    set_prog({"pct": 100, "detail": f"{configuration} x64 编译完成"})
+
+
+def run_publish_and_package(ctx, log_fn, mode="patch", publish_dir=None):
+    pkg_mode = "full" if str(mode).lower() == "full" else "patch"
+    set_prog = getattr(log_fn, "set_progress", lambda data: None)
+    set_prog({"pct": 5, "detail": "编译 Release x64"})
+    cmd = [
+        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", str(ctx.repo_root / "cicd/scripts/build.ps1"),
+        "-Action", "Publish",
+        "-Configuration", "Release",
+        "-PackageMode", pkg_mode,
+    ]
+    if publish_dir:
+        cmd.extend(["-PublishDir", str(Path(publish_dir).resolve())])
+
+    def _track_line(line):
+        if "Preparing publish staging" in line:
+            set_prog({"pct": 20, "detail": "清理与准备 publish 目录"})
+        elif "Publishing LumiTracker + OB" in line:
+            set_prog({"pct": 35, "detail": "发布 Main 与 OB 程序"})
+        elif "Validating staged release protocol" in line:
+            set_prog({"pct": 50, "detail": "校验发布结构与冒烟"})
+        elif "Checking Package-Python" in line or "Packaging Package-Assets" in line or "Packaging Package-Patch" in line:
+            set_prog({"pct": 65 if pkg_mode == "full" else 78, "detail": "压缩更新包"})
+        elif "Packaging Full App" in line:
+            set_prog({"pct": 80, "detail": "生成便携版 .7z"})
+        elif "Creating setup files" in line or "Running InnoSetup" in line:
+            set_prog({"pct": 92, "detail": "编译 Inno 安装包"})
+
+    rc, _ = ctx.run_subprocess_logged(cmd, log_fn, on_line=_track_line)
+    if rc != 0:
+        raise RuntimeError(f"发布打包（{'完整包' if pkg_mode == 'full' else '补丁包'}）失败（退出码 {rc}）。")
+    set_prog({"pct": 100, "detail": "打包完成"})
 
 
 def run_release_smoke(ctx, log_fn):
@@ -268,6 +399,7 @@ def run_release_smoke(ctx, log_fn):
     if app_dir is None:
         raise RuntimeError("未在 bin/x64/Release/ 下找到已编译程序，请先执行「编译 Release x64」。")
 
+    log_fn("[Smoke] 注：LumiTrackerApp 资源冒烟包含 GameWatcher 异常退出恢复自测，期间预期出现退出测试日志，exit 0 即正常通过。")
     smoke_base = ctx.repo_root / "agent/temp/smoke-resources"
     smoke_root = smoke_base / uuid.uuid4().hex
     smoke_root.mkdir(parents=True, exist_ok=True)
@@ -275,7 +407,7 @@ def run_release_smoke(ctx, log_fn):
         for exe_name in ("LumiTrackerApp.exe", "LumiTrackerOB.exe"):
             exe_path = app_dir / exe_name
             if not exe_path.is_file():
-                raise RuntimeError(f"Missing Release executable: {exe_path}")
+                raise RuntimeError(f"缺少 Release 可执行文件：{exe_path}")
             env = dict(os.environ)
             env["LUMITRACKER_DATA_ROOT"] = str(smoke_root / exe_name)
             env["LUMITRACKER_INSTANCE_ID"] = uuid.uuid4().hex
@@ -287,7 +419,7 @@ def run_release_smoke(ctx, log_fn):
                 timeout=60,
             )
             if rc != 0:
-                raise RuntimeError(f"Release {exe_name} --smoke-resources exited {rc}")
+                raise RuntimeError(f"Release {exe_name} 资源冒烟失败（退出码 {rc}）。")
             log_fn(f"Release {exe_name} --smoke-resources: PASS")
     finally:
         shutil.rmtree(smoke_root, ignore_errors=True)
@@ -299,21 +431,41 @@ def run_fast_verify(ctx, log_fn):
     exe = str(bundled if bundled.is_file() else sys.executable)
     pipeline_script = ctx.repo_root / "src/LumiTracker.Watcher/watcher/test/run_pipeline.py"
     if not pipeline_script.is_file():
-        raise RuntimeError(f"Missing pipeline runner: {pipeline_script}")
+        raise RuntimeError(f"未找到离线识别回归脚本：{pipeline_script}")
     pack_path = ctx.cards_dir / "testcases/pack.json"
     if not pack_path.is_file():
         raise RuntimeError(f"未找到离线识别测试集: {pack_path}")
 
     base_cmd = [exe, "-E", "-B", str(pipeline_script)]
     pack_args = ["--pack", str(pack_path)] if ctx.cards_dir != (ctx.repo_root / "cards").resolve() else []
-    rc, _ = ctx.run_subprocess_logged(base_cmd + ["validate", "--all"] + pack_args, log_fn)
-    if rc != 0:
-        raise RuntimeError(f"run_pipeline.py validate --all failed with exit code {rc}")
+    val_cmd = base_cmd + ["validate", "--all"] + pack_args
+    log_fn("$ " + " ".join(str(c) for c in val_cmd))
+    env = dict(os.environ)
+    env["PYTHONIOENCODING"] = "utf-8"
+    val_proc = subprocess.run(
+        val_cmd,
+        cwd=str(ctx.repo_root),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    val_err_lines = [ln.rstrip("\r\n") for ln in (val_proc.stderr or "").splitlines() if ln.strip()]
+    if val_proc.returncode != 0:
+        for ln in val_err_lines:
+            log_fn(ln)
+        if (val_proc.stdout or "").strip():
+            log_fn(val_proc.stdout.strip())
+        log_fn(f"[exit {val_proc.returncode}]")
+        raise RuntimeError(f"测试集结构校验失败（run_pipeline.py validate --all 退出码 {val_proc.returncode}）。")
+    for ln in val_err_lines:
+        if ln.startswith("Summary:") or "FAIL" in ln or "ERROR" in ln:
+            log_fn(ln)
+    log_fn("[exit 0]")
 
     run_cmd = base_cmd + ["run", "--suite", "fast"] + pack_args
     log_fn("$ " + " ".join(str(c) for c in run_cmd))
-    env = dict(os.environ)
-    env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.Popen(
         run_cmd,
         cwd=str(ctx.repo_root),
@@ -336,26 +488,33 @@ def run_fast_verify(ctx, log_fn):
         log_fn(line.rstrip("\r\n"))
     reader.join()
     rc = proc.wait()
-    log_fn(f"[exit {rc}]")
+    if rc == 3:
+        log_fn("[exit 3]（含预期 OBSERVED/XFAIL，无失败用例）")
+    else:
+        log_fn(f"[exit {rc}]")
     if rc not in (0, 3):
-        raise RuntimeError(f"Fast regression suite exited with code {rc}")
+        raise RuntimeError(f"离线识别快速回归失败（退出码 {rc}）。")
     raw_json = "".join(stdout_chunks).strip()
     try:
         report = json.loads(raw_json)
     except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Fast regression returned invalid JSON report: {exc}") from exc
+        raise RuntimeError(f"离线识别回归输出了无效 JSON 报告：{exc}") from exc
     results = report.get("results") or []
     if not results:
-        raise RuntimeError("Fast regression suite produced zero results.")
+        raise RuntimeError("离线识别快速回归未返回任何用例结果。")
     disallowed = [r for r in results if r.get("status") not in ("PASS", "XFAIL", "OBSERVED")]
     if disallowed:
         summary = ", ".join(f"{r.get('id')}={r.get('status')}" for r in disallowed)
-        raise RuntimeError(f"Fast regression reported disallowed statuses: {summary}")
+        raise RuntimeError(f"离线识别快速回归存在未通过用例：{summary}")
     log_fn(f"Fast regression PASS ({len(results)} cases, report={report.get('run_dir', '')})")
     return {"fast_cases": len(results), "summary": report.get("summary", {})}
 
 
 def run_release_smoke_and_fast_verify(ctx, log_fn):
+    set_prog = getattr(log_fn, "set_progress", lambda data: None)
+    set_prog({"pct": 20, "detail": "客户端资源冒烟 (Release x64)"})
     run_release_smoke(ctx, log_fn)
+    set_prog({"pct": 55, "detail": "离线识别快速回归 (fast)"})
     fast_res = run_fast_verify(ctx, log_fn)
+    set_prog({"pct": 100, "detail": "冒烟与快速回归通过"})
     return {"smoke": "PASS", **fast_res}

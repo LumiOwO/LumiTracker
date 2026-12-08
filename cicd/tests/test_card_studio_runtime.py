@@ -21,7 +21,11 @@ from cicd.card_studio import DEFAULT_INSTANCE_FILE, DEFAULT_LOGS_DIR, DEFAULT_UP
 from cicd.card_studio import batch as batch_mod, cli
 from cicd.card_studio.sources import yatta
 from cicd.card_studio.web import server
-from cicd.card_studio.web.instance import find_running_instance, preferred_port_for_repo
+from cicd.card_studio.web.instance import (
+    find_running_instance,
+    preferred_port_for_repo,
+    stop_running_instance,
+)
 from cicd.card_studio.web.logging_utils import MAX_ARCHIVED_LOGS, StudioLogger
 from agent.scripts.patch_context import build_agent_context
 
@@ -260,9 +264,49 @@ class StudioRuntimeTests(unittest.TestCase):
         with mock.patch.object(server, "create_studio_server", side_effect=AssertionError("duplicate server")):
             with mock.patch.object(server.webbrowser, "open") as opened, contextlib.redirect_stdout(io.StringIO()) as output:
                 server.run_studio_server(repo_root=self.root, instance_file=lock)
-        self.assertIn("Reusing", output.getvalue())
+        self.assertIn("直接复用", output.getvalue())
         opened.assert_called_once_with(self.url + "/")
         self.assertEqual(httpd.studio_ctx.log_file.read_bytes(), before)
+
+    def test_api_shutdown_conflict_and_cli_stop(self):
+        httpd = self.start_server()
+        lock = self.root / "instance.json"
+        batch_mod.save_json_atomic(lock, {"port": httpd.server_port, "pid": os.getpid()})
+
+        # Active domain lock blocks /api/shutdown with HTTP 409.
+        ok, _ = httpd.studio_ctx._domain_locks.try_acquire("cards_write")
+        self.assertTrue(ok)
+        try:
+            busy_res = stop_running_instance(lock, self.root)
+            self.assertFalse(busy_res["ok"])
+            self.assertEqual(busy_res.get("status"), 409)
+            self.assertTrue(busy_res["was_running"])
+            self.assertFalse(busy_res["stopped"])
+            self.assertEqual(find_running_instance(lock, self.root), self.url + "/")
+        finally:
+            httpd.studio_ctx._domain_locks.release("cards_write")
+
+        # Idle instance shuts down cleanly via POST /api/shutdown.
+        stop_res = stop_running_instance(lock, self.root)
+        self.assertTrue(stop_res["ok"])
+        self.assertTrue(stop_res["was_running"])
+        self.assertTrue(stop_res["stopped"])
+        self.assertIsNone(find_running_instance(lock, self.root))
+
+        # Second stop is an idempotent no-op.
+        stop_again = stop_running_instance(lock, self.root)
+        self.assertTrue(stop_again["ok"])
+        self.assertFalse(stop_again["was_running"])
+        self.assertFalse(stop_again["stopped"])
+
+        # CLI entrypoint without --instance-file must resolve studio_runtime_dir without NameError.
+        buf_stop = io.StringIO()
+        with contextlib.redirect_stdout(buf_stop):
+            rc_stop = cli.main(["studio-stop", "--repo-root", str(self.root), "--json"])
+        self.assertEqual(rc_stop, 0)
+        stop_json = json.loads(buf_stop.getvalue())
+        self.assertTrue(stop_json["ok"])
+        self.assertFalse(stop_json["was_running"])
 
     def test_stale_instance_fallback_ephemeral_bypass_and_owned_cleanup(self):
         lock = self.root / "instance.json"
@@ -381,6 +425,10 @@ class StudioRuntimeTests(unittest.TestCase):
                        "AI 核对建议", "整组采纳", "整组拒绝", "⚠ 风险提醒", "alert-ack-btn", "renderStage2Nav", "handleFieldKeydown", "missing-image dropzone", "input[type=\"checkbox\"]:checked",
                        "width: 100vw", "height: 100vh", "overflow: hidden",
                        'id="btnOnlyNewCards"', "只显示新卡", "window.reorderShareSlots",
+                       "window.reorderTokenCandidate", "window.moveTokenCandidate",
+                       'id="btnMoveTokenUp"', 'id="btnMoveTokenDown"', "token-draggable",
+                       "window.reorderActionOrder", "window.moveActionOrder", "function getSortedActionEntries(",
+                       'id="btnMoveActionUp"', 'id="btnMoveActionDown"', "action-draggable",
                        "window.resetShareOrder", "window.clearShareCodes", "window.removeShareCode",
                        "window.copyShareCode", "window.submitShareCodeInput", "window.toggleOnlyNewCards",
                        "ordered_new_char_sids", "ordered_new_action_sids", "sortedActionIndices",
@@ -391,25 +439,45 @@ class StudioRuntimeTests(unittest.TestCase):
                        "--card-w: clamp(210px, min(15.5vw, 24vh), 300px)", "height: 46px",
                        "left: 2.8571%; width: 94.2857%; height: 20.8333%", "stage.clientHeight || 360",
                        'id="stage-3"', 'id="saveStatus"', 'id="btnUndoDraft"', 'max-width: 820px',
-                       'id="btnRunAllPipeline"', 'id="s3Stepper"', 'id="btnOpsVerifyFast"',
-                       'id="s3BuildReadyPill"', 'id="releaseDryRunSummary"', 'id="btnClearLogs"',
+                       'id="btnRunAllPipeline"', 'id="btnOpsVerifyFast"',
+                       'id="releaseDryRunSummary"', 'id="btnClearLogs"', 'id="logBarChevron"',
+                       'id="globalTaskText"', 'id="globalTaskMeter"', 'id="globalTaskBar"', 'id="globalTaskPct"',
+                       'id="taskPillWrap"', 'id="globalTaskMore"', 'id="taskListPopover"',
+                       'id="propsDraftStatus"', 'id="btnConfirmArtifacts"', 'id="btnConfirmPatches"',
+                       'id="s2ChecklistCard"', 'id="s2ChecklistFlow"', 'class="s2-center-col"',
+                       'id="btnShutdownStudio"', 'id="disconnectBannerText"', "/api/shutdown",
+                       "function shutdownStudioServer(",
+                       "function computeStage2ChecklistItems(", "function getMissingStage2Checklist(",
+                       "window.toggleStage2Check", "window.jumpStage2Check",
+                       'button.danger-solid', '.alert.info', 'button.tonal.is-done', '.global-task-track',
                        'id="logBarResize"', 'id="qqModHints"', "function svgIcon(",
                        "function classifyLogLine(", "function getStage2ShareCodes(",
+                       "function isDomainBusy(", "function ensurePropsReadyBeforeAction(",
+                       "function formatCardVersionSummary(", "≠ 运行库",
                        "function formatArtifactInsertion(", "正在拉取数据..."):
             self.assertIn(marker, combined)
         self.assertNotIn("data-font-size=", combined)
         self.assertIsNone(re.search(r"[✓√✔✕⏸]", combined), "Raw text checkmark/cross/pause glyphs must be replaced with SVG icons")
         top_nav = js_bundle.split("let navHtml = state.reviewHints", 1)[1].split("if (chars.length)", 1)[0]
         self.assertNotIn('class="nav-sub"', top_nav)
-        for removed in ("aiReviewModal", "btnAiReview", "待裁剪视觉卡", "tier1Actions", "btnHintsPill", "s2HintsBanner", "fetchGameVersion", "chkApplySids", "centerSnapNum", "btnGotoS2", "btnGotoS3", "btnModeDetail", "chkShowShareAnchors", "chkOnlyNewCards", "share-slot-controls", "const I18N", "stage34.js", "stage4.js", "dryRunReport", "releaseDryRunBox", "btnRerollTestCodes", "chkRunFastVerify", "chkRollbackDb", "chkEagleConfirm", 'id="stage-4"', 'id="s4Badge"', 'id="s4WorkbookPill"', 'id="s4EaglePill"', 'id="s4PkgPill"', 'id="qqPreviewBox"', "stage-pinned", "SHA-256"):
+        for removed in ("aiReviewModal", "btnAiReview", "待裁剪视觉卡", "tier1Actions", "btnHintsPill", "s2HintsBanner", "fetchGameVersion", "chkApplySids", "centerSnapNum", "btnGotoS2", "btnGotoS3", "btnModeDetail", "chkShowShareAnchors", "chkOnlyNewCards", "share-slot-controls", "const I18N", "stage34.js", "stage4.js", "dryRunReport", "releaseDryRunBox", "btnRerollTestCodes", "chkRunFastVerify", "chkRollbackDb", "chkEagleConfirm", 'id="stage-4"', 'id="s4Badge"', 'id="s4WorkbookPill"', 'id="s4EaglePill"', 'id="s4PkgPill"', 'id="qqPreviewBox"', "stage-pinned", "SHA-256", 'id="s3Stepper"', 'id="s3PipelinePill"', 'id="s3BuildReadyPill"', 'id="s3EaglePill"', 'id="s3PkgPill"', 'id="changelogBadge"', 'id="s3CredPills"', 'id="s3QqCredPill"', 'id="s3WorkbookPill"', 'id="logBarHint"', 'id="btnSaveProps"', "三语分隔符 ----------"):
             self.assertNotIn(removed, combined)
-        # Verify Stage 3 rebalanced column placement: Eagle on left, Packaging/Release above QQ Sync on right.
+        # Verify Stage 2 global checklist sits inside .s2-center-col above .pane.s2-center.
+        s2_html = html.split('id="stage-2"')[1].split("</section>")[0]
+        self.assertIn('class="s2-center-col"', s2_html)
+        self.assertLess(s2_html.index('class="s2-center-col"'), s2_html.index('id="s2ChecklistCard"'))
+        self.assertLess(s2_html.index('id="s2ChecklistCard"'), s2_html.index('class="pane s2-center"'))
+        # Verify Stage 3 rebalanced column placement: App Version & Eagle on left, Packaging/Release above QQ Sync on right.
         s3_cols = html.split('id="stage-3"')[1].split("</section>")[0].split('<div class="pane s3-col">')
         self.assertEqual(len(s3_cols), 3)
         left_col, right_col = s3_cols[1], s3_cols[2]
+        self.assertIn('id="propVersionInput"', left_col)
+        self.assertIn('id="propsDraftStatus"', left_col)
+        self.assertNotIn('id="propVersionInput"', right_col)
         self.assertIn('id="btnRunAllPipeline"', left_col)
         self.assertIn('id="testCodesBox"', left_col)
         self.assertIn('id="btnEagleSync"', left_col)
+        self.assertLess(left_col.index('id="propVersionInput"'), left_col.index('id="btnRunAllPipeline"'))
         self.assertLess(left_col.index('id="btnRunAllPipeline"'), left_col.index('id="testCodesBox"'))
         self.assertLess(left_col.index('id="testCodesBox"'), left_col.index('id="btnEagleSync"'))
         self.assertIn('id="btnReleaseDryRun"', right_col)
@@ -443,6 +511,10 @@ class StudioRuntimeTests(unittest.TestCase):
         self.assertIn("border-radius: 99px", rule("*::-webkit-scrollbar-thumb"))
         self.assertIn("background: transparent", rule("*::-webkit-scrollbar-corner"))
         self.assertIn("inset 0 1px 0", rule("button.primary"))
+        self.assertNotIn("filter: brightness", rule("button.primary:hover:not(:disabled)"))
+        self.assertNotIn("max-width: 280px", rule(".global-task-pill"))
+        self.assertNotIn("text-overflow: ellipsis", rule(".global-task-text"))
+        self.assertIn("contain: layout style", rule(".pane"))
         self.assertNotIn("vertical-align: -3px", css)
         self.assertIn("border-radius: 5px", rule(".pill"))
         self.assertIn("height: 20px", rule(".count-badge"))
@@ -499,6 +571,28 @@ class StudioRuntimeTests(unittest.TestCase):
         self.assertNotIn('id="shareCodesInput"', html)
         for removed in ("image-menu", "previewTopInput", "btnResetSnapshot", "preset-row"):
             self.assertNotIn(removed, combined)
+
+    def test_local_timezone_logs_and_handle_error_disconnect_suppression(self):
+        httpd = self.start_server()
+        # 1. StudioLogger writes local-timezone offset timestamps rather than raw UTC Z.
+        httpd.studio_ctx.logger.write("tz_probe")
+        log_text = httpd.studio_ctx.log_file.read_text(encoding="utf-8")
+        self.assertRegex(log_text, r"(?m)^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d tz_probe$")
+        # 2. Benign browser disconnect errors are silently dropped; real exceptions log to studio.log without raw stderr spam.
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            try:
+                raise ConnectionResetError(10054, "peer closed")
+            except ConnectionResetError:
+                httpd.handle_error(None, ("127.0.0.1", 12345))
+            try:
+                raise RuntimeError("boom_test_handler")
+            except RuntimeError:
+                httpd.handle_error(None, ("127.0.0.1", 12346))
+        self.assertEqual(stderr_buf.getvalue(), "")
+        log_after = httpd.studio_ctx.log_file.read_text(encoding="utf-8")
+        self.assertNotIn("peer closed", log_after)
+        self.assertIn("boom_test_handler", log_after)
 
 
 class YattaSummaryTests(unittest.TestCase):
@@ -633,11 +727,11 @@ class YattaSummaryTests(unittest.TestCase):
             "time.sleep(30)"
         )
         t0 = time.monotonic()
-        with self.assertRaisesRegex(RuntimeError, "timed out"):
+        with self.assertRaisesRegex(RuntimeError, "执行超时"):
             ops_mod.run_subprocess_logged([sys.executable, "-c", script], logs.append, cwd=REPO_ROOT, timeout=0.6)
         elapsed = time.monotonic() - t0
         self.assertLess(elapsed, 8.0)
-        self.assertTrue(any("timeout after" in line for line in logs))
+        self.assertTrue(any("超时" in line for line in logs), logs)
 
 
 if __name__ == "__main__":

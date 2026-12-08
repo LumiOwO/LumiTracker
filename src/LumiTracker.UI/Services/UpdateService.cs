@@ -108,7 +108,8 @@ namespace LumiTracker.Services
     public sealed class UpdateService : IDisposable
     {
         private readonly StyledContentDialogService _dialogs;
-        private readonly HttpClient _client = new() { Timeout = TimeSpan.FromSeconds(300) };
+        // Let PackageDownloader's per-header and per-read stall timeout govern slow links.
+        private readonly HttpClient _client = new() { Timeout = Timeout.InfiniteTimeSpan };
         private readonly HttpClient _probeClient = new() { Timeout = TimeSpan.FromSeconds(10) };
         private readonly CancellationTokenSource _lifetime = new();
         private readonly UpdateCoordinator _coordinator;

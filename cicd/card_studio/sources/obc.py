@@ -154,6 +154,7 @@ def find_incremental_token_candidates(
             "icon_name": f"obc_{cid}",
             "obc_icon_url": entry["icon_url"],
             "obc_tags": entry["tags"],
-            "decision": "pending",
+            "decision": "include",
+            "decision_auto": True,
         })
     return candidates, filtered_noise_count

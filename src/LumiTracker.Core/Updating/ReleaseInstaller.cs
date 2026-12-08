@@ -81,13 +81,31 @@ public sealed class ReleaseInstaller
 
     internal static void ValidateInstalledLayout(string directory)
     {
-        // Older releases predate Core/UI; require only the shared runtime layout.
-        if (!File.Exists(Path.Combine(directory, "LumiTrackerApp.exe"))
-            || !File.Exists(Path.Combine(directory, "LumiTrackerOB.exe"))
-            || !File.Exists(Path.Combine(directory, "python", "python.exe"))
-            || !Directory.Exists(Path.Combine(directory, "assets", "images")))
+        // Forward-compatible guard: require only a launchable top-level executable
+        // and a non-empty python directory when present.
+        if (!Directory.Exists(directory)
+            || !Directory.EnumerateFiles(directory, "*.exe", SearchOption.TopDirectoryOnly).Any())
         {
             throw new InvalidDataException("Committed installation layout is incomplete: " + directory);
+        }
+        string python = Path.Combine(directory, "python");
+        if (Directory.Exists(python) && !Directory.EnumerateFileSystemEntries(python).Any())
+        {
+            throw new InvalidDataException("Committed installation Python directory is empty: " + directory);
+        }
+    }
+
+    internal static void ValidateReusableResource(string directory, EPackageType package)
+    {
+        string required = package switch
+        {
+            EPackageType.Assets => Path.Combine(directory, "assets", "images"),
+            EPackageType.Python => Path.Combine(directory, "python"),
+            _ => throw new ArgumentOutOfRangeException(nameof(package))
+        };
+        if (!Directory.Exists(required) || !Directory.EnumerateFileSystemEntries(required).Any())
+        {
+            throw new InvalidDataException($"Committed installation is missing reusable {package} files: {required}");
         }
     }
 

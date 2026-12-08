@@ -2,7 +2,7 @@
 setlocal
 
 cd /d "%~dp0..\.."
-python.exe -B cicd\packaging\package.py "%~dp0..\..\publish" %*
+python.exe -B cicd\packaging\package.py "%~dp0..\..\publish" --smoke-staged %*
 set "PACKAGE_EXIT_CODE=%errorlevel%"
 
 pause

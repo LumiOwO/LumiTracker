@@ -49,10 +49,15 @@ class PackagingTests(unittest.TestCase):
             compiler = directory / "Inno Setup 6/ISCC.exe"
             compiler.parent.mkdir(parents=True)
             compiler.touch()
-        with patch.dict(os.environ, {"ProgramFiles(x86)": str(x86), "ProgramFiles": str(native)}, clear=True), patch.object(PACKAGE.shutil, "which", return_value=None):
+        with patch.dict(os.environ, {"ProgramFiles(x86)": str(x86), "ProgramFiles": str(native)}, clear=True), patch.object(PACKAGE.shutil, "which", return_value=None), patch.object(PACKAGE, "_find_inno_setup_registry", return_value=None):
             self.assertEqual(str(x86 / "Inno Setup 6/ISCC.exe"), PACKAGE.find_inno_setup())
             (x86 / "Inno Setup 6/ISCC.exe").unlink()
             self.assertEqual(str(native / "Inno Setup 6/ISCC.exe"), PACKAGE.find_inno_setup())
+            (native / "Inno Setup 6/ISCC.exe").unlink()
+            with self.assertRaises(FileNotFoundError):
+                PACKAGE.find_inno_setup()
+        with patch.dict(os.environ, {}, clear=True), patch.object(PACKAGE.shutil, "which", return_value=None), patch.object(PACKAGE, "_find_inno_setup_registry", return_value="reg-iscc"):
+            self.assertEqual("reg-iscc", PACKAGE.find_inno_setup())
 
     def test_missing_script_and_compiler_raise(self):
         with self.assertRaises(FileNotFoundError):
@@ -178,14 +183,158 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(b"preserve", sentinel.read_bytes())
         self.assertEqual(b"preserve", local_pyc.read_bytes())
 
+    def CreateCompleteStagedPublish(self, version="1.3.14-beta2"):
+        publish = self.root / "isolated publish"
+        root = publish / "LumiTracker"
+        app = root / f"LumiTrackerApp-{version}"
+        for rel in (
+            "LumiTrackerApp.exe",
+            "LumiTrackerOB.exe",
+            "assets/images/empty.png",
+            "python/python.exe",
+            "watcher/main.py",
+        ):
+            p = app / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"fixture-data")
+        launcher = root / "LumiTracker.exe"
+        launcher.parent.mkdir(parents=True, exist_ok=True)
+        launcher.write_bytes(b"fixture-launcher")
+        return publish, root, app
+
+    def test_protocol_gate_is_decoupled_from_business_files_and_guards_invariants(self):
+        publish, root, app = self.CreateCompleteStagedPublish("1.4.0-beta1")
+        py_files = PACKAGE.get_all_files(str(app / "python"))
+        img_files = PACKAGE.get_all_files(str(app / "assets/images"))
+        patch_only = PACKAGE.get_all_files(str(app)) - (py_files | img_files)
+        # Valid staging passes both full and patch-only gates without hardcoding .ann / python39 / OB filenames.
+        PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", False, py_files, img_files, patch_only)
+        PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", True, py_files, img_files, patch_only)
+
+        # Future layout without OB or python/ still passes protocol gate cleanly.
+        (app / "LumiTrackerOB.exe").unlink()
+        PACKAGE.shutil.rmtree(app / "python")
+        PACKAGE.validate_staged_release(
+            root, app, "1.4.0-beta1", False,
+            python_files=PACKAGE.SortedSet(),
+            assets_files=img_files,
+            patch_files=PACKAGE.get_all_files(str(app)) - img_files,
+        )
+        # Restore fixtures for negative protocol checks.
+        (app / "LumiTrackerOB.exe").write_bytes(b"fixture-data")
+        (app / "python").mkdir()
+        (app / "python/python.exe").write_bytes(b"fixture-data")
+        py_files = PACKAGE.get_all_files(str(app / "python"))
+        patch_only = PACKAGE.get_all_files(str(app)) - (py_files | img_files)
+
+        # Missing all top-level executables fails.
+        for exe in list(app.glob("*.exe")):
+            exe.unlink()
+        with self.assertRaisesRegex(ValueError, "no launchable"):
+            PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", True, py_files, img_files, patch_only)
+        (app / "LumiTrackerApp.exe").write_bytes(b"fixture-data")
+
+        # Forbidden watcher/test directory fails.
+        (app / "watcher/test").mkdir(parents=True)
+        (app / "watcher/test/dummy.py").write_bytes(b"x")
+        with self.assertRaisesRegex(ValueError, "watcher/test"):
+            PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", True, py_files, img_files, patch_only)
+        PACKAGE.shutil.rmtree(app / "watcher/test")
+
+        # Forbidden test assembly (by pattern) fails.
+        (app / "Custom.Tests.dll").write_bytes(b"x")
+        with self.assertRaisesRegex(ValueError, "Custom.Tests.dll"):
+            PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", True, py_files, img_files, patch_only)
+        (app / "Custom.Tests.dll").unlink()
+
+        # Stale sibling LumiTrackerApp-* fails in full mode.
+        sibling = root / "LumiTrackerApp-1.3.14"
+        sibling.mkdir()
+        with self.assertRaisesRegex(ValueError, "must contain only LumiTrackerApp-1.4.0-beta1"):
+            PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", False, py_files, img_files, patch_only)
+        sibling.rmdir()
+
+        # Stale root Utils.bat fails in full mode.
+        (root / "Utils.bat").write_bytes(b"old")
+        with self.assertRaisesRegex(ValueError, "Utils.bat"):
+            PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", False, py_files, img_files, patch_only)
+        (root / "Utils.bat").unlink()
+
+        # Missing root LumiTracker.exe fails in full mode.
+        (root / "LumiTracker.exe").unlink()
+        with self.assertRaisesRegex(ValueError, "LumiTracker.exe"):
+            PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", False, py_files, img_files, patch_only)
+        (root / "LumiTracker.exe").write_bytes(b"fixture-launcher")
+
+        # Overlapping Patch and Assets paths fail.
+        with self.assertRaisesRegex(ValueError, "Overlapping files"):
+            PACKAGE.validate_staged_release(
+                root, app, "1.4.0-beta1", True,
+                python_files=py_files,
+                assets_files=img_files,
+                patch_files=patch_only | {str(app / "assets/images/empty.png")},
+            )
+
+    def test_dynamic_staged_smoke_probes_binaries_and_optional_python(self):
+        _, _, app = self.CreateCompleteStagedPublish("1.4.0-beta1")
+        calls = []
+
+        def fake_runner(cmd, **kwargs):
+            calls.append((cmd, kwargs["env"].get("LUMITRACKER_DATA_ROOT"), kwargs["env"].get("PYTHONDONTWRITEBYTECODE")))
+            return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+        PACKAGE.smoke_staged_release(app, runner=fake_runner)
+        self.assertEqual(3, len(calls))
+        self.assertEqual(["--smoke-resources"], calls[0][0][1:])
+        self.assertEqual(["--smoke-resources"], calls[1][0][1:])
+        self.assertTrue(calls[0][0][0].endswith("LumiTrackerApp.exe"))
+        self.assertTrue(calls[1][0][0].endswith("LumiTrackerOB.exe"))
+        self.assertEqual("-B", calls[2][0][1])
+        self.assertEqual("1", calls[2][2])
+        self.assertTrue(calls[0][1])
+
+        # Future Python-optional layout skips Python probe cleanly.
+        PACKAGE.shutil.rmtree(app / "python")
+        calls.clear()
+        PACKAGE.smoke_staged_release(app, runner=fake_runner)
+        self.assertEqual(2, len(calls))
+
+        # Failing smoke probe raises RuntimeError before packaging.
+        def failing_runner(cmd, **kwargs):
+            return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="missing runtime dll")
+
+        with self.assertRaisesRegex(RuntimeError, "missing runtime dll"):
+            PACKAGE.smoke_staged_release(app, runner=failing_runner)
+
+    def test_prepare_publish_staging_preserves_python_baseline_and_cleans_stale(self):
+        publish, root, app = self.CreateCompleteStagedPublish("1.4.0-beta1")
+        # Run patch-only packaging to create initial Package-Python/Assets/Patch.
+        PACKAGE.main(str(publish), skip_full=True, repo_root=ROOT, version="1.4.0-beta1")
+        py_zips = list(publish.glob("Package-Python-*.zip"))
+        self.assertEqual(1, len(py_zips))
+        orig_py_name = py_zips[0].name
+        (root / "Utils.bat").write_bytes(b"legacy")
+        (publish / "LumiTracker_v1.3.14.7z").write_bytes(b"stale-7z")
+
+        res = PACKAGE.prepare_publish_staging(publish)
+        self.assertEqual([], list(publish.glob("Package-*.zip")))
+        self.assertEqual([], list(publish.glob("Package-*.txt")))
+        self.assertFalse((publish / "LumiTracker_v1.3.14.7z").exists())
+        self.assertFalse((root / "Utils.bat").exists())
+        self.assertFalse(app.exists())
+        self.assertTrue((publish / PACKAGE.PYTHON_BASELINES_DIR / orig_py_name).is_file())
+        self.assertGreaterEqual(len(res["removed"]), 7)
+
+        # Recreate identical staged runtime and verify Python package is reused from .python-baselines.
+        publish2, _, app2 = self.CreateCompleteStagedPublish("1.4.0-beta2")
+        self.assertEqual(publish, publish2)
+        PACKAGE.main(str(publish), skip_full=True, repo_root=ROOT, version="1.4.0-beta2")
+        reused = list(publish.glob("Package-Python-*.zip"))
+        self.assertEqual([orig_py_name], [p.name for p in reused])
+
     @unittest.skipUnless(os.name == "nt", "Windows Inno Setup invocation")
     def test_cli_propagates_compiler_exit_code(self):
-        publish = self.root / "isolated publish"
-        app = publish / "LumiTracker/LumiTrackerApp-1.3.14-beta2"
-        (app / "python").mkdir(parents=True)
-        (app / "python/python.exe").write_bytes(b"fixture runtime")
-        (app / "assets/images").mkdir(parents=True)
-        (app / "app.txt").write_text("fixture", encoding="ascii")
+        publish, _, _ = self.CreateCompleteStagedPublish("1.3.14-beta2")
         compiler = self.root / "failed-compiler.cmd"
         compiler.write_text("@exit /b 7\n", encoding="ascii")
         result = subprocess.run([sys.executable, "-B", str(ROOT / "cicd/packaging/package.py"), str(publish),

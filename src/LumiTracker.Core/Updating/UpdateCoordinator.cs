@@ -53,11 +53,17 @@ public sealed class UpdateCoordinator(IReleaseFeedProvider feed, IMirrorSelector
 
         stages?.Report(EUpdateState.ProcessMetadata);
         var packages = feed.PlanPackages(release, effectiveInstalled, paths.CacheDir);
+        string resourceSourceDir = reuseAppDir ?? paths.AppDir;
         foreach (var type in new[] { EPackageType.Assets, EPackageType.Python })
         {
-            if (!effectiveInstalled.ContainsKey(type.ToString()) && !packages.Any(package => package.Package == type))
+            bool downloading = packages.Any(package => package.Package == type);
+            if (!effectiveInstalled.ContainsKey(type.ToString()) && !downloading)
             {
                 throw new InvalidDataException($"No verified installation or download is available for {type}.");
+            }
+            if (!downloading)
+            {
+                ReleaseInstaller.ValidateReusableResource(resourceSourceDir, type);
             }
         }
         // Legacy cross-version installs may store only InfoName, even for a hotfix.

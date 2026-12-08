@@ -7,7 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import DEFAULT_UPDATES_ROOT, REPO_ROOT
+from . import DEFAULT_UPDATES_ROOT, REPO_ROOT, studio_runtime_dir
 from .apply import (
     PartialRecoveryError, ROLLBACK_DIR_NAME, apply_planned_writes, format_plan_report,
     plan_update, rollback_last_apply, save_rollback_snapshot, write_qq_sync_artifacts,
@@ -21,9 +21,10 @@ from .batch import (
     set_workflow_flags,
 )
 from .eagle_sync import plan_and_sync_eagle
+from .qq_docs import check_language_resx_drift, sync_qq_docs, sync_resx_to_language_csv
 from .rules import check_write, normalize_batch_version
 from .share_code import analyze_share_codes, apply_share_code_analysis, generate_test_deck_codes
-from .verify_workbook import verify_workbook
+from .verify_workbook import WORKBOOK_FILENAME, verify_workbook
 from .web import ops as _ops
 
 
@@ -237,16 +238,63 @@ def cmd_build_db(args):
 
 
 def cmd_verify_workbook(args):
-    result = verify_workbook(args.workbook, args.cards_dir)
+    save_target = (args.cards_dir / WORKBOOK_FILENAME) if getattr(args, "save_verified", False) else None
+    result = verify_workbook(
+        args.workbook,
+        args.cards_dir,
+        save_verified_to=save_target,
+        allow_shared_write=getattr(args, "allow_shared_write", False),
+    )
     if not args.json:
         print(f"Workbook verification: {'PASS (0 diff)' if result['ok'] else 'FAIL'}")
         for tbl in result.get("tables", []):
             print(f"  {tbl['table']:12s}: {tbl['status']}")
             for line in tbl.get("diff", [])[:15]:
                 print("    " + line)
+        if result.get("saved_local_copy"):
+            print(f"Saved clean verified workbook copy to: {result.get('saved_path')}")
     else:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ok"] else 1
+
+
+def cmd_qq_sync(args):
+    if args.sync_resx_to_csv:
+        res = sync_resx_to_language_csv(args.repo_root, args.cards_dir, allow_shared_write=args.allow_shared_write)
+        _emit(res, args.json, f"Synced Lang*.resx -> language.csv (added={res['added']}, updated={res['updated']})")
+        return 0
+    if args.check_resx_drift:
+        res = check_language_resx_drift(args.repo_root, args.cards_dir)
+        text = (
+            f"Lang*.resx vs language.csv: {'in sync' if res.get('in_sync') else 'drift'} "
+            f"(missing={len(res.get('missing_in_csv') or [])}, diffs={len(res.get('value_diffs') or [])})"
+        )
+        _emit(res, args.json, text)
+        return 0 if res.get("in_sync") else 1
+    res = sync_qq_docs(
+        cards_dir=args.cards_dir,
+        repo_root=args.repo_root,
+        execute=args.execute,
+        update_local_xlsx=not args.no_update_local_xlsx,
+        credentials_file=args.credentials_file,
+        allow_shared_write=args.allow_shared_write,
+        log_cb=None if args.json else print,
+    )
+    if args.json:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    elif not res.get("configured", True):
+        print(res.get("error", "Tencent Docs credentials not configured."))
+    else:
+        print(
+            f"QQ Docs {'SYNC' if args.execute else 'DIFF'}: ok={res.get('ok')} "
+            f"appends={res.get('total_appends', 0)} updates={res.get('total_cell_updates', 0)} "
+            f"insertions={res.get('total_insertions', 0)} conflicts={res.get('total_conflicts', 0)}"
+        )
+        if res.get("saved_local_copy"):
+            print("Local workbook copy updated after 6/6 zero-diff verification.")
+        if res.get("error"):
+            print(f"Error: {res['error']}")
+    return 0 if res.get("ok") else 1
 
 
 def cmd_eagle_sync(args):
@@ -504,6 +552,16 @@ def cmd_studio(args):
     return 0
 
 
+def cmd_studio_stop(args):
+    from .web.instance import stop_running_instance
+    repo_root = Path(args.repo_root).resolve()
+    instance_file = Path(args.instance_file or studio_runtime_dir(repo_root) / "instance.json").resolve()
+    res = stop_running_instance(instance_file, repo_root)
+    text = res.get("message") or res.get("error") or ""
+    _emit(res, args.json, text)
+    return 0 if res.get("ok") else 1
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="LumiTracker TCG card update pipeline CLI.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -576,8 +634,22 @@ def build_parser():
     p_wb = sub.add_parser("verify-workbook", help="Export downloaded xlsx in isolation and verify 6-CSV zero-diff.")
     p_wb.add_argument("workbook", type=Path)
     p_wb.add_argument("--cards-dir", type=Path, default=REPO_ROOT / "cards")
+    p_wb.add_argument("--save-verified", action="store_true", help="Overwrite cards/ workbook copy on 6/6 zero-diff pass.")
+    p_wb.add_argument("--allow-shared-write", action="store_true")
     p_wb.add_argument("--json", action="store_true")
     p_wb.set_defaults(func=cmd_verify_workbook)
+
+    p_qq = sub.add_parser("qq-sync", help="Deterministic 5-sheet CSV-first QQ Docs diff/sync and verification.")
+    p_qq.add_argument("--cards-dir", type=Path, default=REPO_ROOT / "cards")
+    p_qq.add_argument("--repo-root", type=Path, default=REPO_ROOT)
+    p_qq.add_argument("--credentials-file", type=Path)
+    p_qq.add_argument("--execute", action="store_true", help="Write changes to online QQ Docs and verify exported .xlsx.")
+    p_qq.add_argument("--no-update-local-xlsx", action="store_true", help="Do not overwrite local cards/ workbook after pass.")
+    p_qq.add_argument("--check-resx-drift", action="store_true", help="Only compare Lang*.resx against cards/generated/language.csv.")
+    p_qq.add_argument("--sync-resx-to-csv", action="store_true", help="Sync missing/changed Lang*.resx keys into language.csv.")
+    p_qq.add_argument("--allow-shared-write", action="store_true")
+    p_qq.add_argument("--json", action="store_true")
+    p_qq.set_defaults(func=cmd_qq_sync)
 
     p_eagle = sub.add_parser("eagle-sync", help="Preview or sync missing cards/ PNGs to local Eagle library.")
     p_eagle.add_argument("--cards-dir", type=Path, default=REPO_ROOT / "cards")
@@ -608,6 +680,12 @@ def build_parser():
     p_st.add_argument("--instance-file", type=Path)
     p_st.add_argument("--no-browser", action="store_true")
     p_st.set_defaults(func=cmd_studio)
+
+    p_stop = sub.add_parser("studio-stop", help="Gracefully shut down a running Card Studio instance for this worktree.")
+    p_stop.add_argument("--repo-root", type=Path, default=REPO_ROOT)
+    p_stop.add_argument("--instance-file", type=Path)
+    p_stop.add_argument("--json", action="store_true")
+    p_stop.set_defaults(func=cmd_studio_stop)
 
     return parser
 

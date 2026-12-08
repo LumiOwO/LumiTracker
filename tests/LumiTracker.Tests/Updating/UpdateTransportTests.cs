@@ -274,9 +274,66 @@ public sealed class UpdateTransportTests
         }
     }
 
+    [Fact]
+    public async Task SlowTrickleDownloadCompletesUnderInfiniteClientTimeoutWhileReadTimeoutGuardsStalls()
+    {
+        using var workspace = new UpdateWorkspace();
+        byte[] expected = System.Text.Encoding.UTF8.GetBytes("slow-but-healthy-stream-payload");
+        using var client = new HttpClient(new MockUpdateHttp((_, _) => Task.FromResult(
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new SlowTrickleStream(expected, chunkSize: 4, delay: TimeSpan.FromMilliseconds(25)))
+            })))
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        string path = Path.Combine(workspace.Root, "trickle.zip");
+        var package = new AttachMeta
+        {
+            Package = EPackageType.Patch,
+            PackageId = "slow",
+            Size = expected.Length,
+            ZipPath = path,
+            Checksum = MockUpdateHttp.Md5("slow-but-healthy-stream-payload"),
+        };
+        // Total transfer (~200ms) exceeds per-read timeout (120ms), proving sustained slow links survive.
+        await new PackageDownloader(client, readTimeout: TimeSpan.FromMilliseconds(120)).DownloadAsync(
+            [package], ["https://slow-healthy.test"]);
+        Assert.Equal(expected, File.ReadAllBytes(path));
+        Assert.False(File.Exists(path + ".part"));
+    }
+
     private sealed class FailingStream : MemoryStream
     {
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
             => ValueTask.FromException<int>(new IOException("Injected stream failure."));
+    }
+
+    private sealed class SlowTrickleStream(byte[] payload, int chunkSize, TimeSpan delay) : Stream
+    {
+        private int _offset;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => payload.Length;
+        public override long Position { get => _offset; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_offset >= payload.Length)
+            {
+                return 0;
+            }
+            await Task.Delay(delay, cancellationToken).ConfigureAwait(false);
+            int count = Math.Min(chunkSize, Math.Min(buffer.Length, payload.Length - _offset));
+            payload.AsMemory(_offset, count).CopyTo(buffer);
+            _offset += count;
+            return count;
+        }
     }
 }

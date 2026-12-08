@@ -269,7 +269,8 @@ def extract_detail_token_candidates(card_ids, detail_data, existing_token_names,
                 "snapshot_tier": snap_tier,
                 "snapshot_reason": snap_reason,
                 "icon_name": f"token_{key}",
-                "decision": "include" if parent_is_blessing else "pending",
+                "decision": "include",
+                "decision_auto": True,
             })
     return candidates
 

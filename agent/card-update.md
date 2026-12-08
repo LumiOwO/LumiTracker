@@ -9,7 +9,8 @@ All deterministic steps (multi-source fetch, image checks, diffing, transactiona
 - **Default fast path + escape hatch**: For routine updates where CLI `--json` succeeds and `anomalies` is empty, rely directly on CLI outputs and `patch_context.py` JSON (do not read `agent/README.md`, `cicd/card_studio/README.md`, `cicd/card_studio/` source code, raw `batch.json`, `new_cards_api_data.json`, or inspect/hash PNGs). **Escape hatch**: if a command fails, `--help` or JSON output contradicts this runbook, or an anomaly / ambiguous card requires deeper evidence, inspect `--help`, raw files, or source as needed.
 - **Read-only on `batch.json`**: never edit `temp/card_studio/updates/<ver>/batch.json` directly; write suggestions solely via `agent/scripts/patch_context.py <ver> --write-hints -` into `review_hints.json`.
 - **Never hand-edit `cards/generated/*.csv`** and **never guess missing `share_id`s**.
-- **Never invoke external/irreversible writes without explicit per-run user authorization**: no `eagle-sync --execute`, no `publish.py --execute`, no `git commit` / `git push` (in either repo or nested `cards/`).
+- **Never invoke external/irreversible writes without explicit per-run user authorization**: no `eagle-sync --execute`, no `qq-sync --execute`, no `publish.py --execute`, no `git commit` / `git push` (in either repo or nested `cards/`). Never inspect, print, or store raw user credentials/tokens/private doc URLs.
+- **Never launch `cli studio` from the Agent shell**: Agent tool shells run on an isolated Windows desktop where child GUI windows (such as Stage 3 `LumiTrackerApp.exe`) are invisible on the user's desktop. Always let the user launch `cicd\card_studio.bat` on their desktop (provide a clickable `file:///` link to `cicd/card_studio.bat` at Checkpoint #1).
 - **Keep runtime state separated**: Card Studio uses `temp/card_studio/`; Agent scratch stays under `agent/temp/`. Never write to `_shared` without explicit `--allow-shared-write`.
 
 ## 2. Execution Loop (Two Mandatory Human Checkpoints)
@@ -28,7 +29,7 @@ All deterministic steps (multi-source fetch, image checks, diffing, transactiona
    The script supplies `announcement` (`七圣召唤` excerpts), `new_characters`, `new_actions`, enriched `token_candidates` (including `element`, `element_verified`, `obc_tags`, `description`, `parent_context`), `old_card_diffs`, `sources_status`, and pre-computed `anomalies`.
 3. Perform **only the 4 semantic checks**:
    - **Announcement vs diffs**: cross-check Miyoushe `七圣召唤` balance notes against `new_characters`/`new_actions` and `old_card_diffs`; recommend `accepted: true` for real balance changes and `accepted: false` for historical translation diffs unless the user asks to adopt them.
-   - **Hand-entering token triage**: verify every pending candidate against official parent skill, reaction, or global mechanic text (`description`, `parent_context`, announcement) — never guess from titles alone:
+   - **Hand-entering token triage**: newly fetched candidates default to `decision: "include"` with `decision_auto: true` (and any `pending` candidate is hard-blocked at `apply`). Verify **every** candidate (especially `decision_auto: true` or `pending`) against official parent skill, reaction, or global mechanic text (`description`, `parent_context`, announcement) — never skip triage just because `decision` is `"include"` and never guess from titles alone:
      - `include`: enters hand and is playable. Flag nonzero-cost OBC cards still on unverified `Same` element so the human sets the real elemental color. Consolidate identical-art playable sub-cards (e.g. `藏品`, `美露莘的声援`) under one canonical `tokens.csv` name.
      - `ignore_non_hand`: never enters hand (`GCG_TAG_VEHICLE` direct-equip skills like `咬咬鲨鱼`/`咔库库`, selection-only upgrades like `浮彩・xxx`, or duplicate aliases already in `actions.csv`).
      - `defer_variant`: real hand-entering variant currently indistinguishable under grayscale ORB (e.g. elemental color variants of `呼噜噜秘藏瓶`).
@@ -41,7 +42,7 @@ All deterministic steps (multi-source fetch, image checks, diffing, transactiona
 
 ### Human Checkpoint #1 — Pause Before `apply`
 
-Report a concise summary (new characters/actions, recommended token decisions, old-card diffs, real anomalies, announcement URL) and **STOP**. Wait for the human to either:
+Report a concise summary (new characters/actions, recommended token decisions, old-card diffs, real anomalies, announcement URL) together with a clickable `file:///` link to `cicd/card_studio.bat` (never launch `cli studio` from the Agent shell), and **STOP**. Wait for the human to either:
 - Review and confirm share codes, token triage, and `snapshot_top` crops in Card Studio (`cicd\card_studio.bat`), OR
 - Paste in-game share code(s) in chat: run `python -B -m cicd.card_studio.cli decode <ver> <codes...> --json` (read-only analysis; pass `--apply-to-batch` only when explicitly instructed) and wait for approval.
 
@@ -57,9 +58,9 @@ Omit `--build` if Release x64 MSBuild + App/OB `--smoke-resources` is not reques
 
 ### Human Checkpoint #2 — External Sync & Release Boundaries
 
-- Wait for the human to sync QQ Docs and supply the downloaded `.xlsx`, then run:
+- Read-only QQ Docs diff preview is allowed when local credentials are configured (`python -B -m cicd.card_studio.cli qq-sync --json`); wait for explicit authorization before running `qq-sync --execute --json` (which writes the 5 CSVs, validates in cloud, exports `.xlsx`, verifies 6/6 zero diff, and atomically overwrites the local clean `.xlsx` copy). Alternatively, wait for the human to supply a manually downloaded `.xlsx` and run:
   ```powershell
-  python -B -m cicd.card_studio.cli verify-workbook "<path-to-cards.xlsx>" --json
+  python -B -m cicd.card_studio.cli verify-workbook "<path-to-cards.xlsx>" --save-verified --json
   ```
   Require 6/6 byte-for-byte zero diff.
 - Read-only Eagle status check is allowed (`python -B -m cicd.card_studio.cli eagle-sync --json`). Stop before `--execute`, `publish.py --execute`, or Git commits unless explicitly authorized.
@@ -96,7 +97,9 @@ Hard validator limits (`patch_context.py --write-hints` exits 1 without overwrit
 | `build-db [--images] --json` | Rebuild `db.json`, `.ann`, enums, and runtime images |
 | `encode-test <ver> [--key <0..255>] --json` | Generate test deck share code(s) for all new cards |
 | `rollback <ver> --json` | Pure-file restore of last `apply` snapshot |
-| `verify-workbook <xlsx> --json` | Isolated 6-table byte-for-byte QQ Docs verification |
+| `verify-workbook <xlsx> [--save-verified] --json` | Isolated 6-table byte-for-byte QQ Docs verification (optional clean local overwrite) |
+| `qq-sync [--execute] [--no-update-local-xlsx] --json` | Read-only 5-sheet QQ Docs MCP diff (or authorized sync + cloud check + 6/6 verify) |
 | `eagle-sync [--execute] --json` | Preview (or authorized import) missing PNGs to Eagle |
+| `studio-stop --json` | Gracefully shut down the running Card Studio instance for this worktree |
 
 All batch commands accept `--cards-dir` and `--updates-dir` for isolated fixtures/sandboxes.

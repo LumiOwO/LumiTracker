@@ -13,6 +13,74 @@ function itemStatusDot(row, isChar = false) {
 
 window.showOverview = function() { state.s2Mode = "overview"; renderStage2(); };
 
+function navThumbHtml(stem, health, round = false) {
+    const cls = `nav-thumb${round ? " round" : ""}`;
+    if (!stem || (health && health.ok === false)) {
+        return `<span class="${cls} nav-thumb-empty" aria-hidden="true">-</span>`;
+    }
+    return `<img class="${cls}" decoding="async" src="${imgUrl(stem)}" onerror="this.style.opacity=.15" />`;
+}
+
+function normalizeTokenNameKey(name) {
+    let text = String(name || "").replace(/<\/?color(?:=#[0-9A-Fa-f]{3,8})?>/g, "").trim();
+    if (!text) return "";
+    text = text.replace(/…|\.\.\.|···/g, "\u0000").replace(/·/g, "・").replace(/\u0000/g, "···");
+    return text;
+}
+
+function computeTokenPreviewIds() {
+    const b = state.batch;
+    const cands = b?.token_candidates || [];
+    const result = new Map();
+    if (!b || !cands.length) return result;
+    const existingTokens = state.meta?.existing_cards?.token || [];
+    if (b.workflow_state?.applied) {
+        const byName = new Map();
+        for (const t of existingTokens) {
+            const k = normalizeTokenNameKey(t["zh-HANS"]);
+            if (k && t.id !== undefined && t.id !== null) byName.set(k, Number(t.id));
+        }
+        cands.forEach((c, i) => {
+            if (c.decision !== "include") return;
+            const k = normalizeTokenNameKey(c["zh-HANS"]);
+            if (k && byName.has(k)) result.set(i, byName.get(k));
+        });
+        return result;
+    }
+    const baseNext = Number.isInteger(state.meta?.existing_token_next_id)
+        ? state.meta.existing_token_next_id
+        : (existingTokens.length ? Math.max(...existingTokens.map(t => Number(t.id) || 0)) + 1 : 0);
+    const preTokens = b.tokens || [];
+    const seen = new Set(preTokens.map(t => normalizeTokenNameKey(t["zh-HANS"])).filter(Boolean));
+    let nextId = baseNext + preTokens.length;
+    cands.forEach((c, i) => {
+        if (c.decision !== "include") return;
+        const k = normalizeTokenNameKey(c["zh-HANS"]);
+        if (!k || seen.has(k)) return;
+        seen.add(k);
+        result.set(i, nextId++);
+    });
+    return result;
+}
+
+function parsePositiveShareId(raw) {
+    const text = String(raw ?? "").trim();
+    if (!/^\d+$/.test(text)) return null;
+    const n = Number(text);
+    return Number.isInteger(n) && n > 0 ? n : null;
+}
+
+function getSortedActionEntries(batch) {
+    const actions = batch?.actions || [];
+    return actions
+        .map((r, i) => ({ r, i, sidNum: parsePositiveShareId(r.share_id) }))
+        .sort((a, b) => {
+            const aKey = a.sidNum ?? Number.MAX_SAFE_INTEGER;
+            const bKey = b.sidNum ?? Number.MAX_SAFE_INTEGER;
+            return aKey - bKey || a.i - b.i;
+        });
+}
+
 function renderStage2Nav() {
     updateTopStageBadges();
     const b = state.batch;
@@ -22,8 +90,7 @@ function renderStage2Nav() {
     }
     // Build left grouped nav
     const chars = b.characters || [];
-    const actions = b.actions || [];
-    const allActions = actions.map((r, i) => ({ r, i }));
+    const allActions = getSortedActionEntries(b);
     const cands = b.token_candidates || [];
     const pendingTok = cands.filter(c => (c.decision || "pending") === "pending").length;
     const patches = b.patches || [];
@@ -40,7 +107,7 @@ function renderStage2Nav() {
         navHtml += `<div class="nav-group-hdr"><span>新角色牌</span><span class="count-badge">${chars.length}</span></div>`;
         navHtml += chars.map((c, i) => `
             <div class="nav-item ${isSel("characters", i) ? "active" : ""}" onclick="selectItem('characters',${i})">
-                <img class="nav-thumb round" src="${imgUrl(c.avatar_name)}" onerror="this.style.opacity=.15" />
+                ${navThumbHtml(c.avatar_name, c.avatar_image_health, true)}
                 <div class="nav-meta">
                     <div class="nav-name">${esc(c["zh-HANS"])}</div>
                     <div class="nav-sub">${esc(elementLabel(c.element))} · #${esc(c.share_id || "?")}</div>
@@ -50,51 +117,345 @@ function renderStage2Nav() {
     }
 
     if (allActions.length) {
+        const canReorderActions = !b.workflow_state?.applied && allActions.length > 1;
         navHtml += `<div class="nav-group-hdr"><span>新行动卡</span><span class="count-badge">${allActions.length}</span></div>`;
-        navHtml += allActions.map(({ r, i }) => `
-            <div class="nav-item ${isSel("actions", i) ? "active" : ""}" onclick="selectItem('actions',${i})">
-                <img class="nav-thumb" src="${imgUrl(r.icon_name)}" onerror="this.style.opacity=.15" />
+        navHtml += allActions.map(({ r, i }, pos) => {
+            const dragAttrs = canReorderActions
+                ? ` draggable="true" data-action-pos="${pos}" ondragstart="onActionDragStart(event,${pos})" ondragover="onActionDragOver(event)" ondragleave="onActionDragLeave(event)" ondrop="onActionDrop(event,${pos})" ondragend="onActionDragEnd(event)"`
+                : "";
+            return `
+            <div class="nav-item${canReorderActions ? " action-draggable" : ""} ${isSel("actions", i) ? "active" : ""}" onclick="selectItem('actions',${i})"${dragAttrs}>
+                ${navThumbHtml(r.icon_name, r.card_image_health, false)}
                 <div class="nav-meta">
                     <div class="nav-name">${esc(r["zh-HANS"])}</div>
                     <div class="nav-sub">${esc(typeLabel(r.type))} · top=${esc(r.snapshot_top)} · #${esc(r.share_id || "?")}</div>
                 </div>
                 <span class="dot-ind ${itemStatusDot(r)}"></span>
-            </div>`).join("");
+            </div>`;
+        }).join("");
     }
 
     if (cands.length) {
-        navHtml += `<div class="nav-group-hdr"><span>候选衍生卡</span><span class="count-badge" title="待核对">${pendingTok}</span></div>`;
+        const tokenIds = computeTokenPreviewIds();
+        const includedTok = cands.filter(c => c.decision === "include").length;
+        const canReorder = !b.workflow_state?.applied && cands.length > 1;
+        const tokBadge = pendingTok > 0
+            ? `<span class="count-badge" title="待核对 ${pendingTok} 张（已收录 ${includedTok}/${cands.length}）">待定 ${pendingTok}</span>`
+            : `<span class="count-badge" title="已收录 ${includedTok} / 共 ${cands.length} 张">${includedTok}/${cands.length}</span>`;
+        navHtml += `<div class="nav-group-hdr"><span>候选衍生卡</span>${tokBadge}</div>`;
         navHtml += cands.map((c, i) => {
             const dec = c.decision || "pending";
             const aiHint = hintItems().find(item => item.kind === "token" && item.index === i);
             const decPill = dec === "include" ? "ok" : (dec === "defer_variant" ? "warn" : (dec === "ignore_non_hand" ? "" : "purple"));
-            return `<div class="nav-item ${isSel("token_candidates", i) ? "active" : ""}" onclick="selectItem('token_candidates',${i})">
-                <img class="nav-thumb" src="${imgUrl(c.icon_name)}" onerror="this.style.opacity=.15" />
+            const pid = tokenIds.has(i) ? tokenIds.get(i) : null;
+            const srcLabel = c.source === "yatta_detail" ? "词典关联" : "OBC 增量";
+            const subText = pid !== null ? `${srcLabel} · #${pid}` : srcLabel;
+            const dragAttrs = canReorder
+                ? ` draggable="true" data-token-idx="${i}" ondragstart="onTokenDragStart(event,${i})" ondragover="onTokenDragOver(event)" ondragleave="onTokenDragLeave(event)" ondrop="onTokenDrop(event,${i})" ondragend="onTokenDragEnd(event)"`
+                : "";
+            return `<div class="nav-item${canReorder ? " token-draggable" : ""} ${isSel("token_candidates", i) ? "active" : ""}" onclick="selectItem('token_candidates',${i})"${dragAttrs}>
+                ${navThumbHtml(c.icon_name, c.card_image_health, false)}
                 <div class="nav-meta">
                     <div class="nav-name">${esc(c["zh-HANS"])}${aiHint ? ` <span style="color:${hintStatus(aiHint) === "pending" ? "var(--indigo)" : "var(--muted)"};font-size: 0.8rem;">✦</span>` : ""}</div>
-                    <div class="nav-sub">${c.source === "yatta_detail" ? "词典关联" : "OBC 增量"}</div>
+                    <div class="nav-sub">${esc(subText)}</div>
                 </div>
                 <span class="pill ${decPill}">${esc(TOKEN_DECISION_LABELS[dec] || dec)}</span>
             </div>`;
         }).join("");
     }
 
+    const wf = b.workflow_state || {};
+    const artDone = !hasNewArt || !!wf.artifacts_reviewed;
+    const patchDone = !patches.length || !!wf.patches_reviewed;
     navHtml += `<div class="nav-group-hdr"><span>专项校验</span></div>`;
     navHtml += `<div class="nav-item ${isSel("artifacts", 0) ? "active" : ""}" onclick="selectItem('artifacts',0)">
-        <div class="nav-meta"><div class="nav-name">圣遗物排序（锚点 104）</div><div class="nav-sub">${hasNewArt ? "发现新圣遗物，已预插 104 前" : "本批次无新增圣遗物"}</div></div>
-        <span class="dot-ind ${hasNewArt ? "dot-warn" : "dot-ok"}"></span>
+        <div class="nav-meta"><div class="nav-name">圣遗物排序（锚点 104）</div><div class="nav-sub">${hasNewArt ? (wf.artifacts_reviewed ? "新圣遗物排序已确认" : "发现新圣遗物，已预插 104 前（待确认）") : "本批次无新增圣遗物"}</div></div>
+        <span class="dot-ind ${artDone ? "dot-ok" : "dot-warn"}"></span>
     </div>`;
     navHtml += `<div class="nav-item ${isSel("patches", 0) ? "active" : ""}" onclick="selectItem('patches',0)">
-        <div class="nav-meta"><div class="nav-name">旧卡属性变动 (${patches.length}) ${unresolvedHints().some(item => item.kind === "patch") ? '<span class="ai-marker">✦</span>' : ""}</div><div class="nav-sub">已勾选 ${acceptedPatches} 项应用</div></div>
-        <span class="dot-ind ${patches.length ? "dot-warn" : "dot-ok"}"></span>
+        <div class="nav-meta"><div class="nav-name">旧卡属性变动 (${patches.length}) ${unresolvedHints().some(item => item.kind === "patch") ? '<span class="ai-marker">✦</span>' : ""}</div><div class="nav-sub">已勾选 ${acceptedPatches} 项应用${patches.length && wf.patches_reviewed ? " · 已确认" : ""}</div></div>
+        <span class="dot-ind ${patchDone ? "dot-ok" : "dot-warn"}"></span>
     </div>`;
 
     $("s2NavList").innerHTML = navHtml;
 }
 
+function snapshotTargetKey(kind, row, idx) {
+    const stable = String(row?.icon_name || row?.yatta_id || row?.["zh-HANS"] || "").trim();
+    return `${kind}:${stable || idx}`;
+}
+
+function getSnapshotChecklistTargets(batch) {
+    if (!batch) return [];
+    const list = [];
+    getSortedActionEntries(batch).forEach(({ r: row, i: index }) => {
+        list.push({ kind: "actions", index, key: snapshotTargetKey("actions", row, index), name: row["zh-HANS"] || "" });
+    });
+    (batch.token_candidates || []).forEach((row, index) => {
+        if (row.decision === "include") {
+            list.push({ kind: "token_candidates", index, key: snapshotTargetKey("token_candidates", row, index), name: row["zh-HANS"] || "" });
+        }
+    });
+    return list;
+}
+
+function markSnapshotSeen(kind, index, fromEdit = false) {
+    const b = state.batch;
+    if (!b || (kind !== "actions" && kind !== "token_candidates")) return;
+    const row = b[kind]?.[index];
+    if (!row) return;
+    if (kind === "token_candidates" && row.decision !== "include") return;
+    if (!(state.s2SeenSnapshots instanceof Set)) state.s2SeenSnapshots = new Set();
+    state.s2SeenSnapshots.add(snapshotTargetKey(kind, row, index));
+    const targets = getSnapshotChecklistTargets(b);
+    if (targets.length && targets.every(t => state.s2SeenSnapshots.has(t.key))) {
+        b.workflow_state ||= {};
+        if (!b.workflow_state.snapshots_reviewed) {
+            b.workflow_state.snapshots_reviewed = true;
+            if (!fromEdit) setDirty(true, false);
+        }
+    }
+}
+
+function findFirstStage2DataIssue(batch) {
+    if (!batch) return null;
+    for (let i = 0; i < (batch.characters || []).length; i++) {
+        const c = batch.characters[i];
+        if (
+            c.card_image_health?.ok === false ||
+            c.avatar_image_health?.ok === false ||
+            !String(c["zh-HANS"] || "").trim() ||
+            !String(c["en-US"] || "").trim() ||
+            !String(c.element || "").trim()
+        ) {
+            return { kind: "characters", index: i, name: c["zh-HANS"] || `角色 #${i + 1}` };
+        }
+    }
+    for (let i = 0; i < (batch.actions || []).length; i++) {
+        const a = batch.actions[i];
+        if (
+            a.card_image_health?.ok === false ||
+            !String(a["zh-HANS"] || "").trim() ||
+            !String(a["en-US"] || "").trim() ||
+            !String(a.type || "").trim() ||
+            String(a.cost ?? "").trim() === "" ||
+            !String(a.element || "").trim()
+        ) {
+            return { kind: "actions", index: i, name: a["zh-HANS"] || `行动卡 #${i + 1}` };
+        }
+    }
+    for (let i = 0; i < (batch.token_candidates || []).length; i++) {
+        const t = batch.token_candidates[i];
+        if (t.decision !== "include") continue;
+        if (
+            t.card_image_health?.ok === false ||
+            !String(t["zh-HANS"] || "").trim() ||
+            !String(t["en-US"] || "").trim() ||
+            !String(t.type || "").trim() ||
+            String(t.cost ?? "").trim() === "" ||
+            !String(t.element || "").trim()
+        ) {
+            return { kind: "token_candidates", index: i, name: t["zh-HANS"] || `衍生卡 #${i + 1}` };
+        }
+    }
+    return null;
+}
+
+function computeStage2ChecklistItems() {
+    const b = state.batch;
+    if (!b) return [];
+    const wf = b.workflow_state || {};
+    const chars = b.characters || [];
+    const actions = b.actions || [];
+    const cands = b.token_candidates || [];
+    const patches = b.patches || [];
+    const items = [];
+
+    const firstIssue = findFirstStage2DataIssue(b);
+    items.push({
+        id: "images_fields",
+        label: "图片与字段",
+        done: !firstIssue,
+        auto: true,
+        hasError: !!firstIssue,
+        title: firstIssue ? `存在异常或缺失字段：${firstIssue.name}（点击跳转）` : "全部新卡图片与必填字段正常",
+        jumpTarget: firstIssue || null,
+    });
+
+    if (state.reviewHints) {
+        const unresolved = unresolvedHints().length;
+        items.push({
+            id: "ai_hints",
+            label: unresolved > 0 ? `AI 核对建议 (${unresolved})` : "AI 核对建议",
+            done: unresolved === 0,
+            auto: true,
+            hasError: false,
+            title: unresolved > 0 ? `尚有 ${unresolved} 项 AI 建议待核对（点击前往）` : "AI 核对建议已全部处理",
+        });
+    }
+
+    if (chars.length + actions.length > 0) {
+        const missingSid = [...chars, ...actions].some(r => !String(r.share_id || "").trim());
+        items.push({
+            id: "share_ids",
+            wfKey: "share_ids_reviewed",
+            label: "分享码排序",
+            done: !missingSid && !!wf.share_ids_reviewed,
+            auto: false,
+            canToggle: !missingSid,
+            hasError: missingSid,
+            title: missingSid
+                ? "存在空 share_id，请先前往牌表总览导入或补齐分享码"
+                : (wf.share_ids_reviewed ? "已确认分享码顺序（点击文字可回总览核对）" : "请前往牌表总览导入分享码，或确认当前顺序后勾选"),
+        });
+    }
+
+    if (cands.length > 0) {
+        const pendingIdx = cands.findIndex(c => (c.decision || "pending") === "pending");
+        const pendingCnt = cands.filter(c => (c.decision || "pending") === "pending").length;
+        const tokDone = pendingCnt === 0 && !!wf.triage_reviewed;
+        items.push({
+            id: "tokens",
+            wfKey: "triage_reviewed",
+            label: pendingCnt > 0 ? `衍生卡待定 (${pendingCnt})` : "衍生卡收录与排序",
+            done: tokDone,
+            auto: false,
+            canToggle: pendingCnt === 0,
+            hasError: pendingCnt > 0,
+            pendingIdx: pendingIdx >= 0 ? pendingIdx : 0,
+            title: pendingCnt > 0
+                ? `尚有 ${pendingCnt} 张衍生卡处于待定（pending），请先决策`
+                : (tokDone ? "已确认衍生卡收录与入库顺序" : "候选衍生卡默认全部收录，请核对收录项与顺序后勾选确认"),
+        });
+    }
+
+    const snapTargets = getSnapshotChecklistTargets(b);
+    if (snapTargets.length > 0) {
+        const seenSet = state.s2SeenSnapshots instanceof Set ? state.s2SeenSnapshots : new Set();
+        const seenCount = snapTargets.filter(t => seenSet.has(t.key)).length;
+        const snapDone = !!wf.snapshots_reviewed || seenCount >= snapTargets.length;
+        const nextUnseen = snapTargets.find(t => !seenSet.has(t.key)) || snapTargets[0];
+        items.push({
+            id: "snapshots",
+            wfKey: "snapshots_reviewed",
+            label: snapDone ? "裁剪预览" : `裁剪预览 (${seenCount}/${snapTargets.length})`,
+            done: snapDone,
+            auto: false,
+            canToggle: true,
+            hasError: false,
+            nextTarget: nextUnseen,
+            title: snapDone
+                ? "已确认卡牌裁剪预览（点击文字可重新浏览）"
+                : `已查看 ${seenCount}/${snapTargets.length} 张卡的裁剪预览；点击文字跳下一张，或勾选确认全部无误`,
+        });
+    }
+
+    if (b.artifacts_plan?.has_new_artifacts) {
+        items.push({
+            id: "artifacts",
+            wfKey: "artifacts_reviewed",
+            label: "圣遗物排序",
+            done: !!wf.artifacts_reviewed,
+            auto: false,
+            canToggle: true,
+            hasError: false,
+            title: wf.artifacts_reviewed ? "已确认圣遗物锚点排序" : "发现新圣遗物，请核对锚点 104 排序后勾选确认",
+        });
+    }
+
+    if (patches.length > 0) {
+        items.push({
+            id: "patches",
+            wfKey: "patches_reviewed",
+            label: "旧卡变动",
+            done: !!wf.patches_reviewed,
+            auto: false,
+            canToggle: true,
+            hasError: false,
+            title: wf.patches_reviewed ? "已确认旧卡属性变动" : "请核对旧卡属性变动勾选列表后确认",
+        });
+    }
+
+    return items;
+}
+
+function getMissingStage2Checklist() {
+    const b = state.batch;
+    if (!b || b.workflow_state?.applied) return [];
+    return computeStage2ChecklistItems().filter(item => !item.done);
+}
+
+window.toggleStage2Check = function(id, checked) {
+    const b = state.batch;
+    if (!b || b.workflow_state?.applied) return;
+    const item = computeStage2ChecklistItems().find(it => it.id === id);
+    if (!item || item.auto || !item.wfKey || item.canToggle === false) return;
+    pushUndoSnapshot();
+    b.workflow_state ||= {};
+    const val = !!checked;
+    b.workflow_state[item.wfKey] = val;
+    if (id === "snapshots" && !val && state.s2SeenSnapshots instanceof Set) {
+        state.s2SeenSnapshots.clear();
+    }
+    setDirty(true, true);
+    renderStage2();
+    if (typeof renderStage3Local === "function") renderStage3Local();
+};
+
+window.jumpStage2Check = function(id) {
+    const b = state.batch;
+    if (!b) return;
+    const item = computeStage2ChecklistItems().find(it => it.id === id);
+    if (!item) return;
+    if (id === "images_fields") {
+        if (item.jumpTarget) selectItem(item.jumpTarget.kind, item.jumpTarget.index);
+        else showOverview();
+    } else if (id === "ai_hints") {
+        showAiOverview();
+    } else if (id === "share_ids") {
+        showOverview();
+    } else if (id === "tokens") {
+        selectItem("token_candidates", item.pendingIdx ?? 0);
+    } else if (id === "snapshots") {
+        if (item.nextTarget) selectItem(item.nextTarget.kind, item.nextTarget.index);
+    } else if (id === "artifacts") {
+        selectItem("artifacts", 0);
+    } else if (id === "patches") {
+        selectItem("patches", 0);
+    }
+};
+
+function renderStage2Checklist() {
+    const card = $("s2ChecklistCard");
+    const flow = $("s2ChecklistFlow");
+    if (!card || !flow) return;
+    const b = state.batch;
+    if (!b) {
+        card.classList.add("hidden");
+        flow.innerHTML = "";
+        return;
+    }
+    const wf = b.workflow_state || {};
+    const applied = !!wf.applied;
+    const items = computeStage2ChecklistItems();
+    card.classList.toggle("hidden", !items.length);
+    const arrowSvg = `<svg class="ui-icon" width="11" height="11" viewBox="0 0 11 11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.5H8.5M6.2 3L8.8 5.5L6.2 8"/></svg>`;
+    flow.innerHTML = items.map((it, idx) => {
+        const done = applied ? true : !!it.done;
+        const canCheck = !applied && !it.auto && it.canToggle !== false;
+        const cls = `s3-check-item s2-check-item${it.auto || applied ? " auto" : ""}${done ? " checked" : ""}${!applied && it.hasError ? " err" : ""}`;
+        const arrow = idx < items.length - 1
+            ? `<span class="s3-check-arrow${done ? " done" : ""}" aria-hidden="true">${arrowSvg}</span>`
+            : "";
+        return `<span class="s3-check-node"><span class="${cls}" title="${esc(it.title || "")}"><input type="checkbox" ${done ? "checked" : ""} ${canCheck ? `onchange="toggleStage2Check('${it.id}', this.checked)"` : "disabled"} aria-label="确认${esc(it.label)}" /><button type="button" class="s2-check-jump" onclick="jumpStage2Check('${it.id}')">${esc(it.label)}</button></span>${arrow}</span>`;
+    }).join("");
+    updateTopStageBadges();
+}
+
 function renderStage2() {
     if (state.s2Mode === "ai" && !state.reviewHints) state.s2Mode = "detail";
     renderStage2Nav();
+    renderStage2Checklist();
     renderAiEntry();
     const previewPane = $("s2PreviewPane");
     previewPane.classList.toggle("hidden", state.s2Mode === "ai");
@@ -137,6 +498,7 @@ function renderShareDiag(analysis, container) {
 window.selectItem = function(kind, index) {
     state.s2Mode = "detail";
     state.selected = { kind, index };
+    markSnapshotSeen(kind, index, false);
     renderStage2();
 };
 
@@ -145,8 +507,7 @@ function getFlatNavOrder() {
     if (!b) return [];
     const items = [];
     (b.characters || []).forEach((_, i) => items.push({ kind: "characters", index: i }));
-    (b.actions || []).forEach((r, i) => { if ((r.snapshot_tier || 3) >= 2) items.push({ kind: "actions", index: i }); });
-    (b.actions || []).forEach((r, i) => { if ((r.snapshot_tier || 3) === 1) items.push({ kind: "actions", index: i }); });
+    getSortedActionEntries(b).forEach(({ i }) => items.push({ kind: "actions", index: i }));
     (b.token_candidates || []).forEach((_, i) => items.push({ kind: "token_candidates", index: i }));
     items.push({ kind: "artifacts", index: 0 }, { kind: "patches", index: 0 });
     return items;
@@ -285,6 +646,7 @@ function renderSelectedDetail() {
 
         let triageBar = "";
         if (isCand) {
+            renderTokenCenterActions(sel.index);
             const hint = hintItems().find(item => item.kind === "token" && item.name === row["zh-HANS"]);
             const aiRec = hint?.decision;
             const aiBadge = aiRec ? `<div class="hint-row"><span class="pill purple">✦ AI 建议：${esc(TOKEN_DECISION_LABELS[aiRec] || aiRec)}</span><span class="hint-reason" title="${esc(hint.reason || "")}">${esc(hint.reason || "")}</span>${hintActions(hint, hintItems().findIndex(item => item.key === hint.key))}</div>` : "";
@@ -297,6 +659,8 @@ function renderSelectedDetail() {
                     <button class="sm ${dec==="defer_variant"?"warn":""}" onclick="setTokenDecision(${sel.index},'defer_variant')">${svgIcon("pause", 13)}暂存</button>
                 </div>
             </div>`;
+        } else {
+            renderActionCenterActions(sel.index);
         }
 
         $("s2CenterBody").innerHTML = `${triageBar}
@@ -337,7 +701,11 @@ function renderSelectedDetail() {
         const aIdx = entries.findIndex(e => e.internal_id === plan.anchor_internal_id);
         const start = state.expandArtifacts ? 0 : Math.max(0, aIdx - 7);
         const end = state.expandArtifacts ? entries.length : Math.min(entries.length, aIdx + 6);
+        const artReviewed = !!b.workflow_state?.artifacts_reviewed;
         $("s2CenterTitle").textContent = "圣遗物排序";
+        $("s2CenterActions").innerHTML = plan.has_new_artifacts
+            ? `<button id="btnConfirmArtifacts" class="sm ${artReviewed ? "tonal is-done" : "primary"}" onclick="confirmArtifactsReviewed()">${artReviewed ? `${svgIcon("check", 13)}<span>已确认排序</span>` : "确认排序无误"}</button>`
+            : "";
         $("s2CenterBody").innerHTML = `
             <div class="row" style="margin-bottom:8px;">
                 <label><input type="checkbox" ${state.expandArtifacts?"checked":""} onchange="state.expandArtifacts=this.checked;renderSelectedDetail();" /> 展开全部 ${entries.length} 条</label>
@@ -366,8 +734,12 @@ function renderSelectedDetail() {
     if (sel.kind === "patches") {
         const patches = b.patches || [];
         const kindTag = k => (k === "character" ? "角色" : k === "token" ? "衍生" : "行动");
+        const patchesReviewed = !!b.workflow_state?.patches_reviewed;
         $("s2CenterTitle").textContent = `旧卡属性变动核对 (${patches.length} 项)`;
-        $("s2CenterActions").innerHTML = `<button id="btnToggleManualPatch" class="sm ${state.manualPatchOpen ? "primary" : "tonal"}" onclick="toggleManualPatchForm()">${state.manualPatchOpen ? "收起手动添加" : "+ 手动添加变动"}</button>`;
+        const confirmPatchBtn = patches.length
+            ? `<button id="btnConfirmPatches" class="sm ${patchesReviewed ? "tonal is-done" : "primary"}" onclick="confirmPatchesReviewed()">${patchesReviewed ? `${svgIcon("check", 13)}<span>已确认变动</span>` : "确认变动无误"}</button>`
+            : "";
+        $("s2CenterActions").innerHTML = `${confirmPatchBtn}<button id="btnToggleManualPatch" class="sm ${state.manualPatchOpen ? "primary" : "tonal"}" onclick="toggleManualPatchForm()">${state.manualPatchOpen ? "收起手动添加" : "+ 手动添加变动"}</button>`;
         const manualFormHtml = state.manualPatchOpen ? renderManualPatchForm() : "";
         const tableHtml = patches.length ? `
             <div class="row" style="margin-bottom:8px;">
@@ -477,7 +849,14 @@ function wireCropDrag(group, idx) {
     const stage = $("cropStage");
     const box = $("cropBox");
     if (!box) return;
-    let dragging = false, startY = 0, startTop = 0;
+    let dragging = false, startY = 0, startTop = 0, rafId = 0, pendingTop = null;
+    const applyPending = () => {
+        rafId = 0;
+        if (pendingTop === null) return;
+        const next = pendingTop;
+        pendingTop = null;
+        liveSnapChange(group, idx, next, false);
+    };
     box.addEventListener("mousedown", (e) => {
         pushUndoSnapshot();
         cropDragging = true;
@@ -491,11 +870,17 @@ function wireCropDrag(group, idx) {
     const onMove = (e) => {
         if (!dragging) return;
         const scale = 720 / (stage.clientHeight || 360);
-        const next = Math.max(0, Math.min(570, Math.round(startTop + (e.clientY - startY) * scale)));
-        liveSnapChange(group, idx, next, false);
+        pendingTop = Math.max(0, Math.min(570, Math.round(startTop + (e.clientY - startY) * scale)));
+        if (typeof requestAnimationFrame === "function") {
+            if (!rafId) rafId = requestAnimationFrame(applyPending);
+        } else {
+            applyPending();
+        }
     };
     const onUp = () => {
         if (!dragging) return;
+        if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+        applyPending();
         dragging = false;
         cropDragging = false;
         scheduleAutoSave(true);
@@ -511,7 +896,7 @@ window.liveSnapChange = function(group, idx, rawVal, fullRedraw = false) {
     const top = Math.max(0, Math.min(570, parseInt(rawVal, 10) || 0));
     if (!cropDragging) pushUndoSnapshot(fullRedraw ? "" : `${group}:${idx}:snapshot_top`);
     row.snapshot_top = top;
-    state.batch.workflow_state.snapshots_reviewed = true;
+    markSnapshotSeen(group, idx, true);
     if (cropDragging) { state.dirty = true; state.pendingSave = true; state.editRevision++; renderSaveStatus(); }
     else setDirty(true, fullRedraw);
     const box = $("cropBox");
@@ -524,7 +909,16 @@ window.liveSnapChange = function(group, idx, rawVal, fullRedraw = false) {
         button.classList.toggle("active", active);
         button.setAttribute("aria-pressed", String(active));
     });
-    if ($("liveLumiRowWrap")) $("liveLumiRowWrap").innerHTML = renderLumiRowHtml(row);
+    const wrap = $("liveLumiRowWrap");
+    if (wrap) {
+        const bgEl = !fullRedraw && typeof wrap.querySelector === "function" ? wrap.querySelector(".lumi-row-bg") : null;
+        if (bgEl) {
+            const bgY = -Math.round(top * (196 / 420));
+            bgEl.style.backgroundPosition = `0px ${bgY}px`;
+        } else {
+            wrap.innerHTML = renderLumiRowHtml(row);
+        }
+    }
     if (fullRedraw) renderStage2();
 };
 
@@ -591,16 +985,24 @@ window.editField = function(group, idx, field, val, immediate = false) {
         state.batch[group][idx].character_yatta_id = matchedChar?.yatta_id ? String(matchedChar.yatta_id) : "";
     }
     if (group === "actions" && (field === "type" || field === "zh-HANS")) {
+        const prevArt = JSON.stringify(state.batch.artifacts_plan?.ordered_entries || []);
         syncArtifactsPlanFromActions(state.batch);
+        const nextArt = JSON.stringify(state.batch.artifacts_plan?.ordered_entries || []);
+        if (prevArt !== nextArt && state.batch.workflow_state) {
+            state.batch.workflow_state.artifacts_reviewed = false;
+        }
     }
     if (group === "token_candidates" && field === "element") {
         state.batch[group][idx].element_verified = true;
     }
     setDirty(true, immediate);
     renderStage2Nav();
+    renderStage2Checklist();
     const row = state.batch[group][idx];
     if (state.s2Mode === "detail" && state.selected?.kind === group && state.selected.index === idx) {
         $("s2CenterTitle").textContent = `${group === "characters" ? "角色校对" : group === "token_candidates" ? "候选衍生卡" : "行动卡校对"} · ${row["zh-HANS"]}`;
+        if (group === "token_candidates" && field === "zh-HANS") renderTokenCenterActions(idx);
+        if (group === "actions" && field === "share_id") renderActionCenterActions(idx);
         if (field === "type" || (group === "token_candidates" && field === "element")) renderSelectedDetail();
     }
     if ($("liveLumiRowWrap")) $("liveLumiRowWrap").innerHTML = renderLumiRowHtml(row);
@@ -620,10 +1022,191 @@ window.handleFieldKeydown = function(event, input, group, idx, field) {
 
 window.setTokenDecision = function(idx, dec) {
     pushUndoSnapshot();
-    state.batch.token_candidates[idx].decision = dec;
-    state.batch.workflow_state.triage_reviewed = true;
+    const row = state.batch.token_candidates[idx];
+    const prevDec = row.decision;
+    row.decision = dec;
+    row.decision_auto = false;
+    const cands = state.batch.token_candidates || [];
+    const pendingCnt = cands.filter(c => (c.decision || "pending") === "pending").length;
+    state.batch.workflow_state ||= {};
+    if (pendingCnt > 0) {
+        state.batch.workflow_state.triage_reviewed = false;
+    } else if (cands.every(c => !c.decision_auto)) {
+        state.batch.workflow_state.triage_reviewed = true;
+    }
+    if (dec === "include" && prevDec !== "include") {
+        const key = snapshotTargetKey("token_candidates", row, idx);
+        if (!(state.s2SeenSnapshots instanceof Set) || !state.s2SeenSnapshots.has(key)) {
+            state.batch.workflow_state.snapshots_reviewed = false;
+        }
+    }
     setDirty(true, true);
     renderAll();
+};
+
+window.confirmArtifactsReviewed = function() {
+    if (!state.batch) return;
+    pushUndoSnapshot();
+    state.batch.workflow_state ||= {};
+    state.batch.workflow_state.artifacts_reviewed = true;
+    setDirty(true, true);
+    renderStage2();
+    if (typeof renderStage3Local === "function") renderStage3Local();
+    toast("已确认圣遗物排序", "ok");
+};
+
+window.confirmPatchesReviewed = function() {
+    if (!state.batch) return;
+    pushUndoSnapshot();
+    state.batch.workflow_state ||= {};
+    state.batch.workflow_state.patches_reviewed = true;
+    setDirty(true, true);
+    renderStage2();
+    if (typeof renderStage3Local === "function") renderStage3Local();
+    toast("已确认旧卡属性变动", "ok");
+};
+
+function renderActionCenterActions(actionIdx) {
+    const b = state.batch;
+    const sorted = getSortedActionEntries(b);
+    const pos = sorted.findIndex(item => item.i === actionIdx);
+    const canMoveAct = !b?.workflow_state?.applied && sorted.length > 1 && pos >= 0;
+    $("s2CenterActions").innerHTML = `
+        <button id="btnMoveActionUp" class="xs tonal" title="上移并交换 share_id" onclick="moveActionOrder(${actionIdx},-1)" ${!canMoveAct || pos <= 0 ? "disabled" : ""}>↑ 上移</button>
+        <button id="btnMoveActionDown" class="xs tonal" title="下移并交换 share_id" onclick="moveActionOrder(${actionIdx},1)" ${!canMoveAct || pos >= sorted.length - 1 ? "disabled" : ""}>↓ 下移</button>
+        <button class="xs" onclick="stepSelected(-1)">← 上一项</button>
+        <button class="xs" onclick="stepSelected(1)">下一项 →</button>`;
+}
+
+let _actDrag = null;
+window.reorderActionOrder = function(fromPos, toPos) {
+    const b = state.batch;
+    const list = b?.actions;
+    if (!b || !Array.isArray(list) || b.workflow_state?.applied) return;
+    const sorted = getSortedActionEntries(b);
+    const from = Number(fromPos);
+    const to = Number(toPos);
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to) return;
+    if (from < 0 || from >= sorted.length || to < 0 || to >= sorted.length) return;
+    const slotSids = sorted.map(item => String(item.r.share_id ?? "").trim());
+    if (slotSids.some(s => !s) || new Set(slotSids).size !== slotSids.length) {
+        toast("请先补齐或修正重复的 share_id，再调整顺序", "warn");
+        return;
+    }
+    const order = sorted.map(item => item.i);
+    const [movedIdx] = order.splice(from, 1);
+    order.splice(to, 0, movedIdx);
+    pushUndoSnapshot();
+    order.forEach((cardIdx, pos) => {
+        list[cardIdx].share_id = slotSids[pos];
+    });
+    setDirty(true, true);
+    renderStage2();
+    if (typeof renderStage3Local === "function") renderStage3Local();
+};
+window.moveActionOrder = function(actionIdx, delta) {
+    const sorted = getSortedActionEntries(state.batch);
+    const pos = sorted.findIndex(item => item.i === Number(actionIdx));
+    if (pos < 0) return;
+    window.reorderActionOrder(pos, pos + Number(delta));
+};
+window.onActionDragStart = (e, pos) => {
+    if (state.batch?.workflow_state?.applied) { e.preventDefault(); return; }
+    _actDrag = pos;
+    if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", `action:${pos}`);
+    }
+    e.currentTarget?.classList?.add("action-dragging");
+};
+window.onActionDragOver = (e) => {
+    if (_actDrag === null) return;
+    e.preventDefault();
+    e.currentTarget?.classList?.add("action-drag-over");
+};
+window.onActionDragLeave = (e) => {
+    e.currentTarget?.classList?.remove("action-drag-over");
+};
+window.onActionDrop = (e, targetPos) => {
+    if (_actDrag === null) return;
+    e.preventDefault();
+    e.currentTarget?.classList?.remove("action-drag-over");
+    const fromPos = _actDrag;
+    _actDrag = null;
+    if (fromPos !== targetPos) window.reorderActionOrder(fromPos, targetPos);
+};
+window.onActionDragEnd = (e) => {
+    _actDrag = null;
+    e.currentTarget?.classList?.remove("action-dragging");
+    document.querySelectorAll(".nav-item.action-drag-over").forEach(el => el.classList.remove("action-drag-over"));
+};
+
+function renderTokenCenterActions(idx) {
+    const b = state.batch;
+    const tokIds = computeTokenPreviewIds();
+    const curId = tokIds.has(idx) ? tokIds.get(idx) : null;
+    const candsLen = (b?.token_candidates || []).length;
+    const canMoveTok = !b?.workflow_state?.applied && candsLen > 1 && state.enrichingTokenIdx === null;
+    const idPill = curId !== null
+        ? `<span class="pill ok" title="按当前收录顺序分配的 tokens.csv ID">${b?.workflow_state?.applied ? "已入库" : "预计"} #${curId}</span>`
+        : "";
+    $("s2CenterActions").innerHTML = `${idPill}
+        <button id="btnMoveTokenUp" class="xs tonal" title="上移此衍生卡入库顺序" onclick="moveTokenCandidate(${idx},-1)" ${!canMoveTok || idx === 0 ? "disabled" : ""}>↑ 上移</button>
+        <button id="btnMoveTokenDown" class="xs tonal" title="下移此衍生卡入库顺序" onclick="moveTokenCandidate(${idx},1)" ${!canMoveTok || idx >= candsLen - 1 ? "disabled" : ""}>↓ 下移</button>
+        <button class="xs" onclick="stepSelected(-1)">← 上一项</button>
+        <button class="xs" onclick="stepSelected(1)">下一项 →</button>`;
+}
+
+let _tokDrag = null;
+window.reorderTokenCandidate = function(fromIdx, toIdx) {
+    const b = state.batch;
+    const list = b?.token_candidates;
+    if (!b || !Array.isArray(list) || b.workflow_state?.applied || state.enrichingTokenIdx !== null) return;
+    const from = Number(fromIdx);
+    const to = Number(toIdx);
+    if (!Number.isInteger(from) || !Number.isInteger(to) || from === to) return;
+    if (from < 0 || from >= list.length || to < 0 || to >= list.length) return;
+    pushUndoSnapshot();
+    const [moved] = list.splice(from, 1);
+    list.splice(to, 0, moved);
+    if (state.selected?.kind === "token_candidates") {
+        const cur = state.selected.index;
+        if (cur === from) state.selected.index = to;
+        else if (from < cur && cur <= to) state.selected.index = cur - 1;
+        else if (to <= cur && cur < from) state.selected.index = cur + 1;
+    }
+    setDirty(true, true);
+    renderStage2();
+};
+window.moveTokenCandidate = (idx, delta) => window.reorderTokenCandidate(idx, idx + delta);
+window.onTokenDragStart = (e, idx) => {
+    if (state.batch?.workflow_state?.applied || state.enrichingTokenIdx !== null) { e.preventDefault(); return; }
+    _tokDrag = idx;
+    if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(idx));
+    }
+    e.currentTarget?.classList?.add("token-dragging");
+};
+window.onTokenDragOver = (e) => {
+    if (_tokDrag === null) return;
+    e.preventDefault();
+    e.currentTarget?.classList?.add("token-drag-over");
+};
+window.onTokenDragLeave = (e) => {
+    e.currentTarget?.classList?.remove("token-drag-over");
+};
+window.onTokenDrop = (e, targetIdx) => {
+    e.preventDefault();
+    e.currentTarget?.classList?.remove("token-drag-over");
+    const fromIdx = _tokDrag;
+    _tokDrag = null;
+    if (fromIdx !== null && fromIdx !== targetIdx) window.reorderTokenCandidate(fromIdx, targetIdx);
+};
+window.onTokenDragEnd = (e) => {
+    _tokDrag = null;
+    e.currentTarget?.classList?.remove("token-dragging");
+    document.querySelectorAll(".nav-item.token-drag-over").forEach(el => el.classList.remove("token-drag-over"));
 };
 
 let _artDrag = null;
@@ -636,8 +1219,10 @@ window.onArtDrop = (e, target) => {
     const [m] = arr.splice(_artDrag, 1);
     arr.splice(target, 0, m);
     _artDrag = null;
+    state.batch.workflow_state ||= {};
+    state.batch.workflow_state.artifacts_reviewed = true;
     setDirty(true, true);
-    renderSelectedDetail();
+    renderStage2();
 };
 window.moveArtifact = (idx, delta) => {
     const arr = state.batch.artifacts_plan.ordered_entries;
@@ -645,8 +1230,10 @@ window.moveArtifact = (idx, delta) => {
     if (t < 0 || t >= arr.length) return;
     pushUndoSnapshot();
     [arr[idx], arr[t]] = [arr[t], arr[idx]];
+    state.batch.workflow_state ||= {};
+    state.batch.workflow_state.artifacts_reviewed = true;
     setDirty(true, true);
-    renderSelectedDetail();
+    renderStage2();
 };
 window.togglePatch = (i, checked) => { pushUndoSnapshot(); state.batch.patches[i].accepted = checked; confirmPatchHints(i, checked); setDirty(true, true); renderStage2(); };
 window.setAllPatches = (checked) => { pushUndoSnapshot(); (state.batch?.patches || []).forEach((p, i) => { p.accepted = checked; confirmPatchHints(i, checked); }); setDirty(true, true); renderStage2(); };
@@ -892,6 +1479,8 @@ window.submitManualPatch = function() {
             });
         }
     }
+    state.batch.workflow_state ||= {};
+    state.batch.workflow_state.patches_reviewed = false;
     setDirty(true, true);
     renderStage2();
     toast(`已添加 ${additions.length} 项旧卡变动`, "ok");
@@ -901,6 +1490,8 @@ window.removeManualPatch = function(i) {
     if (!list[i]?.manual) return;
     pushUndoSnapshot();
     list.splice(i, 1);
+    state.batch.workflow_state ||= {};
+    state.batch.workflow_state.patches_reviewed = false;
     setDirty(true, true);
     renderStage2();
 };
@@ -924,9 +1515,13 @@ window.enrichTokenCandidate = async function(idx) {
     state.enrichingTokenIdx = idx;
     renderSelectedDetail();
     try {
-        const res = await api(`/api/batch/${encodeURIComponent(version)}/enrich-tokens`, {
-            method: "POST", body: JSON.stringify({ index: idx, sync: true }),
-        });
+        const res = await runTrackedTask(
+            "enrich-token",
+            `补查词条说明 (${origRow["zh-HANS"] || ""})`,
+            () => api(`/api/batch/${encodeURIComponent(version)}/enrich-tokens`, {
+                method: "POST", body: JSON.stringify({ index: idx, sync: true }),
+            })
+        );
         if (state.batch !== batch || state.version !== version) return;
         if (!res.ok) {
             openLogBar();
@@ -1025,9 +1620,13 @@ function mergeWorkflowResult(batch) {
 window.switchImg = async function(group, index, slot, source) {
     const batch = state.batch;
     const version = state.version;
-    const res = await api(`/api/batch/${encodeURIComponent(version)}/switch-image-source`, {
-        method: "POST", body: JSON.stringify({ row_group: group, row_index: index, slot, source }),
-    });
+    const res = await runTrackedTask(
+        "switch-img",
+        `切换图源 (${source})`,
+        () => api(`/api/batch/${encodeURIComponent(version)}/switch-image-source`, {
+            method: "POST", body: JSON.stringify({ row_group: group, row_index: index, slot, source }),
+        })
+    );
     if (state.batch !== batch || state.version !== version) return;
     if (res.ok) { mergeImageResult(res.batch); mergeWorkflowResult(res.batch); state.imgBust = Date.now(); renderAll(); toast(`已切换图源至 ${source}`, "ok"); }
     else toast(res.error || "切源失败", "err");
@@ -1043,16 +1642,20 @@ function wireDropzones() {
             const version = state.version;
             const rd = new FileReader();
             rd.onload = async () => {
-                const res = await api(`/api/batch/${encodeURIComponent(version)}/upload-image`, {
-                    method: "POST",
-                    body: JSON.stringify({
-                        filename: el.dataset.stem + ".png",
-                        data_base64: rd.result,
-                        kind: el.dataset.kind,
-                        row_group: el.dataset.group,
-                        row_index: parseInt(el.dataset.idx, 10),
-                    }),
-                });
+                const res = await runTrackedTask(
+                    "upload-img",
+                    "上传并校验 PNG",
+                    () => api(`/api/batch/${encodeURIComponent(version)}/upload-image`, {
+                        method: "POST",
+                        body: JSON.stringify({
+                            filename: el.dataset.stem + ".png",
+                            data_base64: rd.result,
+                            kind: el.dataset.kind,
+                            row_group: el.dataset.group,
+                            row_index: parseInt(el.dataset.idx, 10),
+                        }),
+                    })
+                );
                 if (state.batch !== batch || state.version !== version) return;
                 if (res.ok) {
                     mergeImageResult(res.batch); mergeWorkflowResult(res.batch); state.imgBust = Date.now(); renderAll();

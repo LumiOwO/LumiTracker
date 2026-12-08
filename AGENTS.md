@@ -24,7 +24,7 @@ Read [the working guide](agent/README.md) for general architecture, build/run in
 | `cicd/card_studio/` | Shared card pipeline CLI and `web/` Card Studio server/UI |
 | `temp/card_studio/` | Ignored Studio runtime: batches, images, rollback snapshots, logs, instance state |
 
-The solution has eight projects. M1 scaffolds Core/UI/Tests; later milestones move the domain and shared UI implementations and remove OB's legacy Main/Watcher dependencies. Config owns injectable `IAppPaths` and disposable `AppEnvironment`; the static `Configuration` facade remains compatible.
+The solution has eight projects: Config owns injectable `IAppPaths` and disposable `AppEnvironment` (preserving the static `Configuration` facade), Core owns non-WPF domain/protocol/updating logic, UI owns shared WPF presentation, and OB depends only on Config, Core, and UI.
 
 ## Runtime Logs (Portable Quick Reference)
 
@@ -45,7 +45,7 @@ $dataRoot = if ($env:LUMITRACKER_DATA_ROOT) { $env:LUMITRACKER_DATA_ROOT } else 
 - Bare-root layout: `{.git,_shared,develop,<milestone-worktrees>}`. Work only in the assigned worktree. Never modify `develop`, `develop/publish`, or `_shared` during refactoring. Keep relative Git pointers with `repositoryformatversion = 0`; use `cicd/scripts/worktree_init.ps1` for worktree initialization.
 - Junctions are writable aliases. `cicd/setup_python.bat` rejects reparse/shared Python paths unless explicitly authorized with `--allow-shared-write`. Never bypass this guard for routine setup or tests. Keep temporary output under `agent/temp/`.
 - Preserve recognition algorithms, thresholds, regions, generated IDs, IPC payloads, update feeds/package layout, INI/launcher behavior, user data formats, and OBS exports. Leave the native launcher unchanged. The first refactor release must use a distinct `InfoName` for old-client upgrade compatibility.
-- Published configs contain no development keys. C# user overrides and `LUMITRACKER_DATA_ROOT` provide isolation; Python missing-key defaults are safe in M1, with user-override propagation deferred to M2.
+- Published configs contain no development keys. C# user overrides, `LUMITRACKER_DATA_ROOT`, and `init.json` `user_config_path` provide runtime isolation.
 - Do not commit when the task reserves commits for human review. When authorized, use author `ai-agent <agent@lumitracker.local>`, subject `[agent] <scope>: <summary>` (at most 72 characters), a concise bullet body, and one final `Model: <Full Model Name>` trailer. Preserve branch authors on human merges.
 - Never add machine-local absolute paths or personal identities to tracked files. Numeric parses in both `src/` and `tests/` must use `CultureInfo.InvariantCulture`; `RS0030` is an error.
 

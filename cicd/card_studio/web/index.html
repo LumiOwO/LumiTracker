@@ -16,7 +16,7 @@
     <div class="brand-mark">L</div>
     <div>
       <div class="brand-title">LumiTracker Card Studio</div>
-      <span class="brand-sub" id="metaSub">七圣召唤卡牌更新工作台</span>
+      <span class="brand-sub" id="metaSub">Card Studio</span>
     </div>
   </div>
 
@@ -41,20 +41,79 @@
   </div>
 
   <div class="topbar-right">
-    <span id="connectionStatus" class="pill ok"><span class="dot-ind dot-ok"></span>服务在线</span>
-    <span class="save-state"><span id="saveStatus" class="muted"><svg class="ui-icon" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.2L6.4 11.5L13 4.8"/></svg>已保存</span><button id="btnRetrySave" class="ghost xs hidden">重试</button></span>
+    <div class="task-pill-wrap" id="taskPillWrap">
+      <button id="globalTaskPill" class="pill info global-task-pill hidden" type="button" aria-expanded="false" aria-controls="taskListPopover" title="点击展开/收起实时日志"><span class="btn-spinner" style="width:12px;height:12px" aria-hidden="true"></span><span id="globalTaskText" class="global-task-text"></span><span id="globalTaskMeter" class="global-task-meter hidden"><span class="global-task-track"><span id="globalTaskBar" class="global-task-bar"></span></span><span id="globalTaskPct" class="global-task-pct"></span></span><span id="globalTaskMore" class="global-task-more hidden"></span></button>
+      <div id="taskListPopover" class="task-list-popover hidden"></div>
+    </div>
+    <span id="connectionStatus" class="pill ok hidden"><span class="dot-ind dot-ok"></span>服务在线</span>
+    <span id="saveStateWrap" class="save-state hidden"><span id="saveStatus" class="muted hidden"></span><button id="btnRetrySave" class="ghost xs hidden">重试</button></span>
     <button id="btnUndoDraft" class="sm" title="撤销上一步修改 (Ctrl+Z)" aria-label="撤销上一步修改" disabled>↶</button>
     <button id="btnOpenGuide" class="sm">? 使用指南</button>
-    <button id="btnSettings" class="ghost sm" aria-label="字体设置" aria-expanded="false">⚙</button>
+    <button id="btnSettings" class="ghost sm" aria-label="设置与本地凭证" aria-expanded="false">⚙</button>
     <div id="settingsPopover" class="settings-popover hidden">
-      <label for="fontSizeRange"><strong>界面字号</strong></label>
-      <input id="fontSizeRange" type="range" min="12" max="20" step="0.5" value="16" />
-      <div class="row">
-        <div class="input-group">
-          <input id="fontSizeInput" type="number" min="12" max="20" step="0.5" value="16" aria-label="界面字号" />
-          <span>px</span>
+      <div class="settings-section">
+        <label for="fontSizeRange"><strong>界面字号</strong></label>
+        <input id="fontSizeRange" type="range" min="12" max="20" step="0.5" value="16" />
+        <div class="row">
+          <div class="input-group">
+            <input id="fontSizeInput" type="number" min="12" max="20" step="0.5" value="16" aria-label="界面字号" />
+            <span>px</span>
+          </div>
+          <button id="btnResetFontSize" class="sm">重置</button>
         </div>
-        <button id="btnResetFontSize" class="sm">重置</button>
+      </div>
+      <div class="settings-divider"></div>
+      <div class="settings-section" id="credSettingsSection">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+          <strong>本地外部集成凭证</strong>
+          <button id="btnVerifyCredentials" class="tonal xs" title="重新读取本地配置并在线检测已配置凭证是否有效">测试有效性</button>
+        </div>
+        <div class="cred-field">
+          <div class="cred-head">
+            <label for="credGithubToken">GitHub <a href="https://github.com/settings/tokens" target="_blank" rel="noopener" class="cred-help-link">获取</a></label>
+            <span id="credSourceGithub" class="pill">未检测</span>
+          </div>
+          <div class="cred-input-row">
+            <input id="credGithubToken" type="password" autocomplete="off" placeholder="GitHub Token（留空沿用自动检测；输入覆盖）" />
+            <button id="btnClearGithubToken" class="xs ghost" title="清除本地设置，回退默认来源">清除</button>
+          </div>
+          <div id="credVerifyGithub" class="cred-verify hidden"></div>
+        </div>
+        <div class="cred-field">
+          <div class="cred-head">
+            <label for="credGiteeToken">Gitee <a href="https://gitee.com/profile/personal_access_tokens" target="_blank" rel="noopener" class="cred-help-link">获取</a></label>
+            <span id="credSourceGitee" class="pill">未检测</span>
+          </div>
+          <div class="cred-input-row">
+            <input id="credGiteeToken" type="password" autocomplete="off" placeholder="Gitee 私人令牌（需勾选 projects 权限）" />
+            <button id="btnClearGiteeToken" class="xs ghost" title="清除本地设置">清除</button>
+          </div>
+          <div id="credVerifyGitee" class="cred-verify hidden"></div>
+        </div>
+        <div class="cred-field">
+          <div class="cred-head">
+            <label for="credQqToken">QQ 文档 <a href="https://docs.qq.com/scenario/open-claw.html?nlc=1" target="_blank" rel="noopener" class="cred-help-link">获取</a></label>
+            <span id="credSourceQq" class="pill">未检测</span>
+          </div>
+          <div class="cred-input-row">
+            <input id="credQqToken" type="password" autocomplete="off" placeholder="QQ 文档个人 Token" />
+            <button id="btnClearQqToken" class="xs ghost" title="清除本地 Token">清除</button>
+          </div>
+          <div class="cred-input-row" style="margin-top:5px;">
+            <input id="credQqFileId" type="password" autocomplete="off" placeholder="QQ 文档表格链接或 File ID" />
+            <button id="btnClearQqFileId" class="xs ghost" title="清除本地文档链接">清除</button>
+          </div>
+          <div id="credVerifyQq" class="cred-verify hidden"></div>
+        </div>
+        <div class="row" style="margin-top:8px;">
+          <button id="btnSaveCredentials" class="primary sm" style="flex:1;">保存本地设置</button>
+        </div>
+        <div class="cred-hint muted">仅存本机 local_credentials.json（Git 忽略）</div>
+        <div class="settings-divider"></div>
+        <div class="row" style="justify-content:space-between;align-items:center;">
+          <span class="muted" style="font-size:0.8rem;">本地工作台服务</span>
+          <button id="btnShutdownStudio" class="danger sm">关闭 Card Studio 服务</button>
+        </div>
       </div>
     </div>
   </div>
@@ -63,7 +122,7 @@
 <!-- FULL-VIEWPORT WORKSPACE -->
 <main class="workspace">
   <div id="disconnectBanner" class="connection-banner hidden">
-    <span>后台服务已断开（可能关闭了控制台窗口）。重新双击 cicd/card_studio.bat 启动后将自动重连，当前界面修改将暂存，重连后自动保存。</span>
+    <span id="disconnectBannerText">后台服务已断开（可能关闭了控制台窗口）。重新双击 cicd/card_studio.bat 启动后将自动重连，当前界面修改将暂存，重连后自动保存。</span>
     <button id="btnReconnect" class="warn sm">立即重连</button>
   </div>
   <!-- STAGE 1: FETCH & ANNOUNCEMENT -->
@@ -71,7 +130,10 @@
     <div class="pane s1-left">
       <div class="pane-head">
         <span class="pane-title">采集设置</span>
-        <span class="pill info" id="metaDbVer">当前库: -</span>
+        <div class="row">
+          <span class="pill info" id="metaDbVer">卡牌数据版本 -</span>
+          <span class="pill" id="metaAppVerS1">APP版本 -</span>
+        </div>
       </div>
       <div class="pane-body scroll">
         <div class="subcard">
@@ -139,14 +201,22 @@
 
     </div>
 
-    <!-- Center Editor / Overview -->
-    <div class="pane s2-center">
-      <div class="pane-head">
-        <span class="pane-title" id="s2CenterTitle">校对编辑区</span>
-        <div class="row" id="s2CenterActions"></div>
+    <!-- Center Column: Stage 2 Global Checklist + Editor / Overview -->
+    <div class="s2-center-col">
+      <div id="s2ChecklistCard" class="pane s2-checklist-card hidden">
+        <div id="s2ChecklistFlow" class="s3-checklist-flow s2-checklist-flow"></div>
       </div>
-      <div class="pane-body scroll">
-        <div id="s2CenterBody"><div class="muted">请先在「阶段 1」拉取数据，或从顶部下拉框选择已有批次。</div></div>
+      <div class="pane s2-center">
+        <div class="pane-head">
+          <div class="row">
+            <span class="pane-title" id="s2CenterTitle">校对编辑区</span>
+            <span class="pill" id="metaVerS2">卡牌数据版本 - · APP版本 -</span>
+          </div>
+          <div class="row" id="s2CenterActions"></div>
+        </div>
+        <div class="pane-body scroll">
+          <div id="s2CenterBody"><div class="muted">请先在「阶段 1」拉取数据，或从顶部下拉框选择已有批次。</div></div>
+        </div>
       </div>
     </div>
 
@@ -169,10 +239,24 @@
         <div class="subcard s3-hero-card">
           <div class="subcard-title">
             <span>本地构建与验证</span>
-            <span class="pill" id="s3PipelinePill">待执行</span>
+            <button id="btnRollback" class="warn xs hidden" disabled title="撤销将还原 cards/ 快照并同步重建旧版 DB，保留阶段 2 编辑">撤销写入</button>
           </div>
+          <div class="s3-props-row">
+            <div class="field">
+              <label for="propVersionInput">记牌器版本</label>
+              <input id="propVersionInput" class="mono" placeholder="如 1.4.0" />
+            </div>
+            <div class="field">
+              <label for="propBetaInput">Beta</label>
+              <input id="propBetaInput" class="mono" placeholder="空或 0=正式版" />
+            </div>
+            <div class="field">
+              <label for="propPatchInput">Patch</label>
+              <input id="propPatchInput" class="mono" type="number" min="0" step="1" value="0" />
+            </div>
+          </div>
+          <div id="propsDraftStatus" class="s3-props-meta"></div>
           <button id="btnRunAllPipeline" class="hero-pipeline">一键执行全部流程</button>
-          <div id="s3Stepper" class="s3-stepper"></div>
           <div id="s3LastSummary" class="s3-summary hidden"></div>
           <div class="s3-step-grid s3-step-grid-inset">
             <button id="btnDryRun" class="tonal">预检 Dry-Run</button>
@@ -180,32 +264,27 @@
             <button id="btnOpsBuild" class="tonal">编译 Release x64</button>
             <button id="btnOpsVerifyFast" class="tonal">冒烟与快速回归</button>
           </div>
-          <div id="rollbackRow" class="s3-rollback-inline hidden">
-            <span class="muted">撤销将还原 <span class="mono">cards/</span> 快照并同步重建旧版 DB，保留阶段 2 编辑</span>
-            <button id="btnRollback" class="warn sm" disabled>撤销本次写入</button>
-          </div>
         </div>
 
         <div class="subcard">
           <div class="subcard-title">
             <span>本地验收</span>
-            <div class="row">
-              <span class="pill" id="s3BuildReadyPill">尚未编译</span>
-              <button id="btnGenTestCodes" class="tonal sm">生成测试码</button>
-            </div>
           </div>
-          <button id="btnOpsLaunch" class="primary s3-launch-btn">启动 LumiTrackerApp</button>
+          <div class="col-grid-2 s3-control-row">
+            <button id="btnGenTestCodes" class="tonal">生成测试码</button>
+            <button id="btnOpsLaunch" class="primary">启动 LumiTrackerApp</button>
+          </div>
           <div id="testCodesBox" class="s3-codes-wrap"></div>
         </div>
 
         <div class="subcard">
           <div class="subcard-title">
             <span>Eagle 图库同步</span>
-            <span id="s3EaglePill" class="pill">未同步</span>
+            <span id="s3EagleOnlinePill" class="pill"><span class="dot-ind dot-muted"></span>Eagle 检测中</span>
           </div>
           <div class="col-grid-2 s3-control-row">
             <button id="btnEagleCheck" class="tonal">只读检查缺失</button>
-            <button id="btnEagleSync" class="warn">同步缺失 PNG</button>
+            <button id="btnEagleSync" class="danger-solid">同步缺失 PNG</button>
           </div>
           <div id="eagleResultBox" class="s3-eagle-result"></div>
         </div>
@@ -214,47 +293,58 @@
 
     <div class="pane s3-col">
       <div class="pane-body scroll">
+        <div class="subcard s3-checklist-card">
+          <div id="s3ManualChecklist" class="s3-checklist-flow"></div>
+        </div>
+
         <div class="subcard">
           <div class="subcard-title">
-            <span>打包与发布预演</span>
+            <span>打包与发布</span>
             <div class="row">
-              <span id="s3PkgPill" class="pill">未打包</span>
+              <span id="s3DbVerPill" class="pill info">卡牌数据版本 -</span>
               <div class="row" id="propsPills"></div>
-              <span id="changelogBadge" class="pill">未校验</span>
             </div>
           </div>
           <div class="col-grid-2 s3-control-row">
             <button id="btnOpsPkgPatch" class="tonal">打包补丁包</button>
-            <button id="btnOpsPkgFull" class="tonal">打包完整安装包</button>
+            <button id="btnOpsPkgFull" class="primary">打包完整安装包</button>
           </div>
           <textarea id="changelogInput" rows="5" class="mono s3-changelog" placeholder="### 新增功能&#10;- 添加了 7.3 版本新卡牌&#10;----------&#10;### New Features&#10;- Added 7.3 cards&#10;----------&#10;### 新機能&#10;- 7.3 カードを追加"></textarea>
-          <div class="inline-controls release-controls">
-            <select id="releaseChannel">
-              <option value="stable">正式版</option>
-              <option value="beta">内测版</option>
-            </select>
-            <button id="btnValidateChangelog" class="tonal">校验分隔符</button>
-            <button id="btnReleaseDryRun" class="primary">发布预演 Dry-Run（只读）</button>
+          <div id="patchNotesWrap" class="hidden" style="margin-bottom:8px;">
+            <label for="patchNotesInput" class="s3-mini-label" id="patchNotesLabel">热修补丁说明（Patch1.md）</label>
+            <textarea id="patchNotesInput" rows="3" class="mono s3-changelog" style="margin-bottom:0;" placeholder="### 问题修复&#10;- 修复了..."></textarea>
           </div>
-          <div id="releaseDryRunSummary" class="s3-summary hidden"></div>
+          <div class="col-grid-2">
+            <button id="btnReleaseDryRun" class="tonal" disabled title="需先完成顶部前置检查清单前 5 项">发布预演 Dry-Run</button>
+            <button id="btnReleaseExecute" class="publish-solid" disabled title="需先完成前置检查清单、通过发布预演 Dry-Run 且配置 GitHub/Gitee 凭证">正式上传发布</button>
+          </div>
+          <div id="releaseDryRunSummary" class="s3-result-wrap hidden"></div>
         </div>
 
         <div class="subcard">
           <div class="subcard-title">
             <span>QQ 文档同步与 <span class="mono">.xlsx</span> 校验</span>
-            <span id="s3WorkbookPill" class="pill">未校验</span>
           </div>
-          <div id="qqCopyButtons" class="row s3-btn-row">
-            <button id="btnLoadQqPaste" class="tonal sm" onclick="loadQqPaste()">生成粘贴块</button>
+          <div class="col-grid-2 s3-control-row">
+            <button id="btnQqRemoteDiff" class="tonal">远程 Diff 预检</button>
+            <button id="btnQqRemoteSync" class="danger-solid">同步到在线文档并校验</button>
           </div>
-          <div class="inline-controls s3-control-row">
-            <input id="workbookPathInput" placeholder="输入或拖入 cards/ 下的 .xlsx 路径" />
-            <button id="btnVerifyWorkbook" class="tonal">校验 .xlsx</button>
-          </div>
-          <div id="xlsxDropzone" class="dropzone">拖入或点击选择 .xlsx</div>
-          <input id="xlsxFileInput" type="file" accept=".xlsx" class="hidden" />
-          <div id="qqModHints" class="s3-mod-hints hidden"></div>
+          <div id="qqRemoteBox" class="s3-result-wrap"></div>
           <div id="workbookVerifyResult" class="s3-result-wrap"></div>
+          <details id="qqManualFallback" class="s3-manual-fallback">
+            <summary>手动备选：TSV 粘贴与本地 .xlsx 校验</summary>
+            <div class="s3-manual-fallback-body">
+              <div class="row s3-btn-row">
+                <div id="qqCopyButtons" class="row">
+                  <button id="btnLoadQqPaste" class="tonal sm" onclick="loadQqPaste()">生成粘贴块</button>
+                </div>
+                <button id="btnVerifyWorkbook" class="tonal sm" title="校验固定路径 cards/【七圣】多语言文本&amp;卡牌数据.xlsx">校验本地 .xlsx</button>
+              </div>
+              <div id="xlsxDropzone" class="dropzone">拖入或点击上传自定义 .xlsx</div>
+              <input id="xlsxFileInput" type="file" accept=".xlsx" class="hidden" />
+              <div id="qqModHints" class="s3-mod-hints hidden"></div>
+            </div>
+          </details>
         </div>
       </div>
     </div>
@@ -265,10 +355,9 @@
 <footer id="logBar" class="logbar collapsed">
   <div id="logBarResize" class="logbar-resize" title="拖动调整日志面板高度"></div>
   <div class="logbar-head" id="logBarToggle">
+    <svg id="logBarChevron" class="ui-icon logbar-chevron" width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 10L8 6L12 10"/></svg>
     <strong>实时运行日志</strong>
-    <span id="jobStatusPill" class="pill">空闲</span>
     <span class="spacer"></span>
-    <span class="muted" id="logBarHint">点击展开</span>
     <button id="btnClearLogs" class="ghost sm" title="清空当前视图（不删除磁盘日志文件）">清空视图</button>
     <button id="btnOpenLogs" class="ghost sm">打开日志目录</button>
   </div>
@@ -285,7 +374,7 @@
     <div class="pane-body scroll">
       <div class="guide-step"><div class="guide-num">1</div><div><strong>阶段 1 · 采集与公告</strong><p class="muted">输入原神版本号拉取数据；更换公告只更新公告内容。点击上方 KPI 卡片可直达阶段 2 对应分组。</p></div></div>
       <div class="guide-step"><div class="guide-num">2</div><div><strong>阶段 2 · 核对与微调</strong><p class="muted">核对分享码、卡牌与 AI 建议，拖动裁剪框调整预览。修改自动保存，断线后暂存并在重连时写回。</p></div></div>
-      <div class="guide-step"><div class="guide-num">3</div><div><strong>阶段 3 · 写入与发布</strong><p class="muted">左栏「一键执行全部流程」完成预检、写入建库、编译 Release、冒烟回归与测试码生成，并可启动 App 验收、全量同步撤销与本地 Eagle 同步；右栏置顶打包与发布预演，下方完成 QQ 文档同步与 .xlsx 校验。</p></div></div>
+      <div class="guide-step"><div class="guide-num">3</div><div><strong>阶段 3 · 写入与发布</strong><p class="muted">左栏「一键执行全部流程」完成预检、写入建库、编译 Release、冒烟回归与测试码生成，并可启动 App 验收、全量同步撤销与实时检测本地 Eagle 同步；右栏配置记牌器版本号、执行打包、预演与正式上传发布（GitHub 优先系统代理，Gitee 强制直连），下方完成 QQ 文档在线同步、六表校验与人工发布 Checklist。</p></div></div>
       <div class="subcard">
         <div class="subcard-title">状态圆点与快捷键</div>
         <div class="row" style="gap:14px;margin-bottom:6px;">
@@ -298,6 +387,27 @@
           • <code>[</code> / <code>]</code>：快速切换上一张 / 下一张卡 &nbsp;|&nbsp;
           • <code>Ctrl + S</code>：立即写回草稿；<code>Ctrl + Z</code>：撤销上一步（文本框内保留原生撤销）
         </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- LIVE RELEASE CONFIRMATION MODAL -->
+<div id="releaseConfirmModal" class="modal-mask hidden">
+  <div class="modal-card modal-card-sm">
+    <div class="pane-head">
+      <span class="pane-title">确认正式上传发布</span>
+      <button id="btnCloseReleaseConfirm" class="sm">取消</button>
+    </div>
+    <div class="pane-body">
+      <div id="releaseConfirmDesc" class="alert warn"></div>
+      <div class="field" style="margin-top:8px;">
+        <label for="releaseConfirmTagInput">请准确输入待发布 Tag 以确认推送到 GitHub 与 Gitee</label>
+        <input id="releaseConfirmTagInput" class="mono" autocomplete="off" placeholder="如 v1.4.0-beta1" />
+      </div>
+      <div class="row" style="margin-top:12px;justify-content:flex-end;">
+        <button id="btnCancelReleaseConfirm" class="sm">取消</button>
+        <button id="btnConfirmReleaseExecute" class="publish-solid sm" disabled>确认上传发布</button>
       </div>
     </div>
   </div>

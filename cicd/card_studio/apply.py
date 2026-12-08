@@ -193,6 +193,7 @@ def rollback_last_apply(update_dir, expected_cards_dir=None, allow_shared_write=
             "release_dry_run_ok",
         ):
             state[key] = False
+        state["packaged_mode"] = ""
         save_json_atomic(batch_path, batch)
     for qq_name in ("qq_doc_paste.json", "qq_doc_sync.md"):
         qq_file = check_write(update_dir / qq_name, allow_shared_write)
@@ -205,7 +206,7 @@ def reset_batch_draft(update_dir, allow_shared_write=False) -> dict:
     update_dir = check_write(update_dir, allow_shared_write)
     batch = load_batch(update_dir)
     if (batch is not None and batch["workflow_state"].get("applied") is True) or (update_dir / ROLLBACK_DIR_NAME).exists():
-        raise ValueError("Cannot reset draft after apply; rollback the apply first.")
+        raise ValueError("该批次已写入 cards/，清空草稿前请先执行「撤销写入」。")
     if update_dir.is_dir() and ((update_dir / "batch.json").is_file() or (update_dir / "images").is_dir()):
         shutil.rmtree(update_dir)
     return {"ok": True, "removed": str(update_dir)}
@@ -250,21 +251,21 @@ def _validate_csv_rows(path, required_fields, is_token=False):
     if not path.is_file():
         if is_token:
             return []
-        raise FileNotFoundError(f"Required file not found: {path}")
+        raise FileNotFoundError(f"缺少必需数据文件：{path}")
     with path.open("r", encoding="utf-8", newline="") as stream:
         reader = csv.DictReader(stream)
         missing = set(required_fields) - set(reader.fieldnames or [])
         if missing:
-            raise ValueError(f"Missing CSV headers in {path}: {', '.join(sorted(missing))}")
+            raise ValueError(f"CSV 表头缺失（{path}）：{', '.join(sorted(missing))}")
         rows = list(reader)
     if is_token and not rows:
         return []
     for idx, row in enumerate(rows):
         if None in row:
-            raise ValueError(f"Unexpected extra CSV cells in {path} at row {idx + 2}")
+            raise ValueError(f"CSV 第 {idx + 2} 行存在多余列（{path}）。")
         for field in required_fields:
             if not row.get(field) or not str(row.get(field)).strip():
-                raise ValueError(f"Validation Error in {path} at row {idx + 2}: '{field}' is missing or blank.")
+                raise ValueError(f"数据校验失败（{path} 第 {idx + 2} 行）：字段 '{field}' 不能为空。")
     return rows
 
 
@@ -272,19 +273,19 @@ def _validate_row_fields(rows, required_fields, label):
     for idx, row in enumerate(rows):
         for field in required_fields:
             if not str(row.get(field) or "").strip():
-                raise ValueError(f"Validation Error in {label} row #{idx + 1} ('{row.get('zh-HANS', '')}'): '{field}' is blank.")
+                raise ValueError(f"数据校验失败（{label} 第 {idx + 1} 项「{row.get('zh-HANS', '')}」）：字段 '{field}' 不能为空。")
 
 
 def _validate_snapshot_top(raw_val, label):
     text = "" if raw_val is None else str(raw_val).strip()
     if not text:
-        raise ValueError(f"Validation Error in {label}: 'snapshot_top' is blank.")
+        raise ValueError(f"数据校验失败（{label}）：裁剪位置 snapshot_top 不能为空。")
     try:
         top = int(text)
     except ValueError as exc:
-        raise ValueError(f"Validation Error in {label}: invalid snapshot_top {raw_val!r}.") from exc
+        raise ValueError(f"数据校验失败（{label}）：无效的裁剪位置 snapshot_top={raw_val!r}。") from exc
     if top < 0 or top > 570:
-        raise ValueError(f"Validation Error in {label}: snapshot_top {top} out of range 0..570.")
+        raise ValueError(f"数据校验失败（{label}）：裁剪位置 snapshot_top={top} 超出有效范围 0..570。")
     return str(top)
 
 
@@ -292,49 +293,49 @@ def _validate_cost_and_element(cost_raw, elem_raw, label, require_cost=False, re
     elem = str(elem_raw or "").strip()
     cost = "" if cost_raw is None else str(cost_raw).strip()
     if require_element and not elem:
-        raise ValueError(f"Validation Error in {label}: 'element' is blank.")
+        raise ValueError(f"数据校验失败（{label}）：元素类型 element 不能为空。")
     if elem and elem not in ALLOWED_COST_ELEMENTS:
-        raise ValueError(f"Validation Error in {label}: unsupported cost element {elem!r}.")
+        raise ValueError(f"数据校验失败（{label}）：不支持的费用元素类型 {elem!r}。")
     if not cost:
         if require_cost:
-            raise ValueError(f"Validation Error in {label}: 'cost' is blank.")
+            raise ValueError(f"数据校验失败（{label}）：费用 cost 不能为空。")
         return
     if "," in cost:
         parts = [p.strip() for p in cost.split(",")]
         if len(parts) < 2 or any(not p for p in parts):
-            raise ValueError(f"Validation Error in {label}: invalid mixed cost {cost!r}.")
+            raise ValueError(f"数据校验失败（{label}）：无效的混合费用格式 {cost!r}。")
         for part in parts:
             try:
                 val = int(part)
             except ValueError as exc:
-                raise ValueError(f"Validation Error in {label}: invalid mixed cost {cost!r}.") from exc
+                raise ValueError(f"数据校验失败（{label}）：无效的混合费用格式 {cost!r}。") from exc
             if val < 0:
-                raise ValueError(f"Validation Error in {label}: negative part in mixed cost {cost!r}.")
+                raise ValueError(f"数据校验失败（{label}）：混合费用 {cost!r} 不能包含负数。")
         if elem and elem not in ALLOWED_ELEMENTS:
             raise ValueError(
-                f"Validation Error in {label}: mixed cost {cost!r} requires a specific element, not {elem!r}."
+                f"数据校验失败（{label}）：混合费用 {cost!r} 必须指定具体元素，不能为 {elem!r}。"
             )
     else:
         try:
             val = int(cost)
         except ValueError as exc:
-            raise ValueError(f"Validation Error in {label}: invalid cost {cost!r}.") from exc
+            raise ValueError(f"数据校验失败（{label}）：无效的费用数值 {cost!r}。") from exc
         if val < -1:
-            raise ValueError(f"Validation Error in {label}: cost {val} cannot be less than -1.")
+            raise ValueError(f"数据校验失败（{label}）：费用数值 {val} 不能小于 -1。")
 
 
 def _validate_png_file(image_path, item_label):
     if not image_path.is_file():
-        return f"Missing image for {item_label}: {image_path}"
+        return f"缺少图片（{item_label}）：{image_path}"
     try:
         with Image.open(image_path) as img:
             if img.format != "PNG":
-                raise ValueError(f"expected PNG format, got {img.format}")
+                raise ValueError(f"格式应为 PNG，实际为 {img.format}")
             img.verify()
         with Image.open(image_path) as img:
             img.load()
     except (OSError, ValueError, SyntaxError) as exc:
-        return f"Invalid image for {item_label} ({image_path}): {exc}"
+        return f"图片文件损坏或格式无效（{item_label}，{image_path}）：{exc}"
     return None
 
 
@@ -489,13 +490,28 @@ def plan_update(cards_dir, update_dir):
     artifacts_plan = inputs["artifacts_plan"]
     game_version = inputs["game_version"]
 
-    _validate_row_fields(characters, ["share_id", "zh-HANS", "icon_name", "avatar_name"], "characters")
-    _validate_row_fields(actions, ["share_id", "zh-HANS", "type", "icon_name"], "actions")
-    _validate_row_fields(tokens, ["zh-HANS", "type", "icon_name"], "tokens")
     if inputs["mode"] == "batch_json":
-        _validate_row_fields(characters, ["en-US"], "characters")
-        _validate_row_fields(actions, ["en-US"], "actions")
-        _validate_row_fields(tokens, ["en-US"], "tokens")
+        pending_tokens = [
+            str(cand.get("zh-HANS") or "").strip() or "(未命名)"
+            for cand in token_candidates
+            if (cand.get("decision") or "pending") == "pending"
+        ]
+        if pending_tokens:
+            preview = "、".join(pending_tokens[:5])
+            if len(pending_tokens) > 5:
+                preview += f" 等共 {len(pending_tokens)} 张"
+            raise ValueError(
+                f"存在 {len(pending_tokens)} 张待定（pending）状态的候选衍生卡（{preview}），"
+                "请先在阶段 2 明确选择「收录」「忽略」或「暂存」后再写入。"
+            )
+
+    _validate_row_fields(characters, ["share_id", "zh-HANS", "icon_name", "avatar_name"], "角色卡")
+    _validate_row_fields(actions, ["share_id", "zh-HANS", "type", "icon_name"], "行动卡")
+    _validate_row_fields(tokens, ["zh-HANS", "type", "icon_name"], "衍生卡")
+    if inputs["mode"] == "batch_json":
+        _validate_row_fields(characters, ["en-US"], "角色卡")
+        _validate_row_fields(actions, ["en-US"], "行动卡")
+        _validate_row_fields(tokens, ["en-US"], "衍生卡")
 
     for row in characters:
         if inputs["mode"] == "batch_json":
@@ -527,7 +543,7 @@ def plan_update(cards_dir, update_dir):
                 if err:
                     img_errors.append(err)
     if img_errors:
-        raise ValueError("Image validation failed:\n  " + "\n  ".join(img_errors))
+        raise ValueError("图片校验未通过：\n  " + "\n  ".join(img_errors))
 
     # Load existing tables.
     existing_chars = read_csv_rows(generated_dir / "characters.csv")
@@ -551,24 +567,24 @@ def plan_update(cards_dir, update_dir):
     # and require strictly consecutive newly appended share_ids.
     appended_sids = []
     seen_batch_sids = set()
-    for list_name, card_list in (("Characters", characters), ("Actions", actions)):
+    for list_name, card_list in (("角色卡", characters), ("行动卡", actions)):
         for idx, row in enumerate(card_list):
             sid_str = str(row.get("share_id", "")).strip()
             try:
                 sid = int(sid_str)
             except ValueError as exc:
-                raise ValueError(f"Validation Error in {list_name} row #{idx + 1}: invalid share_id '{sid_str}'.") from exc
+                raise ValueError(f"数据校验失败（{list_name} 第 {idx + 1} 项）：无效的 share_id '{sid_str}'。") from exc
             if sid in seen_batch_sids:
-                raise ValueError(f"Duplicate share_id '{sid}' inside batch for '{row.get('zh-HANS')}'.")
+                raise ValueError(f"批次内存在重复的 share_id '{sid}'（卡牌「{row.get('zh-HANS')}」）。")
             seen_batch_sids.add(sid)
             if sid in existing_share_by_sid:
                 if sid in placeholder_share_by_sid:
-                    expected_is_char = 1 if list_name == "Characters" else 0
+                    expected_is_char = 1 if list_name == "角色卡" else 0
                     if int(placeholder_share_by_sid[sid]["is_character"]) != expected_is_char:
-                        raise ValueError(f"Placeholder share_id '{sid}' kind mismatch for '{row.get('zh-HANS')}'.")
+                        raise ValueError(f"占位符 share_id '{sid}' 类型不匹配（卡牌「{row.get('zh-HANS')}」）。")
                     row["_fill_placeholder_internal_id"] = int(placeholder_share_by_sid[sid]["internal_id"])
                 else:
-                    raise ValueError(f"Duplicate share_id '{sid}' found for card '{row.get('zh-HANS')}'.")
+                    raise ValueError(f"share_id '{sid}' 与现有卡库冲突（卡牌「{row.get('zh-HANS')}」）。")
             else:
                 appended_sids.append(sid)
 
@@ -578,9 +594,8 @@ def plan_update(cards_dir, update_dir):
         expected_seq = list(range(start_sid, start_sid + len(sorted_appended)))
         if sorted_appended != expected_seq:
             raise ValueError(
-                f"Validation Error: added share_ids must be consecutive starting at {start_sid} "
-                f"({start_sid}..{start_sid + len(sorted_appended) - 1}), "
-                f"found gaps or duplicates: {appended_sids}."
+                f"新增 share_id 必须从 {start_sid} 起严格连续（应为 {start_sid}..{start_sid + len(sorted_appended) - 1}），"
+                f"当前存在断号或重复：{appended_sids}。"
             )
 
     characters.sort(key=lambda r: int(r["share_id"]))
@@ -612,14 +627,13 @@ def plan_update(cards_dir, update_dir):
         new_val = "" if patch.get("new_value") is None else str(patch["new_value"])
         if field == "zh-HANS":
             raise ValueError(
-                "Old-card 'zh-HANS' rename is not supported via patch because image filenames, "
-                "share_code.csv, and artifacts.csv key on Chinese names."
+                "不支持通过旧卡变动修改中文名 zh-HANS（卡图文件名、share_code.csv 与 artifacts.csv 均以中文名为键）。"
             )
         if field in required_patch_fields and not new_val.strip():
-            raise ValueError(f"Validation Error in patch {kind}#{iid}: '{field}' cannot be blank.")
+            raise ValueError(f"旧卡变动校验失败（{kind}#{iid}）：字段 '{field}' 不能为空。")
         if kind == "action" and iid in action_by_id:
             if field not in ACTION_HEADERS:
-                raise ValueError(f"Unsupported action patch field: {field!r}")
+                raise ValueError(f"不支持的行动卡变动字段：{field!r}")
             old_val = action_by_id[iid].get(field, "")
             if old_val != new_val:
                 action_by_id[iid][field] = new_val
@@ -633,7 +647,7 @@ def plan_update(cards_dir, update_dir):
                 })
         elif kind == "character" and iid in char_by_id:
             if field not in CHAR_HEADERS:
-                raise ValueError(f"Unsupported character patch field: {field!r}")
+                raise ValueError(f"不支持的角色卡变动字段：{field!r}")
             old_val = char_by_id[iid].get(field, "")
             if old_val != new_val:
                 char_by_id[iid][field] = new_val
@@ -647,7 +661,7 @@ def plan_update(cards_dir, update_dir):
                 })
         elif kind == "token" and iid in token_by_id:
             if field not in TOKEN_HEADERS:
-                raise ValueError(f"Unsupported token patch field: {field!r}")
+                raise ValueError(f"不支持的衍生卡变动字段：{field!r}")
             old_val = token_by_id[iid].get(field, "")
             if old_val != new_val:
                 token_by_id[iid][field] = new_val
@@ -663,24 +677,24 @@ def plan_update(cards_dir, update_dir):
     # Validate merged field values on new rows and patched existing rows before generating writes.
     new_char_refs = {id(r) for r in characters}
     for row in characters + [char_by_id[i] for i in sorted(patched_char_ids)]:
-        label = f"Character '{row.get('zh-HANS', '')}'"
+        label = f"角色卡「{row.get('zh-HANS', '')}」"
         elem = str(row.get("element") or "").strip()
         if inputs["mode"] == "batch_json" and id(row) in new_char_refs and "element" in row and not elem:
-            raise ValueError(f"Validation Error in {label}: 'element' is blank.")
+            raise ValueError(f"数据校验失败（{label}）：元素类型 element 不能为空。")
         if elem and elem not in ALLOWED_ELEMENTS:
-            raise ValueError(f"Validation Error in {label}: unsupported element {elem!r}.")
+            raise ValueError(f"数据校验失败（{label}）：不支持的角色元素 {elem!r}。")
         is_m = str(row.get("is_monster") or "").strip()
         if is_m and is_m not in ("0", "1"):
-            raise ValueError(f"Validation Error in {label}: invalid is_monster {is_m!r}.")
+            raise ValueError(f"数据校验失败（{label}）：is_monster 取值无效 {is_m!r}（仅支持 0 或 1）。")
         if row in [char_by_id[i] for i in patched_char_en_ids] and not str(row.get("en-US") or "").strip():
-            raise ValueError(f"Validation Error in {label}: patched 'en-US' cannot be blank.")
+            raise ValueError(f"数据校验失败（{label}）：修改后的英文名 en-US 不能为空。")
 
     new_act_tok_refs = {id(r) for r in actions + tokens}
     for row in actions + tokens + [action_by_id[i] for i in sorted(patched_action_ids)] + [token_by_id[i] for i in sorted(patched_token_ids)]:
-        label = f"Action/Token '{row.get('zh-HANS', '')}'"
+        label = f"行动/衍生卡「{row.get('zh-HANS', '')}」"
         ctype = str(row.get("type") or "").strip()
         if ctype and ctype not in ALLOWED_ACTION_TYPES:
-            raise ValueError(f"Validation Error in {label}: unsupported card type {ctype!r}.")
+            raise ValueError(f"数据校验失败（{label}）：不支持的卡牌类型 {ctype!r}。")
         is_new_batch_row = inputs["mode"] == "batch_json" and id(row) in new_act_tok_refs
         _validate_cost_and_element(
             row.get("cost"),
@@ -694,10 +708,10 @@ def plan_update(cards_dir, update_dir):
             _validate_snapshot_top(raw_snap, label)
     for iid in sorted(patched_action_en_ids):
         if not str(action_by_id[iid].get("en-US") or "").strip():
-            raise ValueError(f"Validation Error in Action #{iid}: patched 'en-US' cannot be blank.")
+            raise ValueError(f"数据校验失败（行动卡 #{iid}）：修改后的英文名 en-US 不能为空。")
     for iid in sorted(patched_token_en_ids):
         if not str(token_by_id[iid].get("en-US") or "").strip():
-            raise ValueError(f"Validation Error in Token #{iid}: patched 'en-US' cannot be blank.")
+            raise ValueError(f"数据校验失败（衍生卡 #{iid}）：修改后的英文名 en-US 不能为空。")
 
     # Post-patch enum collision checks across the final merged character & action/token tables.
     filled_char_ids = {row["_fill_placeholder_internal_id"] for row in characters if "_fill_placeholder_internal_id" in row}
@@ -741,7 +755,7 @@ def plan_update(cards_dir, update_dir):
         ]
         enum_errors += check_enum_collisions(base_act_en, act_targets, kind="action")
     if enum_errors:
-        raise ValueError("Enum identifier validation failed:\n  " + "\n  ".join(enum_errors))
+        raise ValueError("英文枚举标识符校验冲突：\n  " + "\n  ".join(enum_errors))
 
     # Pre-assign internal IDs for actions (accounting for in-place placeholder fills).
     next_action_id = _next_id(existing_actions)
@@ -760,11 +774,10 @@ def plan_update(cards_dir, update_dir):
         if row.get("type") == "Talent":
             csid = str(row.get("character_share_id", "")).strip()
             if not csid:
-                raise ValueError(f"Talent card '{row.get('zh-HANS')}' is missing 'character_share_id'.")
+                raise ValueError(f"天赋卡「{row.get('zh-HANS')}」缺少对应的角色 share_id（character_share_id）。")
             if csid not in known_char_sids:
                 raise ValueError(
-                    f"Talent card '{row.get('zh-HANS')}' has character_share_id '{csid}' "
-                    "which does not match any existing or newly added character."
+                    f"天赋卡「{row.get('zh-HANS')}」的归属角色 share_id '{csid}' 未匹配任何已有或新增角色。"
                 )
             talent_ids_by_char_sid.setdefault(csid, []).append(int(row["id"]))
 

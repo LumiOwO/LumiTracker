@@ -6,12 +6,17 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from cicd.card_studio.credentials import resolve_all_credentials
 
 CHANNEL_CONFIG = {
     "stable": {
@@ -31,6 +36,21 @@ CHANNEL_CONFIG = {
 PACKAGE_KINDS = ("Patch", "Assets", "Python")
 ZIP_RE = re.compile(r"^Package-(Patch|Assets|Python)-([0-9a-f]{32})\.zip$")
 TXT_RE = re.compile(r"^Package-(Patch|Assets|Python)-([0-9a-f]{32})-(\d+)-([0-9a-f]{32})\.txt$")
+TRANSIENT_HTTP_CODES = {429, 500, 502, 503, 504}
+
+
+def should_use_system_proxy(url):
+    """GitHub traffic prioritizes the Windows system proxy; Gitee connects directly."""
+    host = (urllib.parse.urlparse(str(url)).hostname or "").lower()
+    if host == "gitee.com" or host.endswith(".gitee.com"):
+        return False
+    return True
+
+
+def build_http_opener(url):
+    if should_use_system_proxy(url):
+        return urllib.request.build_opener(urllib.request.ProxyHandler())
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
 def read_build_props(repo_root=REPO_ROOT):
@@ -57,14 +77,14 @@ def validate_changelog(text):
     """Validate LumiTracker's 3-language changelog separator contract (2 lines of '----------')."""
     raw = str(text or "").replace("\r\n", "\n").strip()
     if not raw:
-        return {"ok": False, "sections": 0, "separator_count": 0, "errors": ["Changelog is empty."]}
+        return {"ok": False, "sections": 0, "separator_count": 0, "errors": ["尚未填写更新日志。"]}
     sep_count = len(re.findall(r"(?m)^----------\s*$", raw))
     sections = [part.strip() for part in re.split(r"(?m)^----------\s*$", raw)]
     errors = []
     if sep_count != 2:
-        errors.append(f"Expected exactly 2 '----------' separator lines (zh-HANS / en-US / ja-JP), found {sep_count}.")
+        errors.append(f"更新日志须包含恰好 2 条独立分隔线 '----------'（依次为简体中文 / 英语 / 日语），当前检测到 {sep_count} 条。")
     if any(not s for s in sections):
-        errors.append("One or more language sections are empty.")
+        errors.append("更新日志存在空白语种段落，请补全简体中文、英语与日语三段内容。")
     return {"ok": not errors, "sections": len(sections), "separator_count": sep_count, "errors": errors}
 
 
@@ -80,7 +100,7 @@ def inspect_publish_artifacts(publish_dir, props, skip_checksum=False):
     """Inspect publish_dir and verify Package-{Patch,Assets,Python} ZIP/TXT checksum & size parity."""
     publish_dir = Path(publish_dir).resolve()
     if not publish_dir.is_dir():
-        raise FileNotFoundError(f"Publish directory not found: {publish_dir}")
+        raise FileNotFoundError(f"未找到发布打包目录：{publish_dir}")
 
     zips = {}
     txts = {}
@@ -100,21 +120,21 @@ def inspect_publish_artifacts(publish_dir, props, skip_checksum=False):
         z_list = zips.get(kind, [])
         t_list = txts.get(kind, [])
         if len(z_list) != 1:
-            errors.append(f"Expected exactly 1 Package-{kind}-<id>.zip, found {len(z_list)}.")
+            errors.append(f"发布目录中应恰好存在 1 个 Package-{kind}-<id>.zip，当前找到 {len(z_list)} 个（请先执行 Release 打包）。")
             continue
         if len(t_list) != 1:
-            errors.append(f"Expected exactly 1 Package-{kind}-<id>-<size>-<md5>.txt, found {len(t_list)}.")
+            errors.append(f"发布目录中应恰好存在 1 个 Package-{kind}-<id>-<size>-<md5>.txt，当前找到 {len(t_list)} 个。")
             continue
         zip_path, zip_id = z_list[0]
         txt_path, txt_id, expected_size, expected_md5 = t_list[0]
         if zip_id != txt_id:
-            errors.append(f"Package-{kind} id mismatch: zip={zip_id} vs txt={txt_id}.")
+            errors.append(f"Package-{kind} 标识不一致：zip={zip_id}，txt={txt_id}。")
         actual_size = zip_path.stat().st_size
         if actual_size != expected_size:
-            errors.append(f"Package-{kind} size mismatch: zip={actual_size} vs txt={expected_size}.")
+            errors.append(f"Package-{kind} 体积不一致：zip={actual_size}，txt={expected_size}。")
         actual_md5 = expected_md5 if skip_checksum else _file_md5(zip_path)
         if actual_md5 != expected_md5:
-            errors.append(f"Package-{kind} MD5 mismatch: zip={actual_md5} vs txt={expected_md5}.")
+            errors.append(f"Package-{kind} MD5 校验不一致：zip={actual_md5}，txt={expected_md5}。")
         packages.append({
             "kind": kind,
             "package_id": zip_id,
@@ -139,9 +159,9 @@ def inspect_publish_artifacts(publish_dir, props, skip_checksum=False):
     if patch_num > 0:
         patch_md = publish_dir / f"Patch{patch_num}.md"
         if not patch_md.is_file():
-            errors.append(f"PatchNumber={patch_num} requires {patch_md.name} in publish directory.")
+            errors.append(f"PatchNumber={patch_num} 需要在发布目录中提供热修说明文件 {patch_md.name}。")
         elif not patch_md.read_text(encoding="utf-8").strip():
-            errors.append(f"{patch_md.name} is empty.")
+            errors.append(f"热修说明文件 {patch_md.name} 内容不能为空。")
         else:
             extra_gitee.append({"path": str(patch_md), "name": patch_md.name, "size": patch_md.stat().st_size})
 
@@ -156,26 +176,57 @@ def inspect_publish_artifacts(publish_dir, props, skip_checksum=False):
     }
 
 
-def load_tokens(tokens_file=None):
-    gh = os.environ.get("GITHUB_TOKEN", "").strip()
-    gt = os.environ.get("GITEE_TOKEN", "").strip()
-    candidate = Path(tokens_file) if tokens_file else (REPO_ROOT / "agent/temp/release_tokens.json")
-    if candidate.is_file():
-        data = json.loads(candidate.read_text(encoding="utf-8"))
-        gh = gh or str(data.get("GITHUB_TOKEN") or "").strip()
-        gt = gt or str(data.get("GITEE_TOKEN") or "").strip()
-    return {"github_token": gh, "gitee_token": gt}
+def load_tokens(
+    tokens_file=None,
+    credentials_file=None,
+    repo_root=REPO_ROOT,
+    enable_git_fallback=True,
+    git_probe_fn=None,
+):
+    resolved = resolve_all_credentials(
+        repo_root=repo_root,
+        credentials_file=credentials_file,
+        legacy_tokens_file=tokens_file,
+        enable_git_fallback=enable_git_fallback,
+        git_probe_fn=git_probe_fn,
+    )
+    return {
+        "github_token": resolved["GITHUB_TOKEN"]["value"],
+        "gitee_token": resolved["GITEE_TOKEN"]["value"],
+        "github_source": resolved["GITHUB_TOKEN"]["source"],
+        "gitee_source": resolved["GITEE_TOKEN"]["source"],
+    }
 
 
 def _default_http(method, url, headers=None, body=None, timeout=60):
+    opener = build_http_opener(url)
     req = urllib.request.Request(url, data=body, headers=headers or {}, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read()
             return resp.status, dict(resp.headers.items()), raw
     except urllib.error.HTTPError as exc:
         raw = exc.read() if exc.fp else b""
         return exc.code, dict(exc.headers.items()), raw
+
+
+def _http_with_retry(http_fn, method, url, headers=None, body=None, timeout=60, retries=3, sleep_fn=time.sleep):
+    last_exc = None
+    attempts = max(1, int(retries))
+    for attempt in range(attempts):
+        try:
+            status, resp_headers, raw = http_fn(method, url, headers=headers, body=body, timeout=timeout)
+            if status in TRANSIENT_HTTP_CODES and attempt + 1 < attempts:
+                sleep_fn(1.0 * (attempt + 1))
+                continue
+            return status, resp_headers, raw
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                sleep_fn(1.0 * (attempt + 1))
+                continue
+            raise RuntimeError(f"HTTP {method} {url} failed after {attempts} attempts: {exc}") from exc
+    raise RuntimeError(f"HTTP {method} {url} failed: {last_exc}")
 
 
 def _gh_headers(token, content_type="application/json"):
@@ -209,6 +260,144 @@ def _encode_multipart(field_name, filename, file_bytes, fields=None):
     return f"multipart/form-data; boundary={boundary}", b"".join(parts)
 
 
+APP_VERSION_SEG_RE = re.compile(r"^(beta|patch)(\d+)$", re.IGNORECASE)
+PATCH_MD_RE = re.compile(r"^Patch(\d+)\.md$", re.IGNORECASE)
+
+
+def parse_app_version(version_text, patch_override=None):
+    """Mirror src/LumiTracker.Config/Version.cs AppVersion parsing and 32-bit comparison key."""
+    raw = str(version_text or "").strip()
+    if raw.lower().startswith("v"):
+        raw = raw[1:]
+    segments = [seg for seg in raw.split("-") if seg]
+    if not segments:
+        raise ValueError("Empty version string")
+    core = segments[0].split(".")
+    if not (1 <= len(core) <= 3):
+        raise ValueError(f"Invalid core version format: {version_text}")
+    vals = []
+    for part in core:
+        if not part.isdigit():
+            raise ValueError(f"Invalid numeric version component: {version_text}")
+        vals.append(int(part))
+    major = vals[0]
+    minor = vals[1] if len(vals) >= 2 else 0
+    build = vals[2] if len(vals) >= 3 else 0
+    beta = 0
+    patch = 0
+    has_beta = False
+    has_patch = False
+    for seg in segments[1:]:
+        m = APP_VERSION_SEG_RE.fullmatch(seg)
+        if not m:
+            raise ValueError(f"Invalid version suffix: {seg}")
+        kind, num = m.group(1).lower(), int(m.group(2))
+        if kind == "beta":
+            if has_beta:
+                raise ValueError("Multiple Beta components")
+            beta = num
+            has_beta = True
+        else:
+            if has_patch:
+                raise ValueError("Multiple Patch components")
+            patch = num
+            has_patch = True
+    if patch_override is not None:
+        patch = int(patch_override)
+    if not (0 <= major <= 7 and 0 <= minor <= 31 and 0 <= build <= 255 and 0 <= beta <= 255 and 0 <= patch <= 255):
+        raise ValueError(f"Version component out of AppVersion bit range: {version_text}")
+    # Exact 32-bit packing from Version.cs: beta=0 maps to 0xFF (higher than any BetaN).
+    packed = (
+        ((major & 0x7) << 29)
+        | ((minor & 0x1F) << 24)
+        | ((build & 0xFF) << 16)
+        | (((beta - 1) & 0xFF) << 8)
+        | (patch & 0xFF)
+    )
+    beta_str = f"-Beta{beta}" if beta > 0 else ""
+    patch_str = f"-Patch{patch}" if patch > 0 else ""
+    return {
+        "major": major,
+        "minor": minor,
+        "build": build,
+        "beta": beta,
+        "patch": patch,
+        "packed": packed,
+        "info_name": f"{major}.{minor}.{build}{beta_str}",
+        "full_name": f"v{major}.{minor}.{build}{beta_str}{patch_str}",
+    }
+
+
+def _extract_release_max_patch(release_obj):
+    patch = 0
+    for asset in (release_obj.get("assets") or []):
+        m = PATCH_MD_RE.fullmatch(str(asset.get("name") or "").strip())
+        if m:
+            patch = max(patch, int(m.group(1)))
+    return patch
+
+
+def check_remote_latest_version(channel, props, http_fn=_default_http, gitee_token="", timeout=6):
+    """Compare local Directory.Build.props AppVersion against latest remote Gitee release(s)."""
+    local_patch = int(props.get("patch_number") or "0")
+    local_ver = parse_app_version(props.get("tag") or props.get("informational_version"), patch_override=local_patch)
+    repos = [CHANNEL_CONFIG["stable"]["gitee_repo"]]
+    if channel == "beta":
+        repos.append(CHANNEL_CONFIG["beta"]["gitee_repo"])
+
+    latest_remote = None
+    latest_repo = ""
+    warnings = []
+    for repo in repos:
+        url = f"https://gitee.com/api/v5/repos/{repo}/releases/latest"
+        if gitee_token:
+            url += "?" + urllib.parse.urlencode({"access_token": gitee_token})
+        try:
+            status, _, raw = http_fn(
+                "GET", url, headers={"User-Agent": "LumiTracker-Release-Publisher/1.0"}, timeout=timeout
+            )
+        except Exception as exc:
+            warnings.append(f"无法连接 Gitee ({repo}) 校验远端最新版本：{exc}")
+            continue
+        if status == 404:
+            continue
+        if status != 200:
+            warnings.append(f"Gitee ({repo}) 返回 HTTP {status}，未能校验远端最新版本。")
+            continue
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            tag = str(data.get("tag_name") or "").strip()
+            if not tag:
+                continue
+            remote_ver = parse_app_version(tag, patch_override=_extract_release_max_patch(data))
+            if latest_remote is None or remote_ver["packed"] > latest_remote["packed"]:
+                latest_remote = remote_ver
+                latest_repo = repo
+        except Exception as exc:
+            warnings.append(f"解析远端版本号 ({repo}) 失败：{exc}")
+
+    if latest_remote is not None and local_ver["packed"] <= latest_remote["packed"]:
+        return {
+            "ok": False,
+            "local": local_ver["full_name"],
+            "remote_latest": latest_remote["full_name"],
+            "remote_repo": latest_repo,
+            "error": (
+                f"当前版本 {local_ver['full_name']} 不大于线上最新版本 {latest_remote['full_name']}"
+                f"（{latest_repo}），请先提高记牌器版本号（或递增 Beta / Patch）后再发布。"
+            ),
+            "warnings": warnings,
+        }
+    return {
+        "ok": True,
+        "local": local_ver["full_name"],
+        "remote_latest": latest_remote["full_name"] if latest_remote else "",
+        "remote_repo": latest_repo,
+        "error": "",
+        "warnings": warnings,
+    }
+
+
 def plan_release(
     publish_dir,
     channel="stable",
@@ -216,23 +405,25 @@ def plan_release(
     repo_root=REPO_ROOT,
     patch_only=False,
     skip_checksum=False,
+    check_remote_version=False,
+    http_fn=_default_http,
+    gitee_token="",
 ):
     if channel not in CHANNEL_CONFIG:
         raise ValueError(f"Unsupported channel: {channel}")
     cfg = CHANNEL_CONFIG[channel]
     props = read_build_props(repo_root)
     if channel == "beta" and not props.get("beta_number"):
-        # Allowed as warning so dry-run still reports clearly.
-        channel_warning = "Beta channel selected while Directory.Build.props BetaNumber is empty."
+        channel_warning = "当前为内测版渠道（beta），但 Directory.Build.props 中的 BetaNumber 为空。"
     elif channel == "stable" and props.get("beta_number"):
-        channel_warning = f"Stable channel selected while BetaNumber={props['beta_number']} is non-empty."
+        channel_warning = f"当前为正式版渠道（stable），但 Directory.Build.props 中 BetaNumber={props['beta_number']} 非空。"
     else:
         channel_warning = ""
 
     artifacts = inspect_publish_artifacts(publish_dir, props, skip_checksum=skip_checksum)
     cl_check = validate_changelog(changelog_text) if changelog_text.strip() else {
         "ok": False, "sections": 0, "separator_count": 0,
-        "errors": ["No changelog supplied (--changelog-file required for execution)."],
+        "errors": ["尚未填写更新日志（请先填写三语更新说明）。"],
     }
 
     steps = []
@@ -251,7 +442,7 @@ def plan_release(
                 f"{cfg['github_packages_tag']}/{pkg['zip_name']}"
             ),
         })
-    # Step 2: GitHub ZIP HEAD reachability verification
+    # Step 2: GitHub ZIP HEAD reachability + DownloadTest probe verification
     for pkg in artifacts["packages"]:
         steps.append({
             "order": 2,
@@ -262,6 +453,15 @@ def plan_release(
             ),
             "asset": pkg["zip_name"],
         })
+    steps.append({
+        "order": 2,
+        "stage": "github_download_test_verify",
+        "url": (
+            f"https://github.com/{cfg['github_repo']}/releases/download/"
+            f"{cfg['github_packages_tag']}/DownloadTest"
+        ),
+        "asset": "DownloadTest",
+    })
     # Step 3: GitHub version release v<ver> + full 7z/Setup.exe
     steps.append({
         "order": 3,
@@ -286,9 +486,8 @@ def plan_release(
     warnings = [w for w in (channel_warning,) if w]
     if not patch_only and len(artifacts["full_assets"]) < 2:
         warnings.append(
-            f"Full portable/installer assets (LumiTracker_v{props['informational_version']}.7z / "
-            "_Setup.exe) are absent in publish_dir; this is normal for Patch-only packaging, "
-            "or run full packaging before uploading full assets."
+            f"发布目录中缺少全量便携包/安装包（LumiTracker_v{props['informational_version']}.7z / "
+            "_Setup.exe）；若仅发布热修补丁属正常现象，否则请先执行「打包完整安装包」。"
         )
     staged_root = Path(publish_dir) / "LumiTracker"
     if staged_root.is_dir():
@@ -296,12 +495,21 @@ def plan_release(
         expected_app_dir = f"LumiTrackerApp-{props['informational_version']}"
         if app_dirs and expected_app_dir not in app_dirs:
             warnings.append(
-                f"Staged publish/LumiTracker contains {', '.join(app_dirs)} which does not match "
-                f"Directory.Build.props version {props['informational_version']}."
+                f"暂存目录 publish/LumiTracker 中的程序目录（{', '.join(app_dirs)}）与当前版本号 "
+                f"{props['informational_version']} 不一致，请重新打包。"
             )
     errors = list(artifacts["errors"])
     if not cl_check["ok"]:
         errors.extend(cl_check["errors"])
+
+    remote_version_check = None
+    if check_remote_version:
+        remote_version_check = check_remote_latest_version(
+            channel, props, http_fn=http_fn, gitee_token=gitee_token
+        )
+        warnings.extend(remote_version_check.get("warnings") or [])
+        if not remote_version_check.get("ok") and remote_version_check.get("error"):
+            errors.append(remote_version_check["error"])
 
     return {
         "ok": not errors,
@@ -310,15 +518,16 @@ def plan_release(
         "props": props,
         "artifacts": artifacts,
         "changelog_check": cl_check,
+        "remote_version_check": remote_version_check,
         "warnings": warnings,
         "errors": errors,
         "ordered_steps": steps,
     }
 
 
-def _github_get_or_create_release(repo, tag, body_text, prerelease, token, http_fn):
+def _github_get_or_create_release(repo, tag, body_text, prerelease, token, http_fn, sleep_fn=time.sleep):
     url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
-    status, _, raw = http_fn("GET", url, headers=_gh_headers(token))
+    status, _, raw = _http_with_retry(http_fn, "GET", url, headers=_gh_headers(token), sleep_fn=sleep_fn)
     if status == 200:
         return json.loads(raw.decode("utf-8"))
     if status != 404:
@@ -331,104 +540,266 @@ def _github_get_or_create_release(repo, tag, body_text, prerelease, token, http_
         "draft": False,
         "prerelease": prerelease,
     }).encode("utf-8")
-    status, _, raw = http_fn("POST", create_url, headers=_gh_headers(token), body=payload)
+    status, _, raw = _http_with_retry(
+        http_fn, "POST", create_url, headers=_gh_headers(token), body=payload, sleep_fn=sleep_fn
+    )
     if status not in (200, 201):
         raise RuntimeError(f"GitHub POST release {tag} failed ({status}): {raw[:200]!r}")
     return json.loads(raw.decode("utf-8"))
 
 
-def _github_upload_asset(release_obj, file_path, token, http_fn):
+def _github_delete_asset(repo, asset_id, token, http_fn, sleep_fn=time.sleep):
+    del_url = f"https://api.github.com/repos/{repo}/releases/assets/{asset_id}"
+    status, _, raw = _http_with_retry(http_fn, "DELETE", del_url, headers=_gh_headers(token), sleep_fn=sleep_fn)
+    if status not in (200, 204, 404):
+        raise RuntimeError(f"GitHub DELETE asset {asset_id} failed ({status}): {raw[:200]!r}")
+
+
+def _github_upload_asset(
+    repo,
+    release_obj,
+    file_path,
+    token,
+    http_fn,
+    replace_if_different=False,
+    sleep_fn=time.sleep,
+):
     file_path = Path(file_path)
     existing = {a["name"]: a for a in (release_obj.get("assets") or [])}
     size = file_path.stat().st_size
-    if file_path.name in existing and int(existing[file_path.name].get("size", -1)) == size:
-        return {"uploaded": False, "skipped": True, "name": file_path.name}
+    if file_path.name in existing:
+        remote = existing[file_path.name]
+        state = str(remote.get("state") or "uploaded").lower()
+        remote_size = int(remote.get("size", -1))
+        if state == "starter":
+            # Broken interrupted upload left by GitHub; clean up before retrying.
+            if remote.get("id") is not None:
+                _github_delete_asset(repo, remote["id"], token, http_fn, sleep_fn=sleep_fn)
+        elif remote_size == size:
+            return {"uploaded": False, "skipped": True, "name": file_path.name}
+        elif replace_if_different and remote.get("id") is not None:
+            _github_delete_asset(repo, remote["id"], token, http_fn, sleep_fn=sleep_fn)
+        else:
+            raise RuntimeError(
+                f"GitHub asset conflict for {file_path.name}: remote size={remote_size} "
+                f"!= local size={size} (state={state})."
+            )
     upload_base = release_obj["upload_url"].split("{", 1)[0]
     upload_url = f"{upload_base}?name={urllib.parse.quote(file_path.name)}"
     headers = _gh_headers(token, content_type="application/octet-stream")
-    status, _, raw = http_fn("POST", upload_url, headers=headers, body=file_path.read_bytes(), timeout=600)
+    status, _, raw = _http_with_retry(
+        http_fn, "POST", upload_url, headers=headers, body=file_path.read_bytes(), timeout=600, sleep_fn=sleep_fn
+    )
     if status not in (200, 201):
         raise RuntimeError(f"GitHub upload {file_path.name} failed ({status}): {raw[:200]!r}")
     return {"uploaded": True, "skipped": False, "name": file_path.name}
 
 
-def execute_release(plan, changelog_text, tokens, http_fn=_default_http, log_cb=None):
+def _gitee_detect_default_branch(repo, token, http_fn, sleep_fn=time.sleep):
+    url = f"https://gitee.com/api/v5/repos/{repo}?access_token={urllib.parse.quote(token)}"
+    status, _, raw = _http_with_retry(http_fn, "GET", url, sleep_fn=sleep_fn)
+    if status == 200:
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            branch = str(data.get("default_branch") or "").strip()
+            if branch:
+                return branch
+        except ValueError:
+            pass
+    return "master"
+
+
+def _gitee_get_or_create_release(
+    repo,
+    tag,
+    body_text,
+    prerelease,
+    token,
+    http_fn,
+    target_commitish=None,
+    sleep_fn=time.sleep,
+):
+    get_url = (
+        f"https://gitee.com/api/v5/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
+        f"?access_token={urllib.parse.quote(token)}"
+    )
+    status, _, raw = _http_with_retry(http_fn, "GET", get_url, sleep_fn=sleep_fn)
+    if status == 200:
+        rel = json.loads(raw.decode("utf-8"))
+        rel["_reused"] = True
+        return rel
+    if status == 401:
+        raise RuntimeError(
+            "Gitee API 鉴权失败（HTTP 401）。Gitee Releases 接口需要配置具备 projects 权限的私人令牌（PAT），而非普通 Git 密码。"
+        )
+    if status != 404:
+        raise RuntimeError(f"Gitee GET release {tag} failed ({status}): {raw[:200]!r}")
+
+    branch = (target_commitish or "").strip() or _gitee_detect_default_branch(repo, token, http_fn, sleep_fn=sleep_fn)
+    create_url = f"https://gitee.com/api/v5/repos/{repo}/releases"
+    gt_payload = json.dumps({
+        "access_token": token,
+        "tag_name": tag,
+        "name": tag,
+        "body": body_text,
+        "prerelease": prerelease,
+        "target_commitish": branch,
+    }).encode("utf-8")
+    status, _, raw = _http_with_retry(
+        http_fn, "POST", create_url, headers={"Content-Type": "application/json"}, body=gt_payload, sleep_fn=sleep_fn
+    )
+    if status == 401:
+        raise RuntimeError(
+            "Gitee API 鉴权失败（HTTP 401）。请在 Card Studio 右上角 ⚙ 设置中配置有效的 Gitee 私人令牌（PAT）。"
+        )
+    if status not in (200, 201):
+        raise RuntimeError(f"Gitee POST release {tag} failed ({status}): {raw[:200]!r}")
+    rel = json.loads(raw.decode("utf-8"))
+    rel["_reused"] = False
+    return rel
+
+
+def _gitee_existing_attachment_names(repo, release_id, token, http_fn, release_obj=None, sleep_fn=time.sleep):
+    names = set()
+    for item in (release_obj or {}).get("assets") or []:
+        if isinstance(item, dict) and item.get("name"):
+            names.add(str(item["name"]))
+    list_url = (
+        f"https://gitee.com/api/v5/repos/{repo}/releases/{release_id}/attach_files"
+        f"?access_token={urllib.parse.quote(token)}"
+    )
+    status, _, raw = _http_with_retry(http_fn, "GET", list_url, sleep_fn=sleep_fn)
+    if status == 200:
+        try:
+            items = json.loads(raw.decode("utf-8"))
+            if isinstance(items, list):
+                for item in items:
+                    if isinstance(item, dict) and item.get("name"):
+                        names.add(str(item["name"]))
+        except ValueError:
+            pass
+    return names
+
+
+def execute_release(
+    plan,
+    changelog_text,
+    tokens,
+    http_fn=_default_http,
+    log_cb=None,
+    target_commitish=None,
+    replace_full_assets=False,
+    strict_download_test=False,
+    sleep_fn=time.sleep,
+):
     """Execute a validated release plan in strict GitHub Packages -> HEAD -> GitHub Tag -> Gitee order."""
     log = log_cb or (lambda msg: None)
     if not plan.get("ok"):
-        raise ValueError("Cannot execute invalid release plan: " + "; ".join(plan.get("errors") or []))
+        raise ValueError("发布计划校验未通过：" + "；".join(plan.get("errors") or []))
     cl_check = validate_changelog(changelog_text)
     if not cl_check["ok"]:
-        raise ValueError("Invalid trilingual changelog: " + "; ".join(cl_check["errors"]))
+        raise ValueError("三语更新日志格式无效：" + "；".join(cl_check["errors"]))
     gh_token = (tokens or {}).get("github_token", "").strip()
     gt_token = (tokens or {}).get("gitee_token", "").strip()
     if not gh_token or not gt_token:
-        raise ValueError("Both GITHUB_TOKEN and GITEE_TOKEN are required for --execute.")
+        raise ValueError("正式上传发布需要同时配置 GITHUB_TOKEN 与 GITEE_TOKEN。")
 
     cfg = plan["config"]
     props = plan["props"]
     executed = []
+    runtime_warnings = []
 
     # 1. GitHub Packages / Packages-Beta ZIP upload
     log(f"[1/4] Syncing package ZIPs to GitHub {cfg['github_repo']}@{cfg['github_packages_tag']}...")
     pkg_rel = _github_get_or_create_release(
         cfg["github_repo"], cfg["github_packages_tag"],
-        f"LumiTracker {plan['channel']} packages", cfg["prerelease"], gh_token, http_fn,
+        f"LumiTracker {plan['channel']} packages", cfg["prerelease"], gh_token, http_fn, sleep_fn=sleep_fn,
     )
     for step in [s for s in plan["ordered_steps"] if s["stage"] == "github_packages_upload"]:
-        res = _github_upload_asset(pkg_rel, step["path"], gh_token, http_fn)
+        res = _github_upload_asset(
+            cfg["github_repo"], pkg_rel, step["path"], gh_token, http_fn,
+            replace_if_different=False, sleep_fn=sleep_fn,
+        )
         executed.append({"stage": "github_packages_upload", **res})
         log(f"  {step['asset']}: {'skipped (already exists)' if res['skipped'] else 'uploaded'}")
 
-    # 2. Verify GitHub ZIP HTTP HEAD reachability before touching Gitee
+    # 2. Verify GitHub ZIP HTTP HEAD reachability + DownloadTest probe before touching Gitee
     log("[2/4] Verifying GitHub ZIP HTTP HEAD reachability...")
     for step in [s for s in plan["ordered_steps"] if s["stage"] == "github_packages_head_verify"]:
-        status, _, _ = http_fn("HEAD", step["url"], headers={"User-Agent": "LumiTracker-Release-Publisher/1.0"})
+        status, _, _ = _http_with_retry(
+            http_fn, "HEAD", step["url"],
+            headers={"User-Agent": "LumiTracker-Release-Publisher/1.0"}, sleep_fn=sleep_fn,
+        )
         if status not in (200, 301, 302, 307, 308):
             raise RuntimeError(f"GitHub HEAD check failed for {step['url']} (HTTP {status}). Aborting before Gitee!")
         executed.append({"stage": "github_packages_head_verify", "asset": step["asset"], "status": status})
         log(f"  HEAD {step['asset']}: HTTP {status} OK")
 
+    for step in [s for s in plan["ordered_steps"] if s["stage"] == "github_download_test_verify"]:
+        status, _, _ = _http_with_retry(
+            http_fn, "HEAD", step["url"],
+            headers={"User-Agent": "LumiTracker-Release-Publisher/1.0"}, sleep_fn=sleep_fn,
+        )
+        ok_probe = status in (200, 301, 302, 307, 308)
+        executed.append({"stage": "github_download_test_verify", "asset": step["asset"], "status": status, "ok": ok_probe})
+        if ok_probe:
+            log(f"  HEAD DownloadTest: HTTP {status} OK")
+        else:
+            msg = (
+                f"未能访问 DownloadTest 探测文件（{step['url']}，HTTP {status}）；"
+                "客户端镜像测速将回退为直连下载。"
+            )
+            if strict_download_test:
+                raise RuntimeError(msg)
+            runtime_warnings.append(msg)
+            log(f"  [WARN] {msg}")
+
     # 3. GitHub version release + full .7z / Setup.exe
     log(f"[3/4] Creating/updating GitHub release {cfg['github_repo']}@{props['tag']}...")
     gh_rel = _github_get_or_create_release(
-        cfg["github_repo"], props["tag"], changelog_text, cfg["prerelease"], gh_token, http_fn,
+        cfg["github_repo"], props["tag"], changelog_text, cfg["prerelease"], gh_token, http_fn, sleep_fn=sleep_fn,
     )
     gh_step = next(s for s in plan["ordered_steps"] if s["stage"] == "github_version_release")
     for asset in gh_step["assets"]:
-        res = _github_upload_asset(gh_rel, asset["path"], gh_token, http_fn)
+        res = _github_upload_asset(
+            cfg["github_repo"], gh_rel, asset["path"], gh_token, http_fn,
+            replace_if_different=replace_full_assets, sleep_fn=sleep_fn,
+        )
         executed.append({"stage": "github_version_release", **res})
         log(f"  {asset['name']}: {'skipped' if res['skipped'] else 'uploaded'}")
 
-    # 4. LAST: Gitee metadata release + 3 .txt files (+ optional PatchN.md)
-    log(f"[4/4] Creating/updating Gitee release {cfg['gitee_repo']}@{props['tag']}...")
-    gt_create_url = f"https://gitee.com/api/v5/repos/{cfg['gitee_repo']}/releases"
-    gt_payload = json.dumps({
-        "access_token": gt_token,
-        "tag_name": props["tag"],
-        "name": props["tag"],
-        "body": changelog_text,
-        "prerelease": cfg["prerelease"],
-        "target_commitish": "master",
-    }).encode("utf-8")
-    status, _, raw = http_fn("POST", gt_create_url, headers={"Content-Type": "application/json"}, body=gt_payload)
-    if status not in (200, 201):
-        raise RuntimeError(f"Gitee POST release {props['tag']} failed ({status}): {raw[:200]!r}")
-    gt_rel = json.loads(raw.decode("utf-8"))
+    # 4. LAST: Gitee metadata release + 3 .txt files (+ optional PatchN.md), fully idempotent on rerun
+    log(f"[4/4] Creating/updating Gitee release {cfg['gitee_repo']}@{props['tag']} (direct, no proxy)...")
+    gt_rel = _gitee_get_or_create_release(
+        cfg["gitee_repo"], props["tag"], changelog_text, cfg["prerelease"],
+        gt_token, http_fn, target_commitish=target_commitish, sleep_fn=sleep_fn,
+    )
     gt_rel_id = gt_rel["id"]
+    if gt_rel.get("_reused"):
+        log(f"  Reusing existing Gitee release id={gt_rel_id} for {props['tag']}")
+    existing_gt_names = _gitee_existing_attachment_names(
+        cfg["gitee_repo"], gt_rel_id, gt_token, http_fn, release_obj=gt_rel, sleep_fn=sleep_fn,
+    )
+
     gt_step = next(s for s in plan["ordered_steps"] if s["stage"] == "gitee_metadata_release")
     for asset in gt_step["assets"]:
+        if asset["name"] in existing_gt_names:
+            executed.append({"stage": "gitee_metadata_release", "name": asset["name"], "uploaded": False, "skipped": True})
+            log(f"  {asset['name']}: skipped (already attached)")
+            continue
         attach_url = f"https://gitee.com/api/v5/repos/{cfg['gitee_repo']}/releases/{gt_rel_id}/attach_files"
         ctype, multipart_body = _encode_multipart(
             "file", asset["name"], Path(asset["path"]).read_bytes(), fields={"access_token": gt_token}
         )
-        status, _, raw = http_fn("POST", attach_url, headers={"Content-Type": ctype}, body=multipart_body)
+        status, _, raw = _http_with_retry(
+            http_fn, "POST", attach_url, headers={"Content-Type": ctype}, body=multipart_body, sleep_fn=sleep_fn
+        )
         if status not in (200, 201):
             raise RuntimeError(f"Gitee attach {asset['name']} failed ({status}): {raw[:200]!r}")
-        executed.append({"stage": "gitee_metadata_release", "name": asset["name"], "uploaded": True})
+        executed.append({"stage": "gitee_metadata_release", "name": asset["name"], "uploaded": True, "skipped": False})
         log(f"  attached {asset['name']}")
 
-    return {"ok": True, "executed": executed}
+    return {"ok": True, "executed": executed, "warnings": runtime_warnings}
 
 
 def main(argv=None):
@@ -438,6 +809,11 @@ def main(argv=None):
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     parser.add_argument("--changelog-file", type=Path)
     parser.add_argument("--tokens-file", type=Path)
+    parser.add_argument("--credentials-file", type=Path)
+    parser.add_argument("--target-commitish", default="", help="Optional Gitee target branch (auto-detected if omitted).")
+    parser.add_argument("--replace-full-assets", action="store_true", help="Replace mismatched .7z/Setup.exe on GitHub.")
+    parser.add_argument("--strict-download-test", action="store_true", help="Fail if DownloadTest is unreachable.")
+    parser.add_argument("--check-remote-version", action="store_true", help="Verify local AppVersion > latest remote Gitee release.")
     parser.add_argument("--patch-only", action="store_true")
     parser.add_argument("--dry-run", action="store_true", default=True)
     parser.add_argument("--execute", action="store_true", help="Actually publish to GitHub and Gitee (requires tokens).")
@@ -450,18 +826,26 @@ def main(argv=None):
         changelog_text = args.changelog_file.read_text(encoding="utf-8")
 
     try:
+        tokens = load_tokens(
+            tokens_file=args.tokens_file,
+            credentials_file=args.credentials_file,
+            repo_root=args.repo_root,
+        )
         plan = plan_release(
             publish_dir=args.publish_dir,
             channel=args.channel,
             changelog_text=changelog_text,
             repo_root=args.repo_root,
             patch_only=args.patch_only,
+            check_remote_version=args.check_remote_version,
+            gitee_token=tokens.get("gitee_token", ""),
         )
-        tokens = load_tokens(args.tokens_file)
         plan["dry_run"] = not args.execute
         plan["tokens_configured"] = {
             "github": bool(tokens["github_token"]),
             "gitee": bool(tokens["gitee_token"]),
+            "github_source": tokens["github_source"],
+            "gitee_source": tokens["gitee_source"],
         }
 
         if not args.execute:
@@ -484,7 +868,15 @@ def main(argv=None):
                 print("Release aborted by user.", file=sys.stderr)
                 return 1
 
-        result = execute_release(plan, changelog_text, tokens, log_cb=None if args.json else print)
+        result = execute_release(
+            plan,
+            changelog_text,
+            tokens,
+            log_cb=None if args.json else print,
+            target_commitish=args.target_commitish or None,
+            replace_full_assets=args.replace_full_assets,
+            strict_download_test=args.strict_download_test,
+        )
         if args.json:
             print(json.dumps({"ok": True, "plan": plan, "result": result}, ensure_ascii=False, indent=2))
         return 0

@@ -139,6 +139,7 @@ def build_agent_context(batch):
                 "obc_tags": c.get("obc_tags") or [],
                 "cost": c.get("cost", ""),
                 "decision": c.get("decision", "pending"),
+                "decision_auto": bool(c.get("decision_auto", False)),
             }
             for c in (batch.get("token_candidates") or [])
         ],

@@ -9,7 +9,7 @@ from pathlib import Path
 from .batch import read_csv_rows
 from .rules import normalize_name
 
-DEFAULT_EAGLE_BASE = "http://localhost:41595"
+DEFAULT_EAGLE_BASE = "http://127.0.0.1:41595"
 ROOT_FOLDER_NAME = "七圣"
 
 
@@ -43,6 +43,17 @@ class EagleClient:
         )
         with urllib.request.urlopen(req, timeout=max(self.timeout, 15)) as resp:
             return json.loads(resp.read().decode("utf-8"))
+
+    def probe_online(self):
+        """Fast reachability-only probe using a single application/info request."""
+        try:
+            info = self.get_json("application/info")
+            return {
+                "reachable": True,
+                "version": (info.get("data") or {}).get("version", ""),
+            }
+        except Exception as exc:
+            return {"reachable": False, "error": str(exc)}
 
     def probe_status(self):
         try:
@@ -124,8 +135,30 @@ def collect_cards_assets(cards_dir):
     return by_folder
 
 
-def plan_and_sync_eagle(cards_dir, execute=False, client=None):
+def plan_and_sync_eagle(cards_dir, execute=False, client=None, lightweight=False):
     """Compute idempotent Eagle additions; default dry-run performs strictly read-only GETs."""
+    if lightweight and not execute:
+        probe_client = client or EagleClient(timeout=0.35)
+        status = probe_client.probe_online()
+        if not status["reachable"]:
+            return {
+                "ok": True,
+                "skipped": True,
+                "lightweight": True,
+                "reason": f"Eagle is not running or unreachable ({status.get('error', '')}).",
+                "planned": {},
+                "added": 0,
+            }
+        return {
+            "ok": True,
+            "skipped": False,
+            "dry_run": True,
+            "lightweight": True,
+            "eagle_version": status.get("version", ""),
+            "planned": {},
+            "added": 0,
+        }
+
     client = client or EagleClient()
     status = client.probe_status()
     if not status["reachable"]:

@@ -10,7 +10,216 @@ from tqdm import tqdm
 import subprocess
 import re
 import stat
+import tempfile
 from pathlib import Path
+
+PYTHON_BASELINES_DIR = ".python-baselines"
+
+STAGED_PYTHON_SMOKE_CODE = (
+    "import watcher.main; "
+    "from watcher.db.runtime import CardDatabase; "
+    "db = CardDatabase(); db.Load(); db.Close()"
+)
+
+
+def _assert_safe_mutation_path(path, label):
+    target = Path(os.path.abspath(path))
+    for current in (target, *target.parents):
+        if not current.exists() and not current.is_symlink():
+            continue
+        info = current.lstat()
+        if (stat.S_ISLNK(info.st_mode)
+                or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                or "_shared" in (part.casefold() for part in current.parts)
+                or "_shared" in (part.casefold() for part in current.resolve().parts)):
+            raise ValueError(f"Refusing shared or reparse-point {label} mutation: {current}")
+    return target
+
+
+def _mirror_python_baseline(dst_dir, archive_path, meta_path):
+    baselines_dir = Path(dst_dir).resolve() / PYTHON_BASELINES_DIR
+    baselines_dir.mkdir(parents=True, exist_ok=True)
+    for source in (Path(archive_path), Path(meta_path)):
+        dest = baselines_dir / source.name
+        if dest.resolve() == source.resolve():
+            continue
+        if dest.exists() and calculate_md5(dest) == calculate_md5(source):
+            continue
+        shutil.copy2(source, dest)
+
+
+def prepare_publish_staging(publish_dir):
+    """Preserve valid Python baselines and clean stale release artifacts before MSBuild Publish."""
+    pub = _assert_safe_mutation_path(publish_dir, "publish")
+    pub.mkdir(parents=True, exist_ok=True)
+
+    # Preserve valid Package-Python baselines before removing stale top-level packages.
+    for candidate in sorted(pub.glob("Package-Python-*.zip")):
+        try:
+            baseline = read_python_baseline(candidate)
+        except (OSError, ValueError, zipfile.BadZipFile):
+            continue
+        _mirror_python_baseline(pub, baseline["path"], baseline["metadata"])
+
+    stale_patterns = (
+        "Package-Patch-*.zip",
+        "Package-Patch-*.txt",
+        "Package-Assets-*.zip",
+        "Package-Assets-*.txt",
+        "Package-Python-*.zip",
+        "Package-Python-*.txt",
+        "LumiTracker_v*.7z",
+        "LumiTracker_v*_Setup.exe",
+    )
+    removed = []
+    for pattern in stale_patterns:
+        for entry in sorted(pub.glob(pattern)):
+            if entry.is_file():
+                _assert_safe_mutation_path(entry, "publish artifact")
+                entry.unlink()
+                removed.append(entry.name)
+
+    staged_root = pub / "LumiTracker"
+    if staged_root.exists() or staged_root.is_symlink():
+        _assert_safe_mutation_path(staged_root, "staged root")
+        for app_dir in sorted(staged_root.glob("LumiTrackerApp-*")):
+            if app_dir.is_dir() or app_dir.is_symlink():
+                _assert_safe_mutation_path(app_dir, "staged app")
+                # Check direct children for junctions before deleting.
+                for child_root, child_dirs, child_files in os.walk(app_dir, followlinks=False):
+                    for name in child_dirs + child_files:
+                        _assert_safe_mutation_path(Path(child_root) / name, "staged app child")
+                shutil.rmtree(app_dir)
+                removed.append(f"LumiTracker/{app_dir.name}")
+        legacy_utils = staged_root / "Utils.bat"
+        if legacy_utils.exists() or legacy_utils.is_symlink():
+            _assert_safe_mutation_path(legacy_utils, "legacy Utils.bat")
+            legacy_utils.unlink()
+            removed.append("LumiTracker/Utils.bat")
+    return {"publish_dir": str(pub), "removed": removed}
+
+
+def validate_staged_release(root_dir, app_dir, version, skip_full, python_files, assets_files, patch_files):
+    """Enforce packaging protocol invariants without coupling to business/dependency filenames."""
+    root = Path(root_dir)
+    app = Path(app_dir)
+    errors = []
+
+    top_exes = [p for p in app.glob("*.exe") if p.is_file() and p.stat().st_size > 0] if app.is_dir() else []
+    if not top_exes:
+        errors.append(f"Staged application directory contains no launchable *.exe: {app}")
+    if not patch_files:
+        errors.append("Package-Patch has no files to package.")
+
+    images_dir = app / "assets" / "images"
+    if images_dir.is_dir() and not assets_files:
+        errors.append("Staged assets/images directory is empty.")
+    python_dir = app / "python"
+    if python_dir.is_dir() and not python_files:
+        errors.append("Staged python directory is empty.")
+
+    if (app / "watcher" / "test").exists():
+        errors.append("Forbidden test directory present in staged output: watcher/test")
+
+    if app.is_dir():
+        for entry in sorted(app.iterdir()):
+            low = entry.name.casefold()
+            if entry.is_file() and (low.endswith(".tests.dll") or (low.startswith("xunit") and low.endswith(".dll"))):
+                errors.append(f"Forbidden test assembly present in staged output: {entry.name}")
+
+    # Guarantee pairwise disjoint extraction paths across Patch, Assets, and Python
+    # because legacy v1.3.14 clients extract archives without overwriteFiles.
+    assets_dir = app / "assets"
+    patch_rel = {
+        os.path.relpath(f, app).replace("\\", "/").casefold()
+        for f in patch_files
+        if os.path.isfile(f)
+    }
+    assets_rel = {
+        ("assets/" + os.path.relpath(f, assets_dir).replace("\\", "/")).casefold()
+        for f in assets_files
+        if os.path.isfile(f)
+    }
+    python_rel = {
+        ("python/" + os.path.relpath(f, python_dir).replace("\\", "/")).casefold()
+        for f in python_files
+        if os.path.isfile(f)
+    }
+    for label_a, set_a, label_b, set_b in (
+        ("Patch", patch_rel, "Assets", assets_rel),
+        ("Patch", patch_rel, "Python", python_rel),
+        ("Assets", assets_rel, "Python", python_rel),
+    ):
+        overlap = sorted(set_a & set_b)
+        if overlap:
+            sample = ", ".join(overlap[:5])
+            errors.append(f"Overlapping files between Package-{label_a} and Package-{label_b} ({len(overlap)}): {sample}")
+
+    if not skip_full:
+        app_dirs = sorted(p.name for p in root.glob("LumiTrackerApp-*") if p.is_dir())
+        expected = f"LumiTrackerApp-{version}"
+        if app_dirs != [expected]:
+            errors.append(
+                f"Full package staging must contain only {expected}; found: {', '.join(app_dirs) or 'none'}"
+            )
+        launcher = root / "LumiTracker.exe"
+        if not launcher.is_file() or launcher.stat().st_size == 0:
+            errors.append("Missing or empty root launcher: LumiTracker.exe")
+        if (root / "Utils.bat").exists():
+            errors.append("Stale root Utils.bat must not be packaged in full distributions.")
+
+    if errors:
+        raise ValueError("Staged release protocol gate failed:\n  - " + "\n  - ".join(errors))
+
+
+def smoke_staged_release(app_dir, runner=subprocess.run):
+    """Run live smoke probes against the pruned staged binaries and optional Python runtime."""
+    app = Path(app_dir).resolve()
+    app_exes = sorted(
+        p for p in app.glob("LumiTracker*.exe")
+        if p.is_file() and p.stat().st_size > 0
+    )
+    if not app_exes:
+        raise RuntimeError(f"No LumiTracker*.exe binaries found for staged smoke check in {app}")
+
+    with tempfile.TemporaryDirectory(prefix="lumi-stage-smoke-") as temp_root:
+        env = dict(os.environ)
+        env["LUMITRACKER_DATA_ROOT"] = temp_root
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        for exe in app_exes:
+            proc = runner(
+                [str(exe), "--smoke-resources"],
+                cwd=str(app),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip()
+                raise RuntimeError(
+                    f"Staged resource smoke failed for {exe.name} (exit {proc.returncode}): {detail}"
+                )
+
+        py_exe = app / "python" / "python.exe"
+        if py_exe.is_file() and (app / "watcher").is_dir():
+            proc = runner(
+                [str(py_exe), "-B", "-c", STAGED_PYTHON_SMOKE_CODE],
+                cwd=str(app),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+            )
+            if proc.returncode != 0:
+                detail = (proc.stderr or proc.stdout or "").strip()
+                raise RuntimeError(
+                    f"Staged Python/DB smoke failed (exit {proc.returncode}): {detail}"
+                )
 
 def _preflight_staged_dir(target_dir, expected_name, label):
     root = Path(os.path.abspath(target_dir))
@@ -181,7 +390,20 @@ def package_python(files, dst_dir, root_dir, md5s, baseline=None):
     hashes = {name: calculate_md5(file) for name, file in paths.items()
               if not is_python_cache(name, paths)}
     fingerprint = python_fingerprint(hashes)
-    candidates = [Path(baseline)] if baseline else sorted(Path(dst_dir).glob("Package-Python-*.zip"))
+    if baseline:
+        candidates = [Path(baseline)]
+    else:
+        seen_ids = set()
+        candidates = []
+        search_dirs = [Path(dst_dir), Path(dst_dir) / PYTHON_BASELINES_DIR]
+        for folder in search_dirs:
+            if not folder.is_dir():
+                continue
+            for path in sorted(folder.glob("Package-Python-*.zip")):
+                match = re.fullmatch(r"Package-Python-([0-9a-f]{32})\.zip", path.name)
+                if match and match[1] not in seen_ids:
+                    seen_ids.add(match[1])
+                    candidates.append(path)
     baselines = [read_python_baseline(path) for path in candidates]
     matches = [item for item in baselines if item["fingerprint"] == fingerprint]
     if len(matches) > 1:
@@ -199,6 +421,7 @@ def package_python(files, dst_dir, root_dir, md5s, baseline=None):
                     raise ValueError(f"Refusing to replace a different baseline artifact: {destination}")
             else:
                 shutil.copy2(source, destination)
+        _mirror_python_baseline(dst_dir, selected["path"], selected["metadata"])
         md5s["Python"] = selected["id"]
         print(f"### Python runtime unchanged; reusing {selected['path'].name} (generated caches ignored).")
         return
@@ -223,6 +446,10 @@ def package_python(files, dst_dir, root_dir, md5s, baseline=None):
     included_files = [paths[name] for name in sorted(hashes)]
     package_separate(included_files, set(), dst_dir, root_dir, "Python", md5s,
                      package_id=fingerprint)
+    created_zip = Path(dst_dir).resolve() / f"Package-Python-{fingerprint}.zip"
+    created_meta = sorted(Path(dst_dir).resolve().glob(f"Package-Python-{fingerprint}-*.txt"))
+    if created_zip.is_file() and len(created_meta) == 1:
+        _mirror_python_baseline(dst_dir, created_zip, created_meta[0])
 
 def package_full(files, dst_dir, root_dir, version):
     os.makedirs(dst_dir, exist_ok=True)
@@ -273,6 +500,35 @@ def package_separate(files, ignored_files, dst_dir, root_dir, package_name, md5s
         pass  # No need to write anything
 
 
+def _find_inno_setup_registry():
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+    subkeys = (
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1",
+    )
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for subkey in subkeys:
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    for value_name in ("InstallLocation", "Inno Setup: App Path"):
+                        try:
+                            install_dir, _ = winreg.QueryValueEx(key, value_name)
+                        except OSError:
+                            continue
+                        if install_dir:
+                            candidate = Path(str(install_dir)) / "ISCC.exe"
+                            if candidate.is_file():
+                                return str(candidate)
+            except OSError:
+                continue
+    return None
+
+
 def find_inno_setup(explicit=None):
     if explicit:
         return explicit
@@ -288,6 +544,9 @@ def find_inno_setup(explicit=None):
             candidate = Path(directory) / "Inno Setup 6" / "ISCC.exe"
             if candidate.is_file():
                 return str(candidate)
+    reg_found = _find_inno_setup_registry()
+    if reg_found:
+        return reg_found
     raise FileNotFoundError("ISCC.exe not found; use --iscc or INNO_SETUP_COMPILER.")
 
 
@@ -299,7 +558,7 @@ def run_inno_setup(script_path, compiler_path, defines):
     command = [str(compiler_path), "/Qp", str(script_path)]
     command.extend(f"/D{key}={value}" for key, value in defines.items())
     subprocess.run(command, check=True)
-    print("Inno Setup script executed successfully.")
+    print("\nInno Setup script executed successfully.", flush=True)
 
 
 def select_app_dir(root_dir, version=None):
@@ -317,7 +576,8 @@ def select_app_dir(root_dir, version=None):
     return app_dir, name.split("-", 1)[1]
 
 
-def main(publish_dir, skip_full, python_baseline=None, repo_root=None, version=None, iscc=None):
+def main(publish_dir, skip_full, python_baseline=None, repo_root=None, version=None, iscc=None,
+         smoke_staged=False):
     repo_root = Path(repo_root).resolve() if repo_root else Path(__file__).resolve().parents[2]
     publish_dir = os.path.abspath(publish_dir)
     root_dir = os.path.join(publish_dir, "LumiTracker")
@@ -333,27 +593,41 @@ def main(publish_dir, skip_full, python_baseline=None, repo_root=None, version=N
     ignored_files = SortedSet()
     md5s = {}
 
+    # Prune staged caches/tooling, verify protocol invariants, and optionally run live staged smoke probes.
+    python_dir = os.path.join(app_dir, "python")
+    if os.path.lexists(python_dir):
+        prune_staged_python(python_dir)
+    watcher_dir = os.path.join(app_dir, "watcher")
+    if os.path.lexists(watcher_dir):
+        prune_staged_watcher(watcher_dir)
+
+    python_files = get_all_files(python_dir) if os.path.isdir(python_dir) else SortedSet()
+    assets_dir = os.path.join(app_dir, "assets")
+    images_dir = os.path.join(assets_dir, "images")
+    assets_files = get_all_files(images_dir) if os.path.isdir(images_dir) else SortedSet()
+    patch_files = get_all_files(app_dir)
+    patch_only_files = patch_files - (python_files | assets_files)
+
+    print("Validating staged release protocol invariants...")
+    validate_staged_release(
+        root_dir, app_dir, version, skip_full,
+        python_files=python_files, assets_files=assets_files, patch_files=patch_only_files,
+    )
+    if smoke_staged:
+        print("Running dynamic staged release smoke probes...")
+        smoke_staged_release(app_dir)
+
     # ================== Packages ==================
     print("Checking Package-Python...")
-    python_dir = os.path.join(app_dir, "python")
-    prune_staged_python(python_dir)
-    python_files = get_all_files(python_dir)
     package_python(python_files, publish_dir, python_dir, md5s, python_baseline)
     # Exclude the entire runtime, including caches, from Package-Patch.
     ignored_files = ignored_files | python_files
 
     print("Packaging Package-Assets...")
-    assets_dir    = os.path.join(app_dir, "assets")
-    images_dir    = os.path.join(assets_dir, "images")
-    assets_files  = get_all_files(images_dir)
     package_separate(files=assets_files, ignored_files=SortedSet(), dst_dir=publish_dir, root_dir=assets_dir, package_name="Assets", md5s=md5s)
     ignored_files = ignored_files | assets_files
 
     print("Packaging Package-Patch...")
-    watcher_dir = os.path.join(app_dir, "watcher")
-    if os.path.lexists(watcher_dir):
-        prune_staged_watcher(watcher_dir)
-    patch_files = get_all_files(app_dir)
     package_separate(files=patch_files, ignored_files=ignored_files, dst_dir=publish_dir, root_dir=app_dir, package_name="Patch", md5s=md5s)
 
     if skip_full:
@@ -374,7 +648,7 @@ def main(publish_dir, skip_full, python_baseline=None, repo_root=None, version=N
     full_files = get_all_files(root_dir)
     package_full(files=full_files, dst_dir=publish_dir, root_dir=root_dir, version=version)
 
-    print("Running InnoSetup...")
+    print("Running InnoSetup...", flush=True)
     defines = {
         'MyAppVersion': version,
         'MyRootDir': str(repo_root),
@@ -391,9 +665,25 @@ if __name__ == "__main__":
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--version", help="Select LumiTrackerApp-<version> explicitly.")
     parser.add_argument("--iscc", help="Path to the Inno Setup compiler.")
+    parser.add_argument("--prepare-staging", action="store_true",
+                        help="Preserve Python baselines and clean stale publish artifacts, then exit.")
+    parser.add_argument("--smoke-staged", action="store_true",
+                        help="Execute live --smoke-resources and pruned Python/DB probes against the staged app before zipping.")
     args = parser.parse_args()
     try:
-        main(args.publish_dir, args.mode == "skip_full", args.python_baseline, args.repo_root, args.version, args.iscc)
+        if args.prepare_staging:
+            res = prepare_publish_staging(args.publish_dir)
+            print(f"Prepared staging at {res['publish_dir']} (removed {len(res['removed'])} stale item(s)).")
+            sys.exit(0)
+        main(
+            args.publish_dir,
+            args.mode == "skip_full",
+            args.python_baseline,
+            args.repo_root,
+            args.version,
+            args.iscc,
+            smoke_staged=args.smoke_staged,
+        )
     except subprocess.CalledProcessError as error:
         print(f"Inno Setup failed with exit code {error.returncode}: {error}", file=sys.stderr)
         sys.exit(error.returncode)

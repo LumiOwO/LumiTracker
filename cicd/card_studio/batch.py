@@ -32,6 +32,8 @@ DEFAULT_WORKFLOW_STATE = {
     "share_ids_reviewed": False,
     "snapshots_reviewed": False,
     "triage_reviewed": False,
+    "artifacts_reviewed": False,
+    "patches_reviewed": False,
     "dry_run_ok": False,
     "applied": False,
     "db_built": False,
@@ -40,7 +42,9 @@ DEFAULT_WORKFLOW_STATE = {
     "eagle_synced": False,
     "built": False,
     "packaged": False,
+    "packaged_mode": "",
     "release_dry_run_ok": False,
+    "release_published": False,
 }
 
 
@@ -120,6 +124,10 @@ def load_batch(updates_dir):
     state = dict(DEFAULT_WORKFLOW_STATE)
     state.update(data.get("workflow_state") or {})
     data["workflow_state"] = state
+    data.setdefault("changelog_draft", "")
+    data.setdefault("patch_notes_draft", "")
+    data.setdefault("manual_checklist", {})
+    data.setdefault("test_decks", [])
     return data
 
 

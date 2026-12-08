@@ -11,7 +11,7 @@ function renderLumiRowHtml(card, onClickAttr = "", opts = {}) {
     let bgHtml = "";
     if (snapshotUrl) {
         bgHtml = `<div class="lumi-row-bg pre-cropped" style="background-image:url('${snapshotUrl}');"></div>`;
-    } else if (card.icon_name) {
+    } else if (card.icon_name && card.card_image_health?.ok !== false) {
         const top = Math.max(0, Math.min(570, parseInt(card.snapshot_top ?? 250, 10)));
         const scaleW = compact ? 112 : 196;
         const bgY = -Math.round(top * (scaleW / 420));
@@ -517,9 +517,14 @@ async function analyzeAndApplyShareCodes(codeList, targetDeckIdx = 0) {
         clearShareCodes();
         return;
     }
-    const res = await api(`/api/batch/${encodeURIComponent(state.version)}/decode-share-codes`, {
-        method: "POST", body: JSON.stringify({ codes: cleanCodes.join("\n"), apply_to_batch: false, characters: batch.characters, actions: batch.actions }),
-    });
+    const res = await runTrackedTask(
+        "decode-share",
+        "解码分享码",
+        () => api(`/api/batch/${encodeURIComponent(state.version)}/decode-share-codes`, {
+            method: "POST", body: JSON.stringify({ codes: cleanCodes.join("\n"), apply_to_batch: false, characters: batch.characters, actions: batch.actions }),
+        }),
+        { btnId: "btnDecodeShare", busyText: "解码中..." }
+    );
     if (state.batch !== batch) return;
     if (!res.ok) {
         state.shareDecodeErrors = (res.analysis?.errors || []).length ? res.analysis.errors : [res.error || "解码失败，请检查分享码"];

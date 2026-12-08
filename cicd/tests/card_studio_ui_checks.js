@@ -74,7 +74,7 @@ assert.equal(element("html").style.fontSize, "16px");
 vm.createContext(sandbox);
 vm.runInContext(script, sandbox);
 const run = code => vm.runInContext(code, sandbox);
-run("const realRenderAll = renderAll; renderAll = () => {}; updateStudioMeta = () => {};");
+run("const realRenderAll = renderAll; const realUpdateStudioMeta = updateStudioMeta; renderAll = () => {}; updateStudioMeta = () => {};");
 run("const realScheduleAutoSave = scheduleAutoSave; const realFlushAutoSave = flushAutoSave; scheduleAutoSave = () => {}; flushAutoSave = async () => true;");
 assert.equal(run("DEFAULT_FONT_SIZE"), 16);
 assert.equal(element("html").style.fontSize, "16px");
@@ -416,6 +416,8 @@ async function checks() {
     costAndLabelChecks();
     await shareOrderChecks();
     await architectureChecks();
+    tokenOrderChecks();
+    await rehearsalPolishChecks();
     console.log("Frontend state checks passed: logs, autosave, undo, fluid crop, four stages, recommendations and reconnect.");
 }
 
@@ -915,13 +917,16 @@ async function architectureChecks() {
     await debounced;
     assert.equal(run("state.pendingSave"), false);
     assert.equal(run("state.dirty"), false);
-    assert.match(element("saveStatus").innerHTML, /<svg[^>]+width="12" height="12"[\s\S]*已保存/);
+    // Exception-only topbar chrome: idle saved state and healthy online connection stay hidden.
+    assert.equal(element("saveStateWrap").classList.contains("hidden"), true);
+    assert.equal(element("saveStatus").classList.contains("hidden"), true);
 
     run("togglePatch(0, false)");
     assert.equal(saves.length, 3);
     resolvers.shift()(response({ ok:false, error:'write failed' }));
     await tick();
     assert.equal(run("state.pendingSave"), true);
+    assert.equal(element("saveStateWrap").classList.contains("hidden"), false);
     assert.equal(element("saveStatus").textContent, "保存失败");
     assert.equal(element("btnRetrySave").classList.contains("hidden"), false);
     const retry = element("btnRetrySave").events.click();
@@ -929,8 +934,12 @@ async function architectureChecks() {
     resolvers.shift()(response({ ok:true }));
     await retry;
     assert.equal(run("state.pendingSave"), false);
+    assert.equal(element("saveStateWrap").classList.contains("hidden"), true);
 
     run("setOnline(false); editField('actions', 0, 'en-US', 'offline draft'); state.serverIdentity = '1:old'");
+    assert.equal(element("connectionStatus").classList.contains("hidden"), false);
+    assert.match(element("connectionStatus").innerHTML, /服务已断开/);
+    assert.equal(element("saveStateWrap").classList.contains("hidden"), false);
     assert.match(element("saveStatus").textContent, /断线暂存/);
     const offlineDraft = run("state.batch");
     const reconnectCalls = [];
@@ -944,6 +953,9 @@ async function architectureChecks() {
     assert.equal(run("state.batch"), offlineDraft);
     assert.equal(saves.at(-1).actions[0]["en-US"], "offline draft");
     assert.equal(run("state.pendingSave"), false);
+    assert.equal(element("connectionStatus").classList.contains("hidden"), true);
+    assert.equal(element("saveStateWrap").classList.contains("hidden"), true);
+    assert.equal(element("metaSub").textContent, "fixture");
     assert.equal(reconnectCalls.includes("/api/state"), false);
     assert.equal('applied' in saves.at(-1).workflow_state, false);
     assert.equal('announcement' in saves.at(-1), false);
@@ -1021,12 +1033,14 @@ async function architectureChecks() {
     run("state.batch.workflow_state.release_dry_run_ok = true; updateTopStageBadges()");
     for (const n of [1,2,3]) assert.match(element(`s${n}Badge`).innerHTML, /<svg[^>]+width="12" height="12"/);
 
-    // Live workflow invalidation on unapplied draft edit and changelog edit.
-    run("state.batch.workflow_state = {fetched:true,dry_run_ok:true,applied:false,release_dry_run_ok:true}; updateTopStageBadges()");
+    // Live workflow invalidation on unapplied draft edit and changelog edit;
+    // Stage 2 topbar badge tracks Stage 2 checklist completion (Scheme A).
+    run("state.batch.characters = [{'zh-HANS':'Char','en-US':'Char','element':'Pyro','share_id':'101','card_image_health':{ok:true},'avatar_image_health':{ok:true}}]; state.batch.actions = []; state.batch.token_candidates = []; state.batch.patches = []; state.batch.workflow_state = {fetched:true,dry_run_ok:true,applied:false,share_ids_reviewed:true,release_dry_run_ok:true}; updateTopStageBadges()");
     assert.match(element("s2Badge").innerHTML, /<svg/);
+    run("state.batch.workflow_state.share_ids_reviewed = false; updateTopStageBadges()");
+    assert.equal(element("s2Badge").innerHTML, "2");
     run("setDirty(true, false, 'draft')");
     assert.equal(run("state.batch.workflow_state.dry_run_ok"), false);
-    assert.equal(element("s2Badge").innerHTML, "2");
     run("setDirty(true, false, 'changelog')");
     assert.equal(run("state.batch.workflow_state.release_dry_run_ok"), false);
     run("setDirty(false)");
@@ -1080,16 +1094,14 @@ async function architectureChecks() {
     assert.match(element("testCodesBox").innerHTML, /test-deck-row imported[\s\S]*阶段 2 分享码[\s\S]*STAGE2_CODE_1/);
     assert.doesNotMatch(element("testCodesBox").innerHTML, /阶段 2 套牌 #1|STAGE2_CODE_2/);
     run("renderTestCodes([{deck_index:1, key:42, code:'ABCD'}])");
-    assert.equal(element("btnGenTestCodes").textContent, "重新生成");
+    assert.equal(element("btnGenTestCodes").textContent, "重新生成测试码");
     assert.match(element("testCodesBox").innerHTML, /阶段 2 分享码[\s\S]*STAGE2_CODE_1[\s\S]*随机测试码<\/span>[\s\S]*Key=42[\s\S]*ABCD/);
     assert.doesNotMatch(element("testCodesBox").innerHTML, /随机测试码 #1/);
     run("renderTestCodes([{deck_index:1, key:42, code:'ABCD'},{deck_index:2, key:99, code:'EFGH'}])");
     assert.match(element("testCodesBox").innerHTML, /随机测试码 #1[\s\S]*随机测试码 #2/);
 
-    // Streamlined QQ sync: copy buttons with counts (no artifacts copy, no <details>), default xlsx path, tokens_modified & artifact insertion hints.
-    element("workbookPathInput").value = "";
-    run("state.meta = { ...(state.meta||{}), default_workbook_path: 'D:/cards/cards.xlsx', props: {} }; state.qqPaste = { characters_append_tsv: 'row1', actions_append_tsv: 'a1\\na2', tokens_append_tsv: '', artifacts_full_tsv: '478\\t旧\\n485\\t昔时之歌\\n104\\t赌徒', characters_modified: [{id:142,'zh-HANS':'杜林',changes:'talent_id'}], actions_modified: [], tokens_modified: [{id:13,'zh-HANS':'美露莘的声援',changes:'cost: -1 -> 1'}], artifacts_insertions: [{id:485,'zh-HANS':'昔时之歌',prev:{id:478,'zh-HANS':'旧圣遗物'},next:{id:104,'zh-HANS':'赌徒的耳环'}}] }; renderStage3()");
-    assert.equal(element("workbookPathInput").value, "D:/cards/cards.xlsx");
+    // Streamlined QQ sync: copy buttons with counts inside manual fallback <details>, fixed local .xlsx (no path input), tokens_modified & artifact insertion hints.
+    run("state.meta = { ...(state.meta||{}), props: {} }; state.qqPaste = { characters_append_tsv: 'row1', actions_append_tsv: 'a1\\na2', tokens_append_tsv: '', artifacts_full_tsv: '478\\t旧\\n485\\t昔时之歌\\n104\\t赌徒', characters_modified: [{id:142,'zh-HANS':'杜林',changes:'talent_id'}], actions_modified: [], tokens_modified: [{id:13,'zh-HANS':'美露莘的声援',changes:'cost: -1 -> 1'}], artifacts_insertions: [{id:485,'zh-HANS':'昔时之歌',prev:{id:478,'zh-HANS':'旧圣遗物'},next:{id:104,'zh-HANS':'赌徒的耳环'}}] }; renderStage3()");
     assert.match(element("qqCopyButtons").innerHTML, /复制 characters \(1\)[\s\S]*复制 actions \(2\)/);
     assert.doesNotMatch(element("qqCopyButtons").innerHTML, /artifacts/);
     assert.match(element("qqModHints").innerHTML, /characters #142 杜林[\s\S]*tokens #13 美露莘的声援: cost: -1 -&gt; 1[\s\S]*artifacts 插入：在 478「旧圣遗物」与 104「赌徒的耳环」之间插入 → 485「昔时之歌」/);
@@ -1110,16 +1122,38 @@ async function architectureChecks() {
     assert.deepEqual(eaglePayloads, [{ execute: true, confirm: true }]);
     sandbox.fetch = prevFetchEagle;
 
-    // Stage 3 stepper live states (done SVG, running spinner, error cross).
+    // Stage 3 2x2 step buttons show live pipeline states directly (done SVG + .is-done, running spinner, error cross).
     run("state.pipelineProgress = [{id:'dry_run',status:'done'},{id:'apply_db',status:'running'},{id:'build',status:'error'}]; renderStage3()");
-    assert.match(element("s3Stepper").innerHTML, /s3-step-chip done[\s\S]*<svg/);
-    assert.match(element("s3Stepper").innerHTML, /s3-step-chip running[\s\S]*btn-spinner/);
-    assert.match(element("s3Stepper").innerHTML, /s3-step-chip error[\s\S]*M4 4l8 8/);
+    assert.equal(element("btnDryRun").classList.contains("is-done"), true);
+    assert.match(element("btnDryRun").innerHTML, /<svg/);
+    assert.equal(element("btnApplyBuild").classList.contains("is-running"), true);
+    assert.match(element("btnApplyBuild").innerHTML, /btn-spinner/);
+    assert.equal(element("btnOpsBuild").classList.contains("is-error"), true);
+    assert.match(element("btnOpsBuild").innerHTML, /M4 4l8 8/);
     run("state.pipelineProgress = null");
 
-    assert.doesNotMatch(html, /id="btnSaveBatch"|id="dirtyPill"|\+ 新建版本|id="dryRunReport"|id="releaseDryRunBox"|id="btnRerollTestCodes"|id="chkRunFastVerify"|id="chkRollbackDb"|id="chkEagleConfirm"|id="stage-4"|id="s4Badge"|id="qqPreviewBox"/);
+    assert.doesNotMatch(html, /id="btnSaveBatch"|id="dirtyPill"|\+ 新建版本|id="dryRunReport"|id="releaseDryRunBox"|id="btnRerollTestCodes"|id="chkRunFastVerify"|id="chkRollbackDb"|id="chkEagleConfirm"|id="stage-4"|id="s4Badge"|id="qqPreviewBox"|id="workbookPathInput"|id="rollbackRow"|id="btnRefreshCredentials"|id="s3ChecklistPill"|id="releaseChannel"|id="btnValidateChangelog"|id="langDriftBanner"|id="jobStatusPill"|id="s3Stepper"|id="s3PipelinePill"|id="s3BuildReadyPill"|id="s3EaglePill"|id="s3PkgPill"|id="changelogBadge"|id="s3CredPills"|id="btnOpenCredSettings"|id="s3QqCredPill"|id="s3WorkbookPill"|id="logBarHint"/);
+    assert.ok(html.includes('id="globalTaskPill"'));
+    assert.ok(html.includes('id="logBarChevron"'));
+    // Topbar globalTaskPill sits immediately to the left of connectionStatus.
+    assert.ok(html.indexOf('id="globalTaskPill"') < html.indexOf('id="connectionStatus"'));
     const stage3 = html.split('id="stage-3"')[1].split('</main>')[0];
-    for (const id of ['btnRunAllPipeline','s3Stepper','btnApplyBuild','btnOpsBuild','btnOpsVerifyFast','btnGenTestCodes','workbookPathInput','qqModHints','btnEagleSync','btnOpsPkgPatch','releaseDryRunSummary']) assert.ok(stage3.includes(`id="${id}"`));
+    for (const id of ['btnRunAllPipeline','btnDryRun','btnApplyBuild','btnOpsBuild','btnOpsVerifyFast','btnGenTestCodes','btnOpsLaunch','s3ManualChecklist','qqManualFallback','qqModHints','btnEagleCheck','btnEagleSync','btnOpsPkgPatch','btnOpsPkgFull','btnReleaseDryRun','btnReleaseExecute','releaseDryRunSummary','btnQqRemoteDiff','btnQqRemoteSync']) assert.ok(stage3.includes(`id="${id}"`));
+    // 4-tier button color semantics: tonal previews, primary local execution, crimson external sync, emerald final release.
+    assert.match(stage3, /id="btnOpsLaunch" class="primary"/);
+    assert.match(stage3, /id="btnOpsPkgPatch" class="tonal"/);
+    assert.match(stage3, /id="btnOpsPkgFull" class="primary"/);
+    assert.match(stage3, /id="btnEagleSync" class="danger-solid"/);
+    assert.match(stage3, /id="btnQqRemoteSync" class="danger-solid"/);
+    assert.match(stage3, /id="btnReleaseDryRun" class="tonal"/);
+    assert.match(stage3, /id="btnReleaseExecute" class="publish-solid"/);
+    // Primary execution buttons are right-aligned across all cards.
+    assert.ok(stage3.indexOf('id="btnGenTestCodes"') < stage3.indexOf('id="btnOpsLaunch"'));
+    assert.ok(stage3.indexOf('id="btnOpsPkgPatch"') < stage3.indexOf('id="btnOpsPkgFull"'));
+    // Release Checklist card is positioned above Packaging/Release card.
+    assert.ok(stage3.indexOf('id="s3ManualChecklist"') < stage3.indexOf('id="btnOpsPkgPatch"'));
+    // btnVerifyWorkbook lives inside the collapsed qqManualFallback drawer.
+    assert.ok(stage3.indexOf('id="qqManualFallback"') < stage3.indexOf('id="btnVerifyWorkbook"'));
     const requests = [];
     sandbox.fetch = async (url, opts) => {
         requests.push(url);
@@ -1296,5 +1330,652 @@ async function architectureChecks() {
     resolveQq(response({ ok: true, qq_paste: { characters_append_tsv: "STALE_TSV" } }));
     await qqP;
     assert.equal(run("state.qqPaste"), null);
+
+    // Stage 3 hardening: version visibility across Stages 1-3, Settings local credentials (no Eagle token field),
+    // live Eagle status pill, App Version editor, PatchN.md toggle, live release modal tag gate, and manual checklist.
+    const settingsHtml = html.split('id="settingsPopover"')[1].split('</header>')[0];
+    assert.ok(settingsHtml.includes('id="credGithubToken"'));
+    assert.ok(settingsHtml.includes('id="credGiteeToken"'));
+    assert.ok(settingsHtml.includes('id="credQqToken"'));
+    assert.ok(settingsHtml.includes('id="credQqFileId"'));
+    assert.doesNotMatch(settingsHtml, /eagle/i);
+
+    run("updateStudioMeta = realUpdateStudioMeta;");
+    run(`updateStudioMeta({
+        worktree_name: "develop",
+        cards_version: "7.2",
+        db_version: "7.1",
+        props: { version_number: "1.4.0", beta_number: "1", patch_number: "1", informational_version: "1.4.0-beta1", tag: "v1.4.0-beta1" },
+        credentials: {
+            keys: {
+                GITHUB_TOKEN: { configured: true, source: "git_gcm", has_override: false, default_configured: true, default_source: "git_gcm" },
+                GITEE_TOKEN: { configured: true, source: "override", has_override: true, default_configured: false, default_source: "none" },
+                TENCENT_DOCS_TOKEN: { configured: false, source: "none", has_override: false, default_configured: false, default_source: "none" },
+                TENCENT_DOCS_FILE_ID: { configured: false, source: "none", has_override: false, default_configured: false, default_source: "none" },
+            },
+            github_configured: true, gitee_configured: true, release_configured: true, qq_docs_configured: false,
+        },
+        language_resx_drift: { available: true, in_sync: false, missing_in_csv: [{ Key: "GameVersion" }], value_diffs: [], csv_only: [] },
+    });`);
+    assert.equal(element("metaSub").textContent, "develop");
+    assert.equal(element("metaDbVer").textContent, "卡库 v7.2 ≠ 运行库 v7.1");
+    assert.equal(element("metaDbVer").className, "pill warn");
+    assert.equal(element("metaAppVerS1").textContent, "APP版本 v1.4.0-beta1");
+    assert.equal(element("metaVerS2").textContent, "卡库 v7.2 ≠ 运行库 v7.1 · APP版本 v1.4.0-beta1");
+    assert.equal(element("metaVerS2").className, "pill warn");
+    assert.equal(element("s3DbVerPill").textContent, "卡库 v7.2 ≠ 运行库 v7.1");
+    assert.equal(element("s3DbVerPill").className, "pill warn");
+    // When cards_version === db_version, version badge shows clean synced text with .info pill.
+    run("state.meta.db_version = '7.2'; updateStudioMeta(state.meta);");
+    assert.equal(element("metaDbVer").textContent, "卡牌数据版本 v7.2");
+    assert.equal(element("metaDbVer").className, "pill info");
+    assert.equal(element("s3DbVerPill").textContent, "卡牌数据版本 v7.2");
+    assert.equal(element("s3DbVerPill").className, "pill info");
+    run("state.meta.db_version = '7.1'; updateStudioMeta(state.meta);");
+    // Release card header keeps ONLY 2 version pills (patch folded into APP版本 pill).
+    assert.equal(element("propsPills").innerHTML.trim(), '<span class="pill info">APP版本 v1.4.0-beta1-Patch1</span>');
+    assert.equal(run("derivedReleaseChannel()"), "beta");
+    // Stable channel auto-derives when beta_number is empty.
+    run("state.meta.props.beta_number = '';");
+    assert.equal(run("derivedReleaseChannel()"), "stable");
+    run("state.meta.props.beta_number = '1';");
+    assert.equal(element("credSourceGithub").textContent, "Git 凭证");
+    assert.equal(element("btnClearGithubToken").disabled, true);
+    assert.equal(element("credSourceGitee").textContent, "已设置");
+    assert.equal(element("btnClearGiteeToken").disabled, false);
+    assert.equal(element("credSourceQq").textContent, "未配置");
+    assert.equal(element("credSourceQq").className, "pill warn");
+    assert.ok(settingsHtml.includes('id="btnVerifyCredentials"'));
+    // QQ Docs single badge turns green ("pill ok") ONLY when BOTH token and file_id are configured.
+    run("state.meta.credentials.keys.TENCENT_DOCS_TOKEN = { configured: true, source: 'override', has_override: true }; renderCredentialsSettings();");
+    assert.equal(element("credSourceQq").textContent, "缺文档链接");
+    assert.equal(element("credSourceQq").className, "pill warn");
+    run("state.meta.credentials.keys.TENCENT_DOCS_FILE_ID = { configured: true, source: 'override', has_override: true }; renderCredentialsSettings();");
+    assert.equal(element("credSourceQq").textContent, "已设置");
+    assert.equal(element("credSourceQq").className, "pill ok");
+    run("state.meta.credentials.keys.TENCENT_DOCS_TOKEN = { configured: false, source: 'none', has_override: false }; state.meta.credentials.keys.TENCENT_DOCS_FILE_ID = { configured: false, source: 'none', has_override: false }; renderCredentialsSettings();");
+
+    assert.equal(element("patchNotesWrap").classList.contains("hidden"), false);
+    // Lang*.resx is merged directly inside the language row; remote diff preview uses blue .alert.info, while actual sync uses green .alert.ok.
+    run("state.qqRemoteDiff = { ok: true, configured: true, dry_run: true, has_changes: true, total_appends: 1, total_cell_updates: 0, total_insertions: 0, has_conflicts: false, sheets: { language: { sheet: 'language', appends: [{key:'GameVersion'}], cell_updates: [], row_insertions: [], conflicts: [], resx_sync_needed: true, resx_added_keys: ['GameVersion'], resx_updated_keys: [] } } }; renderQqRemoteBox();");
+    assert.match(element("qqRemoteBox").innerHTML, /<details class="s3-result-details" open>[\s\S]*alert info[\s\S]*GameVersion[\s\S]*含 resx/);
+    assert.doesNotMatch(element("qqRemoteBox").innerHTML, /btnSyncResxLang/);
+    run("state.qqRemoteResult = { ok: true, configured: true, dry_run: false, has_changes: false, has_conflicts: false, sheets: {} }; renderQqRemoteBox();");
+    assert.match(element("qqRemoteBox").innerHTML, /alert ok[\s\S]*在线同步与 6 表零差异校验通过/);
+    run("state.qqRemoteResult = null; state.qqRemoteDiff = { ok: false, configured: true, error: 'MCP timeout', sheets: {} }; renderQqRemoteBox();");
+    assert.match(element("qqRemoteBox").innerHTML, /远程预检失败：MCP timeout/);
+    run("state.qqRemoteDiff = null; renderQqRemoteBox();");
+    // Unconfigured QQ Docs buttons stay clickable and pop clear setup toast without network calls.
+    assert.equal(element("btnQqRemoteDiff").disabled, false);
+    assert.equal(element("btnQqRemoteSync").disabled, false);
+    let qqCallsUnconf = 0;
+    sandbox.fetch = async () => { qqCallsUnconf++; return response({ ok: true }); };
+    await element("btnQqRemoteDiff").events.click();
+    assert.equal(qqCallsUnconf, 0);
+    assert.match(element("toast").textContent, /配置 QQ 文档/);
+    assert.equal(element("btnReleaseExecute").disabled, true);
+
+    // Strict Dry-Run & Publish Gate + .is-done button convergence (packaged_mode precision; btnOpsLaunch stays bright primary).
+    run("state.batch = { version: 'v7.2', characters: [], actions: [], token_candidates: [], workflow_state: { applied: true, db_built: true, built: true, fast_verified: true, packaged: true, packaged_mode: 'full', eagle_synced: false, workbook_verified: false, release_dry_run_ok: true }, manual_checklist: {} }; state.testDecks = []; state.stage3Busy = false; state.activeJob = null; state.activeJobs.clear(); state.busyDomains.clear(); renderStage3();");
+    assert.equal(element("btnReleaseDryRun").disabled, true);
+    assert.match(element("btnReleaseDryRun").title, /Eagle 图库同步[\s\S]*QQ 文档 & 六表校验[\s\S]*核对并提交 Git/);
+    assert.equal(element("btnReleaseExecute").disabled, true);
+    assert.match(element("btnReleaseExecute").title, /Eagle 图库同步[\s\S]*QQ 文档 & 六表校验[\s\S]*核对并提交 Git/);
+    assert.equal(element("btnOpsPkgFull").classList.contains("is-done"), true);
+    assert.equal(element("btnOpsPkgPatch").classList.contains("is-done"), false);
+    assert.equal(element("btnOpsLaunch").classList.contains("is-done"), false);
+    assert.equal(element("btnEagleSync").classList.contains("is-done"), false);
+    assert.equal(element("btnQqRemoteSync").classList.contains("is-done"), false);
+    assert.match(element("releaseDryRunSummary").innerHTML, /s3-summary info[\s\S]*发布预演 Dry-Run 已通过/);
+    run("state.batch.workflow_state.packaged_mode = 'patch'; state.batch.workflow_state.eagle_synced = true; state.batch.workflow_state.workbook_verified = true; toggleManualCheck('git_review_commit', true); renderStage3();");
+    assert.equal(element("btnOpsPkgFull").classList.contains("is-done"), false);
+    assert.equal(element("btnOpsPkgPatch").classList.contains("is-done"), true);
+    assert.equal(element("btnEagleSync").classList.contains("is-done"), true);
+    assert.equal(element("btnQqRemoteSync").classList.contains("is-done"), true);
+    assert.equal(element("btnOpsLaunch").classList.contains("is-done"), false);
+    assert.equal(element("btnReleaseDryRun").disabled, false);
+    assert.equal(element("btnReleaseExecute").disabled, false);
+    assert.equal(element("btnReleaseExecute").classList.contains("is-done"), false);
+
+    // Ordered 8-item Flow Checklist with dashed arrows: Local -> Packaging -> Eagle -> QQ -> Git -> Publish -> Baidu -> Bilibili.
+    const chkHtml = element("s3ManualChecklist").innerHTML;
+    assert.equal((chkHtml.match(/class="s3-check-item/g) || []).length, 8);
+    assert.equal((chkHtml.match(/class="s3-check-arrow/g) || []).length, 7);
+    assert.doesNotMatch(chkHtml, /真机验收更新/);
+    assert.match(chkHtml, /本地构建与回归[\s\S]*Release 打包[\s\S]*Eagle 图库同步[\s\S]*QQ 文档 &amp; 六表校验[\s\S]*核对并提交 Git[\s\S]*GitHub &amp; Gitee 发布[\s\S]*百度网盘全量包[\s\S]*B 站更新动态/);
+    assert.equal((chkHtml.match(/class="s3-check-item[^"]*checked"/g) || []).length, 5);
+    run("toggleManualCheck('baidu_pan', true); toggleManualCheck('bilibili_post', true);");
+    assert.equal((element("s3ManualChecklist").innerHTML.match(/class="s3-check-item[^"]*checked"/g) || []).length, 7);
+    assert.equal(run("state.batch.workflow_state.release_dry_run_ok"), true);
+
+    // Step 5 (test_codes) marks done automatically on a no-new-card batch once steps 1-4 pass.
+    assert.equal(run("deriveStage3StepStatus('test_codes')"), "done");
+    run("renderTestCodes([{deck_index:1, key:7, code:'FALLBACK1', is_fallback:true}])");
+    assert.match(element("testCodesBox").innerHTML, /随机回归码[\s\S]*Key=7[\s\S]*FALLBACK1/);
+    assert.equal(element("btnGenTestCodes").textContent, "重新生成测试码");
+    element("btnReleaseExecute").events.click();
+    assert.equal(element("releaseConfirmModal").classList.contains("hidden"), false);
+    assert.equal(element("btnConfirmReleaseExecute").disabled, true);
+    element("releaseConfirmTagInput").events.input({ target: { value: "v1.3.14" } });
+    assert.equal(element("btnConfirmReleaseExecute").disabled, true);
+    element("releaseConfirmTagInput").events.input({ target: { value: "v1.4.0-beta1" } });
+    assert.equal(element("btnConfirmReleaseExecute").disabled, false);
+    element("btnCancelReleaseConfirm").events.click();
+    assert.equal(element("releaseConfirmModal").classList.contains("hidden"), true);
+
+    // Release dry-run failure pops clear toast + collapsible red error list WITHOUT forcing bottom log bar open.
+    element("logBar").classList.add("collapsed");
+    sandbox.fetch = async url => {
+        if (url === "/api/ops/release-dry-run") {
+            return { ok: false, status: 400, json: async () => ({ ok: false, errors: ["当前版本 v1.3.14 不大于线上最新版本 v1.3.14", "更新日志为空"], error: "当前版本 v1.3.14 不大于线上最新版本 v1.3.14；更新日志为空" }) };
+        }
+        return response({ ok: true, lines: [], next_seq: 0 });
+    };
+    await element("btnReleaseDryRun").events.click();
+    assert.equal(element("logBar").classList.contains("collapsed"), true);
+    assert.match(element("toast").textContent, /不大于线上最新版本/);
+    assert.match(element("releaseDryRunSummary").innerHTML, /<details class="s3-result-details" open>[\s\S]*更新日志为空/);
+    // Topbar globalTaskPill hides cleanly once tracked task finishes.
+    assert.equal(element("globalTaskPill").classList.contains("hidden"), true);
+
+    // TaskCenter updates persistent topbar pill nodes in-place: trackable task shows full text + progress bar + %,
+    // while untrackable task shows full text + progress ring only (meter hidden).
+    run("beginUiTask('demo', '打包完整安装包', { btnId: 'btnOpsPkgFull', busyText: '打包中...', pct: 55, detail: '压缩更新包 (Python/Assets/Patch)' });");
+    assert.equal(element("globalTaskPill").classList.contains("hidden"), false);
+    assert.equal(element("globalTaskText").textContent, "打包完整安装包 · 压缩更新包 (Python/Assets/Patch)");
+    assert.equal(element("globalTaskMeter").classList.contains("hidden"), false);
+    assert.equal(element("globalTaskBar").style.width, "55%");
+    assert.equal(element("globalTaskPct").textContent, "55%");
+    assert.equal(element("btnOpsPkgFull").disabled, true);
+    assert.match(element("btnOpsPkgFull").innerHTML, /btn-spinner[\s\S]*打包中/);
+    run("endUiTask('demo');");
+    assert.equal(element("globalTaskPill").classList.contains("hidden"), true);
+
+    run("beginUiTask('indet', '检查 Eagle 缺失', { btnId: 'btnEagleCheck', busyText: '检查中...' });");
+    assert.equal(element("globalTaskPill").classList.contains("hidden"), false);
+    assert.equal(element("globalTaskText").textContent, "检查 Eagle 缺失");
+    assert.equal(element("globalTaskMeter").classList.contains("hidden"), true);
+    assert.equal(element("globalTaskPct").textContent, "");
+    run("endUiTask('indet');");
+    assert.equal(element("globalTaskPill").classList.contains("hidden"), true);
+
+    // Stage 2 nav and overview card row both skip /batch-images/ for missing images (eliminating 404 spam).
+    run("state.batch.token_candidates = [{ 'zh-HANS': '无图衍生', icon_name: 'obc_missing', card_image_health: { ok: false }, decision: 'ignore_non_hand' }]; renderStage2Nav();");
+    assert.match(element("s2NavList").innerHTML, /nav-thumb-empty/);
+    assert.doesNotMatch(element("s2NavList").innerHTML, /obc_missing/);
+    assert.doesNotMatch(run("renderLumiRowHtml({ 'zh-HANS': '无图衍生', icon_name: 'obc_missing', card_image_health: { ok: false } })"), /obc_missing/);
+
+    // Local dry-run pass renders blue .s3-summary.info; Eagle read-only renders blue .alert.info vs live sync green .alert.ok.
+    sandbox.fetch = async url => {
+        if (url.endsWith("/dry-run")) {
+            return response({ ok: true, summary: { csv_and_meta_writes: 3, image_writes: 2 }, rollback_info: { available: false } });
+        }
+        if (url === "/api/ops/release-dry-run") {
+            return response({ ok: true, remote_version_check: { remote_latest: "v1.3.14" }, warnings: [] });
+        }
+        if (url.startsWith("/api/batch/")) {
+            return response({ ok: true, batch: JSON.parse(run("JSON.stringify(state.batch)")) });
+        }
+        return response({ ok: true, lines: [], next_seq: 0 });
+    };
+    run("state.version = 'v7.2'; state.online = true; setDirty(false);");
+    await element("btnDryRun").events.click();
+    assert.equal(element("s3LastSummary").className, "s3-summary info");
+    await element("btnReleaseDryRun").events.click();
+    assert.match(element("releaseDryRunSummary").innerHTML, /alert info[\s\S]*发布预演 Dry-Run 通过/);
+    run("state.s3ReleaseSummary = null; state.batch.workflow_state.release_published = true; renderStage3();");
+    assert.equal(element("btnReleaseExecute").classList.contains("is-done"), true);
+    assert.match(element("btnReleaseExecute").innerHTML, /已完成发布/);
+    assert.match(element("releaseDryRunSummary").innerHTML, /s3-summary ok[\s\S]*已完成线上发布/);
+    run("state.batch.workflow_state.release_published = false;");
+
+    // Eagle result renders blue .alert.info on read-only preview and green .alert.ok on actual sync.
+    run("renderEagleResult({ ok: true, dry_run: true, eagle_version: '4.0', total_to_add: 0, added: 0, planned: { tokens: { local_count: 65, eagle_count: 65, to_add: [] } } });");
+    assert.match(element("eagleResultBox").innerHTML, /<details class="s3-result-details" open>[\s\S]*alert info[\s\S]*tokens/);
+    run("renderEagleResult({ ok: true, dry_run: false, eagle_version: '4.0', total_to_add: 1, added: 1, planned: { tokens: { local_count: 65, eagle_count: 65, to_add: [] } } });");
+    assert.match(element("eagleResultBox").innerHTML, /alert ok[\s\S]*已写入/);
+
+    // Manual on-demand credential validity probe refreshes local status + verifies online ONLY on explicit button click.
+    let statusCalls = 0;
+    let verifyCalls = 0;
+    sandbox.fetch = async (url, opts) => {
+        if (url === "/api/credentials") {
+            statusCalls++;
+            return response({ ok: true, keys: run("state.meta.credentials.keys"), github_configured: true, gitee_configured: true, release_configured: true, qq_docs_configured: false });
+        }
+        if (url === "/api/credentials/verify") {
+            verifyCalls++;
+            return response({
+                ok: true,
+                results: {
+                    GITHUB_TOKEN: { configured: true, ok: true, status: "valid", message: "有效（可发布）" },
+                    GITEE_TOKEN: { configured: true, ok: false, status: "invalid", message: "令牌无效 (401)" },
+                    QQ_DOCS: { configured: false, ok: false, status: "missing", message: "未配置" },
+                },
+            });
+        }
+        return response({ ok: true, lines: [], next_seq: 0 });
+    };
+    assert.equal(verifyCalls, 0);
+    await element("btnVerifyCredentials").events.click();
+    assert.equal(statusCalls, 1);
+    assert.equal(verifyCalls, 1);
+    assert.match(element("credVerifyGithub").innerHTML, /有效/);
+    assert.match(element("credVerifyGitee").innerHTML, /令牌无效/);
+    assert.equal(element("credVerifyGitee").className, "cred-verify err");
+
+    // Fixed local .xlsx button posts empty payload (backend defaults to cards/【七圣】多语言文本&卡牌数据.xlsx).
+    const wbPayloads = [];
+    sandbox.fetch = async (url, opts) => {
+        if (url.endsWith("/verify-workbook")) {
+            wbPayloads.push(JSON.parse(opts.body));
+            return response({ ok: true, result: { ok: true, tables: [] } });
+        }
+        return response({ ok: true, lines: [], next_seq: 0 });
+    };
+    run("state.version = 'v7.2'; setDirty(false)");
+    await element("btnVerifyWorkbook").events.click();
+    assert.deepEqual(wbPayloads, [{}]);
+
+    // Eagle auto-refresh flips pill from offline to online quietly.
+    let eagleOnline = false;
+    sandbox.fetch = async url => {
+        if (url.startsWith("/api/eagle/status")) {
+            return response(eagleOnline
+                ? { ok: true, skipped: false, reachable: true, eagle_version: "4.0", total_to_add: 2 }
+                : { ok: true, skipped: true, reachable: false, reason: "offline" });
+        }
+        return response({ ok: true, lines: [], next_seq: 0 });
+    };
+    run("state.online = true;");
+    await run("refreshEagleOnlineStatus(true, true)");
+    assert.match(element("s3EagleOnlinePill").innerHTML, /Eagle 未启动/);
+    eagleOnline = true;
+    await run("refreshEagleOnlineStatus(true, true)");
+    assert.match(element("s3EagleOnlinePill").innerHTML, /Eagle 在线/);
+}
+
+function tokenOrderChecks() {
+    run(`const tokSaves = []; scheduleAutoSave = immediate => tokSaves.push(immediate);
+        state.reviewHints = null; state.s2Mode = 'detail'; state.enrichingTokenIdx = null;
+        state.meta = {
+            ...(state.meta || {}),
+            existing_token_next_id: 58,
+            existing_cards: {
+                token: [
+                    { id: 58, 'zh-HANS': '月笼协奏' },
+                    { id: 59, 'zh-HANS': '烈风终坠' },
+                    { id: 60, 'zh-HANS': '愚人众・冰萤' },
+                ],
+            },
+        };
+        state.batch = {
+            version: 'v7.2', workflow_state: { fetched: true, applied: false },
+            characters: [], actions: [], tokens: [],
+            token_candidates: [
+                { 'zh-HANS': '烈风终坠', source: 'yatta_detail', decision: 'include', type: 'Token', element: 'Anemo', cost: '1', snapshot_top: 250 },
+                { 'zh-HANS': '藏品・膨膨兽', source: 'obc_ch234', decision: 'pending', type: 'Token', element: 'Same', cost: '0', snapshot_top: 250 },
+                { 'zh-HANS': '月笼协奏', source: 'obc_ch234', decision: 'include', type: 'Token', element: 'Hydro', cost: '1', snapshot_top: 250 },
+                { 'zh-HANS': '愚人众·冰萤', source: 'obc_ch234', decision: 'include', type: 'Token', element: 'Cryo', cost: '1', snapshot_top: 250 },
+                { 'zh-HANS': '愚人众・冰萤', source: 'obc_ch234', decision: 'include', type: 'Token', element: 'Cryo', cost: '1', snapshot_top: 250 },
+                { 'zh-HANS': '忽略测试', source: 'obc_ch234', decision: 'ignore_non_hand', type: 'Token', element: 'Same', cost: '0', snapshot_top: 250 },
+            ],
+        };
+        resetUndo(); selectItem('token_candidates', 0);`);
+
+    const previewIds = () => JSON.parse(run("JSON.stringify([...computeTokenPreviewIds().entries()])"));
+    // Projected IDs skip pending/ignored and deduplicate middle-dot variants just like apply.py.
+    assert.deepEqual(previewIds(), [[0, 58], [2, 59], [3, 60]]);
+    assert.match(element("s2NavList").innerHTML, /词典关联 · #58/);
+    assert.match(element("s2NavList").innerHTML, /OBC 增量 · #59/);
+    assert.match(element("s2NavList").innerHTML, /OBC 增量 · #60/);
+    assert.match(element("s2NavList").innerHTML, /token-draggable/);
+    assert.match(element("s2CenterActions").innerHTML, /预计 #58/);
+    assert.match(element("s2CenterActions").innerHTML, /id="btnMoveTokenUp"[^>]*disabled/);
+    assert.doesNotMatch(element("s2CenterActions").innerHTML, /id="btnMoveTokenDown"[^>]*disabled/);
+
+    // Moving selected token down updates order, selection index, preview IDs, undo stack, and saves immediately.
+    run("moveTokenCandidate(0, 1)");
+    assert.equal(run("state.selected.index"), 1);
+    assert.equal(run("state.batch.token_candidates[1]['zh-HANS']"), "烈风终坠");
+    assert.deepEqual(previewIds(), [[1, 58], [2, 59], [3, 60]]);
+    assert.equal(run("tokSaves.length"), 1);
+    assert.equal(run("tokSaves[0]"), true);
+
+    // Drag-reordering another token above the selected item shifts selected.index and updates projected IDs.
+    run("reorderTokenCandidate(2, 0)");
+    assert.equal(run("state.batch.token_candidates[0]['zh-HANS']"), "月笼协奏");
+    assert.equal(run("state.selected.index"), 2);
+    assert.equal(run("state.batch.token_candidates[2]['zh-HANS']"), "烈风终坠");
+    assert.deepEqual(previewIds(), [[0, 58], [2, 59], [3, 60]]);
+    assert.match(element("s2CenterActions").innerHTML, /预计 #59/);
+
+    // Undo restores previous order and preview IDs cleanly.
+    run("undoDraftEdit()");
+    assert.equal(run("state.batch.token_candidates[1]['zh-HANS']"), "烈风终坠");
+    assert.deepEqual(previewIds(), [[1, 58], [2, 59], [3, 60]]);
+
+    // Editing zh-HANS updates the top-bar preview ID pill when deduplication changes.
+    run("selectItem('token_candidates', 4)");
+    assert.doesNotMatch(element("s2CenterActions").innerHTML, /预计 #/);
+    run("editField('token_candidates', 4, 'zh-HANS', '独立新衍生', true)");
+    assert.match(element("s2CenterActions").innerHTML, /预计 #61/);
+
+    // Enriching guard blocks reordering and disables Up/Down buttons.
+    run("state.enrichingTokenIdx = 2; renderSelectedDetail(); reorderTokenCandidate(0, 1);");
+    assert.equal(run("state.batch.token_candidates[1]['zh-HANS']"), "烈风终坠");
+    assert.match(element("s2CenterActions").innerHTML, /id="btnMoveTokenUp"[^>]*disabled/);
+    assert.match(element("s2CenterActions").innerHTML, /id="btnMoveTokenDown"[^>]*disabled/);
+
+    // Applied state pins IDs from existing_cards.token, shows 已入库 #N, disables drag & reorder.
+    run("state.enrichingTokenIdx = null; state.batch.workflow_state.applied = true; selectItem('token_candidates', 3); reorderTokenCandidate(3, 0);");
+    assert.equal(run("state.batch.token_candidates[3]['zh-HANS']"), "愚人众·冰萤");
+    assert.deepEqual(previewIds(), [[1, 59], [2, 58], [3, 60]]);
+    assert.match(element("s2CenterActions").innerHTML, /已入库 #60/);
+    assert.match(element("s2CenterActions").innerHTML, /id="btnMoveTokenUp"[^>]*disabled/);
+    assert.match(element("s2CenterActions").innerHTML, /id="btnMoveTokenDown"[^>]*disabled/);
+    assert.doesNotMatch(element("s2NavList").innerHTML, /token-draggable/);
+    run("scheduleAutoSave = () => {};");
+}
+
+async function rehearsalPolishChecks() {
+    const response = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+
+    // 1. AI review compatibility with default-included (decision_auto=true) tokens.
+    run(`state.batch = {
+        version: 'v7.2', workflow_state: { fetched: true }, characters: [], actions: [], patches: [],
+        token_candidates: [
+            { 'zh-HANS': '自动默认衍生', decision: 'include', decision_auto: true, type: 'Token', element: 'Same', cost: '0' },
+            { 'zh-HANS': '手动确认衍生', decision: 'include', decision_auto: false, type: 'Token', element: 'Same', cost: '0' },
+        ],
+    }; state.reviewHints = {
+        token_decisions: [
+            { name: '自动默认衍生', decision: 'ignore_non_hand', reason: '非手牌' },
+            { name: '手动确认衍生', decision: 'ignore_non_hand', reason: '非手牌' },
+        ],
+    };`);
+    assert.equal(run("hintStatus(hintItems()[0])"), "pending");
+    assert.equal(run("hintStatus(hintItems()[1])"), "overridden");
+    run("setTokenDecision(0, 'include');");
+    assert.equal(run("state.batch.token_candidates[0].decision_auto"), false);
+    assert.equal(run("hintStatus(hintItems()[0])"), "overridden");
+
+    // 2. Stage 2 artifacts_reviewed & patches_reviewed confirmation flips left-rail dots from warn -> ok.
+    run(`state.reviewHints = null; state.s2Mode = 'detail'; state.batch = {
+        version: 'v7.2', workflow_state: { fetched: true, artifacts_reviewed: false, patches_reviewed: false },
+        characters: [], actions: [], token_candidates: [],
+        artifacts_plan: { anchor_internal_id: 104, has_new_artifacts: true, ordered_entries: [
+            { internal_id: 500, 'zh-HANS': '新圣遗物', is_new: true },
+            { internal_id: 104, 'zh-HANS': '破冰踏雪的回音', is_new: false },
+        ] },
+        patches: [{ card_kind: 'action', card_id: 1, card_name: '测试改费', field: 'cost', old_value: '2', new_value: '1', accepted: true }],
+    }; renderStage2Nav();`);
+    assert.match(element("s2NavList").innerHTML, /圣遗物排序（锚点 104）[\s\S]*dot-warn/);
+    assert.match(element("s2NavList").innerHTML, /旧卡属性变动[\s\S]*dot-warn/);
+    run("confirmArtifactsReviewed(); confirmPatchesReviewed();");
+    assert.equal(run("state.batch.workflow_state.artifacts_reviewed"), true);
+    assert.equal(run("state.batch.workflow_state.patches_reviewed"), true);
+    assert.doesNotMatch(element("s2NavList").innerHTML, /圣遗物排序（锚点 104）[\s\S]*?dot-warn/);
+    assert.match(element("s2NavList").innerHTML, /圣遗物排序（锚点 104）[\s\S]*dot-ok/);
+    assert.match(element("s2NavList").innerHTML, /旧卡属性变动[\s\S]*dot-ok/);
+
+    // 3. Stage 3 pending token hard-block disables Dry-Run / Apply / One-Click Pipeline and explains why;
+    // once resolved, Dry-Run unlocks immediately while Apply / Pipeline wait for Stage 2 checklist confirmation.
+    run(`state.batch = {
+        version: 'v7.2', workflow_state: { fetched: true, applied: false },
+        characters: [], actions: [], patches: [],
+        token_candidates: [{ 'zh-HANS': '待定衍生卡', 'en-US': 'Pending Tok', decision: 'pending', decision_auto: true, type: 'Token', element: 'Same', cost: '0', card_image_health: { ok: true } }],
+    }; state.reviewHints = null; state.s2SeenSnapshots.clear(); state.s3Summary = null; state.online = true; state.stage3Busy = false; state.activeJobs.clear(); state.busyDomains.clear(); renderStage3();`);
+    assert.equal(element("btnDryRun").disabled, true);
+    assert.equal(element("btnApplyBuild").disabled, true);
+    assert.equal(element("btnRunAllPipeline").disabled, true);
+    assert.match(element("s3LastSummary").innerHTML, /待定衍生卡/);
+    run("state.batch.token_candidates[0].decision = 'include'; renderStage3();");
+    assert.equal(element("btnDryRun").disabled, false);
+    assert.equal(element("btnApplyBuild").disabled, true);
+    assert.equal(element("btnRunAllPipeline").disabled, true);
+    assert.match(element("btnApplyBuild").title, /需先在阶段 2 顶部核对清单完成确认/);
+    assert.match(element("btnRunAllPipeline").title, /需先在阶段 2 顶部核对清单完成确认/);
+    assert.equal(element("s3LastSummary").className, "s3-summary hidden");
+    assert.equal(element("s3LastSummary").innerHTML, "");
+    run("state.batch.workflow_state.triage_reviewed = true; state.batch.workflow_state.snapshots_reviewed = true; renderStage3();");
+    assert.equal(element("btnDryRun").disabled, false);
+    assert.equal(element("btnApplyBuild").disabled, false);
+    assert.equal(element("btnRunAllPipeline").disabled, false);
+    assert.equal(element("btnApplyBuild").title, "");
+    assert.equal(element("btnRunAllPipeline").title, "");
+
+    // 4. Relocated inline props validation, Beta=0 stable normalization, auto-save, and Option A remote confirm.
+    run(`state.meta.props = { version_number: '1.3.14', beta_number: '', patch_number: '0', informational_version: '1.3.14', tag: 'v1.3.14' };
+        syncPropsInputs(true);`);
+    element("propVersionInput").value = "1.4.0";
+    element("propBetaInput").value = "0";
+    element("propPatchInput").value = "0";
+    run("renderPropsDraftStatus();");
+    assert.equal(element("propVersionInput").classList.contains("invalid"), false);
+    assert.match(element("propsDraftStatus").innerHTML, /待生效[\s\S]*v1\.4\.0[\s\S]*正式版/);
+
+    element("propVersionInput").value = "bad-ver";
+    run("renderPropsDraftStatus();");
+    assert.equal(element("propVersionInput").classList.contains("invalid"), true);
+    assert.equal(await run("ensurePropsReadyBeforeAction({ checkRemote: true })"), false);
+
+    element("propVersionInput").value = "1.4.0";
+    element("propBetaInput").value = "0";
+    element("propPatchInput").value = "0";
+    const propCalls = [];
+    sandbox.fetch = async (url, opts) => {
+        if (!url.startsWith("/api/logs")) propCalls.push(url);
+        if (url === "/api/props/check-remote") {
+            return response({ ok: true, remote_ok: false, local: "v1.4.0", remote_latest: "v1.4.0", error: "当前版本 v1.4.0 不大于线上最新版本 v1.4.0", warnings: [] });
+        }
+        if (url === "/api/props") {
+            return response({ ok: true, props: { version_number: "1.4.0", beta_number: "", patch_number: "0", informational_version: "1.4.0", tag: "v1.4.0" } });
+        }
+        return response({ ok: true });
+    };
+    let confirmPrompt = "";
+    sandbox.confirm = msg => { confirmPrompt = msg; return false; };
+    assert.equal(await run("ensurePropsReadyBeforeAction({ checkRemote: true })"), false);
+    assert.match(confirmPrompt, /不大于线上最新版本/);
+    assert.deepEqual(propCalls, ["/api/props/check-remote"]);
+
+    sandbox.confirm = () => true;
+    assert.equal(await run("ensurePropsReadyBeforeAction({ checkRemote: true })"), true);
+    assert.deepEqual(propCalls, ["/api/props/check-remote", "/api/props/check-remote", "/api/props"]);
+    assert.equal(run("state.meta.props.tag"), "v1.4.0");
+
+    // 5. Scoped domain concurrency: build_pkg leaves eagle & qq_docs enabled; cards_write blocks all; downgrade unlocks them.
+    run("state.batch.workflow_state = { fetched: true, applied: true, db_built: true, built: true, fast_verified: true, packaged: true, eagle_synced: true, workbook_verified: true }; state.batch.manual_checklist = { git_review_commit: true }; state.meta.credentials.qq_docs_configured = true;");
+    run("beginDomainBusy('build_pkg'); renderStage3();");
+    assert.equal(element("btnOpsBuild").disabled, true);
+    assert.equal(element("btnOpsPkgPatch").disabled, true);
+    assert.equal(element("btnReleaseDryRun").disabled, true);
+    assert.equal(element("btnEagleSync").disabled, false);
+    assert.equal(element("btnQqRemoteDiff").disabled, false);
+    run("endDomainBusy('build_pkg'); state.activeJobs.set('job-cw1', { id: 'job-cw1', domain: 'cards_write', timer: null, taskKey: 'job:job-cw1' }); beginDomainBusy('cards_write'); renderStage3();");
+    assert.equal(element("btnEagleSync").disabled, true);
+    assert.equal(element("btnQqRemoteDiff").disabled, true);
+    run("downgradeJobDomain('job-cw1', 'build_pkg');");
+    assert.equal(element("btnOpsBuild").disabled, true);
+    assert.equal(element("btnEagleSync").disabled, false);
+    assert.equal(element("btnQqRemoteDiff").disabled, false);
+    run("state.activeJobs.delete('job-cw1'); endDomainBusy('build_pkg'); renderStage3();");
+
+    // 6. Collapsible multi-task topbar pill: >=2 concurrent tasks display tasks[0] + '+1 ▾' and expand popover with all tasks.
+    run("state.uiTasks.clear(); beginUiTask('t1', '打包完整安装包', { pct: 40, detail: '压缩中' }); beginUiTask('t2', '同步 Eagle 图库', {});");
+    assert.equal(element("globalTaskPill").classList.contains("hidden"), false);
+    assert.equal(element("globalTaskText").textContent, "打包完整安装包 · 压缩中");
+    assert.equal(element("globalTaskMore").classList.contains("hidden"), false);
+    assert.equal(element("globalTaskMore").textContent, "+1 ▾");
+    assert.equal(element("taskListPopover").classList.contains("hidden"), true);
+    element("globalTaskPill").events.click({ stopPropagation() {} });
+    assert.equal(element("taskListPopover").classList.contains("hidden"), false);
+    assert.match(element("taskListPopover").innerHTML, /并发任务进度 \(2\)/);
+    assert.match(element("taskListPopover").innerHTML, /打包完整安装包[\s\S]*40%[\s\S]*同步 Eagle 图库/);
+    run("endUiTask('t1');");
+    assert.equal(element("globalTaskText").textContent, "同步 Eagle 图库");
+    assert.equal(element("globalTaskMore").classList.contains("hidden"), true);
+    assert.equal(element("taskListPopover").classList.contains("hidden"), true);
+    run("endUiTask('t2');");
+    assert.equal(element("globalTaskPill").classList.contains("hidden"), true);
+
+    // 7. classifyLogLine does not flag expected --smoke-resources self-test or exit-3 PASS lines as red errors.
+    assert.notEqual(run("classifyLogLine('[12:12:41.584] [Error] Failed to dispose a retired game watcher cleanly')"), "log-err");
+    assert.notEqual(run("classifyLogLine('[exit 3]（含预期 OBSERVED/XFAIL 已知缺陷，核心回归全部通过）')"), "log-err");
+    assert.equal(run("classifyLogLine('[exit 1]')"), "log-err");
+    assert.equal(run("classifyLogLine('ERROR: build failed')"), "log-err");
+
+    // 8. Stage 2 top global checklist: dynamic items, per-card snapshot seen M/N, two-part jump/check,
+    // Strategy A Stage 3 gate (no redundant Stage 3 banner, unlock after applied), and simplified PatchN.md label.
+    run(`state.version = 'v7.2'; state.reviewHints = null; state.s2SeenSnapshots.clear(); state.s3Summary = null;
+        state.batch = {
+            version: 'v7.2',
+            workflow_state: { fetched: true, applied: false, share_ids_reviewed: false, snapshots_reviewed: false, triage_reviewed: false, artifacts_reviewed: false, patches_reviewed: false },
+            characters: [{ 'zh-HANS': '测试角色', 'en-US': 'Test Char', element: 'Pyro', share_id: '101', card_image_health: { ok: true }, avatar_image_health: { ok: true } }],
+            actions: [{ 'zh-HANS': '测试行动', 'en-US': '', type: 'Event', cost: '1', element: 'Same', share_id: '201', icon_name: 'act_1', snapshot_top: 250, card_image_health: { ok: true } }],
+            token_candidates: [{ 'zh-HANS': '测试衍生', 'en-US': 'Test Tok', decision: 'include', decision_auto: true, type: 'Token', cost: '0', element: 'Same', icon_name: 'tok_1', snapshot_top: 250, card_image_health: { ok: true } }],
+            artifacts_plan: { anchor_internal_id: 104, has_new_artifacts: false, ordered_entries: [] },
+            patches: [],
+        };
+        renderStage2(); renderStage3();`);
+    // Dynamic visibility: artifacts & patches & ai_hints are omitted when absent.
+    const s2FlowHtml = element("s2ChecklistFlow").innerHTML;
+    assert.match(s2FlowHtml, /图片与字段[\s\S]*分享码排序[\s\S]*衍生卡收录与排序[\s\S]*裁剪预览 \(0\/2\)/);
+    assert.doesNotMatch(s2FlowHtml, /AI 核对建议|圣遗物排序|旧卡变动/);
+    // Missing en-US flags images_fields as error and jumpStage2Check selects the broken action card.
+    assert.equal(run("computeStage2ChecklistItems().find(i => i.id === 'images_fields').done"), false);
+    run("jumpStage2Check('images_fields')");
+    assert.deepEqual(JSON.parse(run("JSON.stringify(state.selected)")), { kind: "actions", index: 0 });
+    // Visiting actions[0] counts as 1/2 snapshot seen (does NOT prematurely complete snapshots_reviewed).
+    assert.equal(run("state.batch.workflow_state.snapshots_reviewed"), false);
+    assert.match(element("s2ChecklistFlow").innerHTML, /裁剪预览 \(1\/2\)/);
+    // Fix missing en-US -> images_fields turns green automatically.
+    run("editField('actions', 0, 'en-US', 'Test Act', true)");
+    assert.equal(run("computeStage2ChecklistItems().find(i => i.id === 'images_fields').done"), true);
+    // Jumping to snapshots goes to the next unseen card (token_candidates[0]), completing 2/2 -> snapshots_reviewed = true.
+    run("jumpStage2Check('snapshots')");
+    assert.deepEqual(JSON.parse(run("JSON.stringify(state.selected)")), { kind: "token_candidates", index: 0 });
+    assert.equal(run("state.batch.workflow_state.snapshots_reviewed"), true);
+    // Unchecking snapshots clears seen set & restores 0/2.
+    run("toggleStage2Check('snapshots', false)");
+    assert.equal(run("state.batch.workflow_state.snapshots_reviewed"), false);
+    assert.match(element("s2ChecklistFlow").innerHTML, /裁剪预览 \(0\/2\)/);
+    // Confirm all remaining Stage 2 items -> Stage 2 topbar badge turns green immediately & Stage 3 unlocks cleanly.
+    assert.equal(element("s2Badge").innerHTML, "2");
+    run("toggleStage2Check('share_ids', true); toggleStage2Check('tokens', true); toggleStage2Check('snapshots', true);");
+    assert.match(element("s2Badge").innerHTML, /<svg/);
+    run("switchStage(3);");
+    assert.equal(run("getMissingStage2Checklist().length"), 0);
+    assert.equal(element("btnApplyBuild").disabled, false);
+    assert.equal(element("btnRunAllPipeline").disabled, false);
+    // Unchecking a Stage 2 item reverts topbar badge back to "2" (rework flow).
+    run("toggleStage2Check('snapshots', false);");
+    assert.equal(element("s2Badge").innerHTML, "2");
+    // Once applied === true, Stage 2 badge stays checked & Stage 3 resume is never blocked.
+    run("state.batch.workflow_state.applied = true; state.batch.workflow_state.snapshots_reviewed = false; updateTopStageBadges(); renderStage3();");
+    assert.match(element("s2Badge").innerHTML, /<svg/);
+    assert.equal(run("getMissingStage2Checklist().length"), 0);
+    assert.equal(element("btnRunAllPipeline").disabled, false);
+    // PatchN.md label no longer shows invalid separator text.
+    element("propVersionInput").value = "1.4.0";
+    element("propBetaInput").value = "";
+    element("propPatchInput").value = "2";
+    run("renderPropsDraftStatus()");
+    assert.equal(element("patchNotesLabel").textContent, "热修补丁说明（Patch2.md）");
+    assert.doesNotMatch(element("patchNotesLabel").textContent, /三语分隔符/);
+
+    // 9. Graceful Studio shutdown from Settings popover: blocked while jobs active, shuts down cleanly when idle.
+    const shutdownCalls = [];
+    const prevFetchShutdown = sandbox.fetch;
+    sandbox.fetch = async (url, opts) => {
+        if (url === "/api/shutdown") {
+            shutdownCalls.push(url);
+            return response({ ok: true, message: "Card Studio 服务正在关闭..." });
+        }
+        return response({ ok: true, lines: [], next_seq: 0 });
+    };
+    sandbox.confirm = () => true;
+    run("state.online = true; state.dirty = false; state.pendingSave = false; state.shuttingDown = false; state.busyDomains.clear(); state.activeJobs.clear(); beginDomainBusy('build_pkg');");
+    await run("shutdownStudioServer()");
+    assert.equal(shutdownCalls.length, 0);
+    run("endDomainBusy('build_pkg');");
+    await run("shutdownStudioServer()");
+    assert.deepEqual(shutdownCalls, ["/api/shutdown"]);
+    assert.equal(run("state.shuttingDown"), true);
+    assert.equal(run("state.online"), false);
+    assert.match(element("disconnectBannerText").textContent, /已手动关闭/);
+    run("state.shuttingDown = false;");
+    sandbox.fetch = prevFetchShutdown;
+
+    // 10. Action cards: left rail sorted by share_id, drag/up-down swaps share_id bidirectionally with Overview,
+    // Ctrl+Z undo, empty/dup guard, does not auto-check share_ids_reviewed, and locks after applied.
+    run(`state.reviewHints = null; state.s2Mode = 'detail'; resetUndo();
+        state.batch = {
+            version: 'v7.2',
+            workflow_state: { fetched: true, applied: false, share_ids_reviewed: false, snapshots_reviewed: false },
+            characters: [],
+            actions: [
+                { 'zh-HANS': '浮槃之歌', 'en-US': 'Streaming Song', type: 'ArcaneLegend', element: 'Same', cost: '2', snapshot_top: 130, share_id: '637', icon_name: 'a7', card_image_health: { ok: true } },
+                { 'zh-HANS': '彩特琳德', 'en-US': 'Zeitlind', type: 'Companion', element: 'Same', cost: '0', snapshot_top: 110, share_id: '635', icon_name: 'a5', card_image_health: { ok: true } },
+                { 'zh-HANS': '燃烧祝佑', 'en-US': 'Burning', type: 'Transfiguration', element: 'Same', cost: '2', snapshot_top: 180, share_id: '636', icon_name: 'a6', card_image_health: { ok: true } },
+            ],
+            token_candidates: [],
+            patches: [],
+            share_codes: {
+                input_codes: ['CODE_DEMO'],
+                initial_ids: { characters: [], actions: ['637', '635', '636'] },
+                analysis: {
+                    ordered_new_char_sids: [],
+                    ordered_new_action_sids: [635, 636, 637],
+                    decoded_decks: [{
+                        index: 0, code: 'CODE_DEMO', characters: [],
+                        actions: [
+                            { share_id: 635, count: 1, kind: 'new' },
+                            { share_id: 636, count: 1, kind: 'new' },
+                            { share_id: 637, count: 1, kind: 'new' },
+                        ],
+                    }],
+                },
+            },
+        };
+        selectItem('actions', 0);`);
+    // Left rail sorts actions ascending by share_id: 635 -> 636 -> 637.
+    assert.match(element("s2NavList").innerHTML, /彩特琳德[\s\S]*#635[\s\S]*燃烧祝佑[\s\S]*#636[\s\S]*浮槃之歌[\s\S]*#637/);
+    assert.match(element("s2NavList").innerHTML, /action-draggable/);
+    assert.deepEqual(JSON.parse(run("JSON.stringify(getFlatNavOrder().filter(x => x.kind === 'actions').map(x => x.index))")), [1, 2, 0]);
+    // Index 0 (浮槃之歌, #637) is visually last -> Up enabled, Down disabled.
+    assert.doesNotMatch(element("s2CenterActions").innerHTML, /id="btnMoveActionUp"[^>]*disabled/);
+    assert.match(element("s2CenterActions").innerHTML, /id="btnMoveActionDown"[^>]*disabled/);
+    // Move Up swaps #637 <-> #636 without changing array indices and keeps share_ids_reviewed false.
+    run("moveActionOrder(0, -1)");
+    assert.equal(run("state.batch.actions[0].share_id"), "636");
+    assert.equal(run("state.batch.actions[2].share_id"), "637");
+    assert.equal(run("state.batch.actions[1].share_id"), "635");
+    assert.deepEqual(JSON.parse(run("JSON.stringify(state.selected)")), { kind: "actions", index: 0 });
+    assert.equal(run("state.batch.workflow_state.share_ids_reviewed"), false);
+    assert.match(element("s2NavList").innerHTML, /彩特琳德[\s\S]*#635[\s\S]*浮槃之歌[\s\S]*#636[\s\S]*燃烧祝佑[\s\S]*#637/);
+    // Switching to Overview immediately reflects the updated #636/#637 slots & enables Reset Order.
+    run("showOverview()");
+    assert.match(element("s2PreviewBody").innerHTML, /data-slot-sid="635"[\s\S]*彩特琳德[\s\S]*data-slot-sid="636"[\s\S]*浮槃之歌[\s\S]*data-slot-sid="637"[\s\S]*燃烧祝佑/);
+    assert.equal(run("isShareOrderModified(state.batch)"), true);
+    // Dragging in Overview updates share_id and immediately re-sorts left rail bidirectionally.
+    run("reorderShareSlots('actions', 0, 2); renderStage2();");
+    assert.equal(run("state.batch.actions[0].share_id"), "635");
+    assert.equal(run("state.batch.actions[2].share_id"), "636");
+    assert.equal(run("state.batch.actions[1].share_id"), "637");
+    assert.match(element("s2NavList").innerHTML, /浮槃之歌[\s\S]*#635[\s\S]*燃烧祝佑[\s\S]*#636[\s\S]*彩特琳德[\s\S]*#637/);
+    // Undo restores previous order cleanly.
+    run("undoDraftEdit(); renderStage2();");
+    assert.equal(run("state.batch.actions[1].share_id"), "635");
+    assert.equal(run("state.batch.actions[0].share_id"), "636");
+    // Duplicate share_id refuses reorder cleanly.
+    run("state.batch.actions[0].share_id = '635'; reorderActionOrder(0, 2);");
+    assert.equal(run("state.batch.actions[2].share_id"), "637");
+    // Applied batch disables left-rail action drag and detail up/down buttons.
+    run("state.batch.actions[0].share_id = '636'; state.batch.workflow_state.applied = true; selectItem('actions', 0);");
+    assert.doesNotMatch(element("s2NavList").innerHTML, /action-draggable/);
+    assert.match(element("s2CenterActions").innerHTML, /id="btnMoveActionUp"[^>]*disabled/);
+    assert.match(element("s2CenterActions").innerHTML, /id="btnMoveActionDown"[^>]*disabled/);
 }
 checks().catch(error => { console.error(error); process.exitCode = 1; });

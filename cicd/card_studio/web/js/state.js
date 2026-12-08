@@ -39,15 +39,25 @@ const state = {
     online: true,
     serverIdentity: null,
     activeJob: null,
+    activeJobs: new Map(),
+    busyDomains: new Map(),
     stage1Busy: "",
     stage3Busy: false,
     pipelineProgress: null,
     s3Summary: null,
     testDecks: [],
     s3ReleaseSummary: null,
+    eagleStatus: null,
+    credVerify: null,
+    credVerifying: false,
+    uiTasks: new Map(),
+    buttonTaskSnapshots: new Map(),
+    qqRemoteDiff: null,
+    qqRemoteResult: null,
     manualPatchOpen: false,
     manualPatchDraft: { kind: "action", query: "", cardId: "", mode: "cost_elem", field: "cost", newElement: "", newCost: "", newValue: "" },
     enrichingTokenIdx: null,
+    s2SeenSnapshots: new Set(),
 };
 
 const $ = (id) => document.getElementById(id);
@@ -82,26 +92,42 @@ let saveInFlight = null;
 let saveQueued = false;
 let saveTimer = null;
 let undoCoalesce = { key: "", at: 0 };
-const DRAFT_WORKFLOW_KEYS = ["share_ids_reviewed", "snapshots_reviewed", "triage_reviewed"];
+const DRAFT_WORKFLOW_KEYS = [
+    "share_ids_reviewed",
+    "snapshots_reviewed",
+    "triage_reviewed",
+    "artifacts_reviewed",
+    "patches_reviewed",
+];
 function draftWorkflow(workflow) {
     return Object.fromEntries(DRAFT_WORKFLOW_KEYS.filter(key => key in (workflow || {})).map(key => [key, workflow[key]]));
 }
+let lastSaveUiKey = "";
 function renderSaveStatus() {
     const offline = state.pendingSave && !state.online;
+    const key = `${offline ? 1 : 0}|${state.saveError ? 1 : 0}|${state.pendingSave ? 1 : 0}|${state.undoStack.length}`;
+    if (key === lastSaveUiKey) return;
+    lastSaveUiKey = key;
     const status = $("saveStatus");
-    status.className = offline ? "save-offline" : state.saveError ? "save-error" : state.pendingSave ? "save-busy" : "muted";
-    if (offline) {
-        status.textContent = "断线暂存（重连后自动保存）";
-        status.title = status.textContent;
-    } else if (state.saveError) {
-        status.textContent = "保存失败";
-        status.title = status.textContent;
-    } else if (state.pendingSave) {
-        status.textContent = "保存中...";
-        status.title = status.textContent;
-    } else {
-        status.innerHTML = `${svgIcon("check", 12)}已保存`;
-        status.title = "已保存";
+    const wrap = $("saveStateWrap");
+    const visible = offline || state.saveError || state.pendingSave;
+    if (wrap) wrap.classList.toggle("hidden", !visible);
+    if (status) {
+        status.className = offline ? "save-offline" : state.saveError ? "save-error" : state.pendingSave ? "save-busy" : "muted";
+        status.classList.toggle("hidden", !visible);
+        if (offline) {
+            status.textContent = "断线暂存（重连后自动保存）";
+            status.title = status.textContent;
+        } else if (state.saveError) {
+            status.textContent = "保存失败";
+            status.title = status.textContent;
+        } else if (state.pendingSave) {
+            status.textContent = "保存中...";
+            status.title = status.textContent;
+        } else {
+            status.textContent = "";
+            status.title = "";
+        }
     }
     $("btnRetrySave").classList.toggle("hidden", !state.saveError || offline);
     $("btnUndoDraft").disabled = !state.undoStack.length;
@@ -114,7 +140,7 @@ function setDirty(flag = true, immediate = false, scope = "draft") {
         if (state.batch && state.batch.workflow_state) {
             if (scope === "changelog") {
                 state.batch.workflow_state.release_dry_run_ok = false;
-            } else if (!state.batch.workflow_state.applied) {
+            } else if (scope !== "checklist" && !state.batch.workflow_state.applied) {
                 state.batch.workflow_state.dry_run_ok = false;
             }
             updateTopStageBadges();
@@ -153,6 +179,7 @@ function undoDraftEdit() {
     state.batch.sources_status = current.sources_status;
     undoCoalesce = { key: "", at: 0 };
     $("changelogInput").value = state.batch.changelog_draft || "";
+    if ($("patchNotesInput")) $("patchNotesInput").value = state.batch.patch_notes_draft || "";
     setDirty(true, true);
     renderAll();
     toast("已撤销上一步修改", "ok");
@@ -185,6 +212,8 @@ async function flushAutoSave() {
                 ...state.batch,
                 share_codes: state.batch.share_codes ?? { input_codes: [], analysis: null },
                 changelog_draft: state.batch.changelog_draft ?? "",
+                patch_notes_draft: state.batch.patch_notes_draft ?? "",
+                manual_checklist: state.batch.manual_checklist ?? {},
                 hints_review: state.batch.hints_review ?? null,
                 workflow_state: draftWorkflow(state.batch.workflow_state),
             };
@@ -227,11 +256,28 @@ async function api(url, opts = {}) {
     }
 }
 
+let lastOnlineUi = null;
+function updateDisconnectBannerText() {
+    const el = $("disconnectBannerText");
+    if (!el) return;
+    el.textContent = state.shuttingDown
+        ? "Card Studio 服务已手动关闭，可安全关闭此标签页；如需继续使用请重新双击 cicd/card_studio.bat 后点击重连。"
+        : "后台服务已断开（可能关闭了控制台窗口）。重新双击 cicd/card_studio.bat 启动后将自动重连，当前界面修改将暂存，重连后自动保存。";
+}
 function setOnline(online) {
     state.online = online;
-    $("connectionStatus").className = `pill ${online ? "ok" : "warn offline"}`;
-    $("connectionStatus").innerHTML = `<span class="dot-ind ${online ? "dot-ok" : "dot-err"}"></span>${online ? "服务在线" : "服务已断开"}`;
-    $("disconnectBanner").classList.toggle("hidden", online);
+    if (online) state.shuttingDown = false;
+    updateDisconnectBannerText();
+    if (lastOnlineUi !== online) {
+        lastOnlineUi = online;
+        const conn = $("connectionStatus");
+        if (conn) {
+            conn.className = `pill ${online ? "ok" : "warn offline"}`;
+            conn.classList.toggle("hidden", online);
+            conn.innerHTML = `<span class="dot-ind ${online ? "dot-ok" : "dot-err"}"></span>${online ? "服务在线" : "服务已断开"}`;
+        }
+        $("disconnectBanner").classList.toggle("hidden", online);
+    }
     renderSaveStatus();
 }
 
@@ -239,13 +285,18 @@ function openLogBar() {
     const bar = $("logBar");
     if (!bar) return;
     bar.classList.remove("collapsed");
-    $("logBarHint").textContent = "点击收起";
     void refreshLogs();
 }
 
 function classifyLogLine(line) {
     const raw = String(line || "");
     const stripped = raw.replace(/\berror=\s*$/i, "");
+    if (
+        /Failed to dispose a retired game watcher|Game watcher did not finish orderly shutdown/i.test(stripped) ||
+        /\[exit 3\]（含预期 OBSERVED\/XFAIL/.test(stripped)
+    ) {
+        return "";
+    }
     if (
         /(?:error|exception)\b/i.test(stripped) ||
         /\b(fatal|traceback|failed)\b/i.test(stripped) ||
@@ -283,22 +334,53 @@ function appendLogLines(lines, reset = false) {
     }
 }
 
-function interruptActiveJob() {
-    if (!state.activeJob) return;
-    clearTimeout(state.activeJob.timer);
-    state.activeJob = null;
+function syncPrimaryActiveJob() {
+    const first = state.activeJobs.values().next().value || null;
+    state.activeJob = first;
+}
+
+function interruptActiveJob(onlyJobId = null) {
+    if (onlyJobId) {
+        const entry = state.activeJobs.get(onlyJobId);
+        if (!entry) return;
+        clearTimeout(entry.timer);
+        state.activeJobs.delete(onlyJobId);
+        endDomainBusy(entry.domain);
+        endUiTask(entry.taskKey);
+        syncPrimaryActiveJob();
+        if (!state.activeJobs.size) {
+            state.stage1Busy = "";
+            state.stage3Busy = false;
+        }
+        appendLogLines(["[系统] 后台服务已重启，原进行中的任务已中断"], false);
+        if (typeof renderFetchButton === "function") renderFetchButton();
+        if (typeof renderStage3 === "function") renderStage3();
+        return;
+    }
+    const hadAny = state.activeJobs.size > 0 || !!state.activeJob;
+    if (!hadAny) return;
+    for (const entry of state.activeJobs.values()) {
+        clearTimeout(entry.timer);
+        endDomainBusy(entry.domain);
+        endUiTask(entry.taskKey);
+    }
+    state.activeJobs.clear();
+    if (state.activeJob) {
+        clearTimeout(state.activeJob.timer);
+        if (state.activeJob.id) endUiTask(`job:${state.activeJob.id}`);
+        state.activeJob = null;
+    }
+    state.busyDomains.clear();
     state.stage1Busy = "";
     state.stage3Busy = false;
     appendLogLines(["[系统] 后台服务已重启，原进行中的任务已中断"], false);
-    $("jobStatusPill").textContent = "任务已中断";
-    $("jobStatusPill").className = "pill warn";
     if (typeof renderFetchButton === "function") renderFetchButton();
     if (typeof renderStage3 === "function") renderStage3();
 }
 
 let heartbeatBusy = false;
-async function checkHeartbeat() {
-    if (heartbeatBusy) return;
+async function checkHeartbeat(force = false) {
+    if (heartbeatBusy || (state.shuttingDown && !force)) return;
     heartbeatBusy = true;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 2500);
@@ -310,7 +392,8 @@ async function checkHeartbeat() {
         const reconnected = !state.online;
         state.serverIdentity = identity;
         setOnline(true);
-        $("metaSub").textContent = `${ping.worktree_name} · 七圣召唤卡牌工作台`;
+        const subText = ping.worktree_name || "Card Studio";
+        if ($("metaSub").textContent !== subText) $("metaSub").textContent = subText;
         if (reconnected || restarted) {
             await refreshLogs(restarted);
             if (restarted) interruptActiveJob();
@@ -326,16 +409,19 @@ async function checkHeartbeat() {
                 ? "已重新连接后台服务，保留的修改正在自动保存。"
                 : "已重新连接后台服务。", "ok");
         }
+        if (state.stage === 3 && state.online && typeof refreshEagleOnlineStatus === "function") {
+            void refreshEagleOnlineStatus(true);
+        }
     } finally {
         clearTimeout(timeout);
         heartbeatBusy = false;
     }
 }
 
-$("btnReconnect").addEventListener("click", checkHeartbeat);
-window.addEventListener("focus", checkHeartbeat);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) checkHeartbeat(); });
-setInterval(checkHeartbeat, 4000);
+$("btnReconnect").addEventListener("click", () => { state.shuttingDown = false; void checkHeartbeat(true); });
+window.addEventListener("focus", () => { if (!state.shuttingDown) void checkHeartbeat(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && !state.shuttingDown) void checkHeartbeat(); });
+setInterval(() => { if (!document.hidden && !state.shuttingDown) void checkHeartbeat(); }, 4000);
 
 const DEFAULT_FONT_SIZE = 16;
 function applyFontSize(value, syncInput = true) {
@@ -361,11 +447,218 @@ function closeSettings() {
 $("btnSettings").addEventListener("click", () => {
     const hidden = $("settingsPopover").classList.toggle("hidden");
     $("btnSettings").setAttribute("aria-expanded", String(!hidden));
+    if (!hidden && typeof renderCredentialsSettings === "function") renderCredentialsSettings();
 });
 document.addEventListener("click", e => {
     if (!$("settingsPopover").contains(e.target) && !$("btnSettings").contains(e.target)) closeSettings();
 });
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeSettings(); });
+
+const CRED_SOURCE_LABELS = {
+    override: "已设置",
+    env: "环境变量",
+    legacy_file: "本地令牌",
+    git_gcm: "Git 凭证",
+    none: "未配置",
+};
+const CRED_FIELDS = [
+    { key: "GITHUB_TOKEN", inputId: "credGithubToken", badgeId: "credSourceGithub", clearId: "btnClearGithubToken" },
+    { key: "GITEE_TOKEN", inputId: "credGiteeToken", badgeId: "credSourceGitee", clearId: "btnClearGiteeToken" },
+    { key: "TENCENT_DOCS_TOKEN", inputId: "credQqToken", badgeId: null, clearId: "btnClearQqToken" },
+    { key: "TENCENT_DOCS_FILE_ID", inputId: "credQqFileId", badgeId: null, clearId: "btnClearQqFileId" },
+];
+function credSourceLabel(source) {
+    return CRED_SOURCE_LABELS[source] || "未配置";
+}
+function openSettingsPopover(e) {
+    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+    $("settingsPopover").classList.remove("hidden");
+    $("btnSettings").setAttribute("aria-expanded", "true");
+    renderCredentialsSettings();
+}
+function renderCredentialVerifyLines() {
+    const res = state.credVerify;
+    const mapping = [
+        ["GITHUB_TOKEN", "credVerifyGithub"],
+        ["GITEE_TOKEN", "credVerifyGitee"],
+        ["QQ_DOCS", "credVerifyQq"],
+    ];
+    for (const [key, elId] of mapping) {
+        const el = $(elId);
+        if (!el) continue;
+        const item = res?.[key];
+        if (!item) {
+            el.className = "cred-verify hidden";
+            el.innerHTML = "";
+            continue;
+        }
+        const cls = item.ok ? "ok" : (item.status === "missing" ? "warn" : "err");
+        el.className = `cred-verify ${cls}`;
+        el.innerHTML = `${svgIcon(item.ok ? "check" : "cross", 11)}<span>${esc(item.message || "")}</span>`;
+    }
+    const vBtn = $("btnVerifyCredentials");
+    if (vBtn && !isButtonTaskActive("btnVerifyCredentials")) {
+        vBtn.disabled = !!state.credVerifying;
+        vBtn.textContent = state.credVerifying ? "检测中..." : "测试有效性";
+    }
+}
+function renderCredentialsSettings() {
+    const keys = state.meta?.credentials?.keys || {};
+    for (const item of CRED_FIELDS) {
+        const info = keys[item.key] || { configured: false, source: "none", has_override: false, default_source: "none" };
+        if (item.badgeId) {
+            const badge = $(item.badgeId);
+            if (badge) {
+                badge.className = `pill ${info.configured ? "ok" : "warn"}`;
+                badge.textContent = credSourceLabel(info.source);
+                badge.title = info.has_override && info.default_configured
+                    ? `本地设置保存（已覆盖默认来源：${credSourceLabel(info.default_source)}）`
+                    : info.configured ? `当前来源：${credSourceLabel(info.source)}` : "未配置";
+            }
+        }
+        const clr = $(item.clearId);
+        if (clr) clr.disabled = !info.has_override;
+    }
+    const qqBadge = $("credSourceQq");
+    if (qqBadge) {
+        const tok = keys.TENCENT_DOCS_TOKEN || { configured: false, source: "none" };
+        const fid = keys.TENCENT_DOCS_FILE_ID || { configured: false, source: "none" };
+        if (tok.configured && fid.configured) {
+            qqBadge.className = "pill ok";
+            qqBadge.textContent = (tok.source === "override" || fid.source === "override") ? "已设置" : "环境变量";
+            qqBadge.title = `Token: ${credSourceLabel(tok.source)}；文档链接: ${credSourceLabel(fid.source)}`;
+        } else if (tok.configured) {
+            qqBadge.className = "pill warn";
+            qqBadge.textContent = "缺文档链接";
+            qqBadge.title = "Token 已填写，还需填入 QQ 文档表格链接或 File ID";
+        } else if (fid.configured) {
+            qqBadge.className = "pill warn";
+            qqBadge.textContent = "缺 Token";
+            qqBadge.title = "文档链接已填写，还需填入 QQ 文档个人 Token";
+        } else {
+            qqBadge.className = "pill warn";
+            qqBadge.textContent = "未配置";
+            qqBadge.title = "请同时填入 QQ 文档个人 Token 与表格链接";
+        }
+    }
+    renderCredentialVerifyLines();
+}
+async function verifyCredentialsOnline() {
+    if (state.credVerifying) return;
+    state.credVerifying = true;
+    renderCredentialVerifyLines();
+    try {
+        await runTrackedTask(
+            "cred-verify",
+            "检测凭证有效性",
+            async () => {
+                const statusRes = await api("/api/credentials");
+                if (statusRes.ok) {
+                    state.meta = { ...(state.meta || {}), credentials: statusRes };
+                    renderCredentialsSettings();
+                    if (typeof renderStage3Release === "function") renderStage3Release();
+                }
+                const res = await api("/api/credentials/verify", { method: "POST", body: "{}" });
+                if (!res.ok) {
+                    openLogBar();
+                    toast(res.error || "凭证有效性检测失败", "err");
+                    return;
+                }
+                state.credVerify = res.results || {};
+                renderCredentialVerifyLines();
+                const items = Object.values(state.credVerify).filter(i => i.configured);
+                const failed = items.filter(i => !i.ok);
+                if (!items.length) {
+                    toast("尚未配置任何外部凭证", "info");
+                } else if (failed.length) {
+                    openLogBar();
+                    toast(`发现 ${failed.length} 项凭证无效或受限，请查看设置面板提示`, "err");
+                } else {
+                    toast(`已配置凭证全部有效 (${items.length}/${items.length})`, "ok");
+                }
+            },
+            { btnId: "btnVerifyCredentials", busyText: "检测中..." }
+        );
+    } finally {
+        state.credVerifying = false;
+        renderCredentialVerifyLines();
+    }
+}
+async function saveLocalCredentials() {
+    const updates = {};
+    for (const item of CRED_FIELDS) {
+        const inp = $(item.inputId);
+        const val = String(inp?.value || "").trim();
+        if (val) updates[item.key] = val;
+    }
+    if (!Object.keys(updates).length) {
+        toast("请输入需要保存的凭证或链接", "info");
+        return;
+    }
+    const res = await api("/api/credentials", { method: "POST", body: JSON.stringify({ updates }) });
+    if (!res.ok) {
+        toast(res.error || "保存凭证失败", "err");
+        return;
+    }
+    for (const item of CRED_FIELDS) {
+        const inp = $(item.inputId);
+        if (inp) inp.value = "";
+    }
+    state.credVerify = null;
+    state.meta = { ...(state.meta || {}), credentials: res };
+    renderCredentialsSettings();
+    if (typeof renderStage3Release === "function") renderStage3Release();
+    toast("本地凭证已保存（已清空输入框）", "ok");
+}
+async function clearLocalCredential(key) {
+    const res = await api("/api/credentials", { method: "POST", body: JSON.stringify({ clear: [key] }) });
+    if (!res.ok) {
+        toast(res.error || "清除失败", "err");
+        return;
+    }
+    state.credVerify = null;
+    state.meta = { ...(state.meta || {}), credentials: res };
+    renderCredentialsSettings();
+    if (typeof renderStage3Release === "function") renderStage3Release();
+    toast("已清除该项本地设置", "ok");
+}
+async function shutdownStudioServer() {
+    if (state.activeJobs.size > 0 || state.busyDomains.size > 0) {
+        toast("当前仍有任务正在运行，请等待任务完成后再关闭 Card Studio。", "warn");
+        return;
+    }
+    if (!window.confirm("确定要关闭本地 Card Studio 服务吗？关闭后如需继续使用，请重新双击 cicd\\card_studio.bat 启动。")) {
+        return;
+    }
+    if (state.online && (state.dirty || state.pendingSave)) {
+        const saved = await flushAutoSave();
+        if (!saved) {
+            toast("自动保存未完成，已取消关闭服务。", "err");
+            return;
+        }
+    }
+    const btn = $("btnShutdownStudio");
+    if (btn) btn.disabled = true;
+    try {
+        const res = await api("/api/shutdown", { method: "POST", body: "{}" });
+        if (!res.ok) {
+            toast(res.error || "关闭服务失败", "err");
+            return;
+        }
+        closeSettings();
+        state.shuttingDown = true;
+        setOnline(false);
+        toast("Card Studio 服务已关闭", "ok");
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+$("btnVerifyCredentials")?.addEventListener("click", () => verifyCredentialsOnline());
+$("btnSaveCredentials")?.addEventListener("click", () => saveLocalCredentials());
+$("btnShutdownStudio")?.addEventListener("click", () => shutdownStudioServer());
+for (const item of CRED_FIELDS) {
+    $(item.clearId)?.addEventListener("click", () => clearLocalCredential(item.key));
+}
 function imgUrl(stem) {
     if (!state.version || !stem) return "";
     return `/batch-images/${encodeURIComponent(state.version)}/${encodeURIComponent(stem + ".png")}?t=${state.imgBust}`;
@@ -409,6 +702,15 @@ function switchStage(num) {
     maybeOpenAiOverview();
     document.querySelectorAll(".stage-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.stage) === state.stage));
     document.querySelectorAll(".stage-view").forEach(v => v.classList.toggle("active", v.id === `stage-${state.stage}`));
+    if (state.stage === 2 && typeof renderStage2Checklist === "function") {
+        renderStage2Checklist();
+    }
+    if (state.stage === 3) {
+        if (typeof renderStage3Local === "function") renderStage3Local();
+        if (state.online && typeof refreshEagleOnlineStatus === "function") {
+            void refreshEagleOnlineStatus(true, true);
+        }
+    }
 }
 
 function autoPickStageAndSelection() {
@@ -469,7 +771,6 @@ async function refreshLogs(reset = false) {
 $("logBarToggle").addEventListener("click", () => {
     const bar = $("logBar");
     bar.classList.toggle("collapsed");
-    $("logBarHint").textContent = bar.classList.contains("collapsed") ? "点击展开" : "点击收起";
     if (!bar.classList.contains("collapsed")) void refreshLogs();
 });
 $("btnClearLogs")?.addEventListener("click", e => {
@@ -497,40 +798,293 @@ $("logBarResize")?.addEventListener("mousedown", e => {
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
 });
-function isJobBusy() {
-    return Boolean(state.activeJob || state.stage3Busy || state.stage1Busy);
+function isButtonTaskActive(btnId) {
+    if (!btnId) return false;
+    for (const task of state.uiTasks.values()) {
+        if (task.btnId === btnId) return true;
+    }
+    return false;
 }
+
+function closeTaskListPopover() {
+    const pop = $("taskListPopover");
+    if (pop) pop.classList.add("hidden");
+    $("globalTaskPill")?.setAttribute("aria-expanded", "false");
+}
+
+function renderTaskListPopover(tasks = null) {
+    const pop = $("taskListPopover");
+    if (!pop) return;
+    const list = Array.isArray(tasks) ? tasks : [...state.uiTasks.values()];
+    if (list.length < 2) {
+        closeTaskListPopover();
+        pop.innerHTML = "";
+        return;
+    }
+    if (pop.classList.contains("hidden")) return;
+    const rows = list.map(t => {
+        const detail = t.detail ? ` · ${t.detail}` : "";
+        const hasPct = typeof t.pct === "number" && Number.isFinite(t.pct);
+        const pct = hasPct ? Math.max(0, Math.min(100, Math.round(t.pct))) : null;
+        const barHtml = pct !== null
+            ? `<div class="task-pop-bar-row"><span class="global-task-track"><span class="global-task-bar" style="width:${pct}%"></span></span><span class="global-task-pct">${pct}%</span></div>`
+            : "";
+        return `<div class="task-pop-row">
+            <div class="task-pop-meta">${svgIcon("spinner", 12)}<span>${esc(t.label + detail)}</span></div>
+            ${barHtml}
+        </div>`;
+    }).join("");
+    pop.innerHTML = `
+        <div class="task-pop-head"><span>并发任务进度 (${list.length})</span><button type="button" class="xs ghost" onclick="closeTaskListPopover()">收起</button></div>
+        <div class="task-pop-list">${rows}</div>
+        <div class="task-pop-foot"><button type="button" class="xs tonal" onclick="closeTaskListPopover();toggleLogBarDrawer()">展开/收起实时日志</button></div>`;
+}
+
+function toggleLogBarDrawer() {
+    const bar = $("logBar");
+    if (!bar) return;
+    bar.classList.toggle("collapsed");
+    if (!bar.classList.contains("collapsed")) void refreshLogs();
+}
+
+function renderGlobalTaskPill() {
+    const pill = $("globalTaskPill");
+    if (!pill) return;
+    const tasks = [...state.uiTasks.values()];
+    const textEl = $("globalTaskText");
+    const meterEl = $("globalTaskMeter");
+    const barEl = $("globalTaskBar");
+    const pctEl = $("globalTaskPct");
+    const moreEl = $("globalTaskMore");
+    if (!tasks.length) {
+        pill.classList.add("hidden");
+        if (textEl) textEl.textContent = "";
+        if (meterEl) meterEl.classList.add("hidden");
+        if (barEl) barEl.style.width = "0%";
+        if (pctEl) pctEl.textContent = "";
+        if (moreEl) { moreEl.classList.add("hidden"); moreEl.textContent = ""; }
+        closeTaskListPopover();
+        return;
+    }
+    const active = tasks[0];
+    const detail = active.detail ? ` · ${active.detail}` : "";
+    const hasPct = typeof active.pct === "number" && Number.isFinite(active.pct);
+    const pct = hasPct ? Math.max(0, Math.min(100, Math.round(active.pct))) : null;
+    const text = `${active.label}${detail}`;
+    const multi = tasks.length > 1;
+    const title = multi
+        ? `${text}${pct !== null ? ` (${pct}%)` : ""}（共 ${tasks.length} 项任务运行中，点击展开全部进度）`
+        : `${text}${pct !== null ? ` (${pct}%)` : ""} — 点击展开/收起实时日志`;
+    pill.classList.remove("hidden");
+    if (pill.title !== title) pill.title = title;
+    if (textEl && textEl.textContent !== text) textEl.textContent = text;
+    if (meterEl) meterEl.classList.toggle("hidden", pct === null);
+    if (barEl) barEl.style.width = pct !== null ? `${pct}%` : "0%";
+    if (pctEl) {
+        const pctText = pct !== null ? `${pct}%` : "";
+        if (pctEl.textContent !== pctText) pctEl.textContent = pctText;
+    }
+    if (moreEl) {
+        moreEl.classList.toggle("hidden", !multi);
+        const moreText = multi ? `+${tasks.length - 1} ▾` : "";
+        if (moreEl.textContent !== moreText) moreEl.textContent = moreText;
+    }
+    if (multi) {
+        renderTaskListPopover(tasks);
+    } else {
+        closeTaskListPopover();
+    }
+}
+
+function beginUiTask(id, label, opts = {}) {
+    const taskId = String(id || `task-${Date.now()}`);
+    const btnId = opts.btnId || "";
+    const busyText = opts.busyText || label;
+    if (btnId) {
+        const btn = $(btnId);
+        if (btn) {
+            if (!state.buttonTaskSnapshots.has(btnId)) {
+                state.buttonTaskSnapshots.set(btnId, { html: btn.innerHTML, disabled: !!btn.disabled });
+            }
+            btn.disabled = true;
+            btn.innerHTML = `${svgIcon("spinner", 12)}<span>${esc(busyText)}</span>`;
+        }
+    }
+    state.uiTasks.set(taskId, {
+        id: taskId,
+        label: String(label || "执行中..."),
+        detail: String(opts.detail || ""),
+        pct: typeof opts.pct === "number" ? opts.pct : null,
+        btnId,
+        busyText,
+    });
+    renderGlobalTaskPill();
+    return taskId;
+}
+
+function updateUiTask(id, patch = {}) {
+    const task = state.uiTasks.get(String(id));
+    if (!task) return;
+    let changed = false;
+    if (patch.label !== undefined) {
+        const next = String(patch.label || task.label);
+        if (next !== task.label) { task.label = next; changed = true; }
+    }
+    if (patch.detail !== undefined) {
+        const next = String(patch.detail || "");
+        if (next !== task.detail) { task.detail = next; changed = true; }
+    }
+    if (patch.pct !== undefined) {
+        const next = typeof patch.pct === "number" && Number.isFinite(patch.pct) ? patch.pct : null;
+        if (next !== task.pct) { task.pct = next; changed = true; }
+    }
+    if (changed) renderGlobalTaskPill();
+}
+
+function endUiTask(id) {
+    const taskId = String(id);
+    const task = state.uiTasks.get(taskId);
+    if (!task) return;
+    state.uiTasks.delete(taskId);
+    if (task.btnId && !isButtonTaskActive(task.btnId)) {
+        const snap = state.buttonTaskSnapshots.get(task.btnId);
+        state.buttonTaskSnapshots.delete(task.btnId);
+        const btn = $(task.btnId);
+        if (btn && snap) {
+            btn.innerHTML = snap.html;
+            btn.disabled = snap.disabled;
+        }
+    }
+    renderGlobalTaskPill();
+}
+
+async function runTrackedTask(id, label, asyncFn, opts = {}) {
+    beginUiTask(id, label, opts);
+    try {
+        return await asyncFn();
+    } finally {
+        endUiTask(id);
+    }
+}
+
+$("globalTaskPill")?.addEventListener("click", e => {
+    e?.stopPropagation?.();
+    if (state.uiTasks.size > 1) {
+        const pop = $("taskListPopover");
+        if (!pop) return;
+        const opening = pop.classList.contains("hidden");
+        pop.classList.toggle("hidden", !opening);
+        $("globalTaskPill")?.setAttribute("aria-expanded", String(opening));
+        if (opening) renderTaskListPopover();
+        return;
+    }
+    toggleLogBarDrawer();
+});
+document.addEventListener("click", e => {
+    const pop = $("taskListPopover");
+    if (!pop || pop.classList.contains("hidden")) return;
+    if (!e.target?.closest?.("#taskPillWrap")) closeTaskListPopover();
+});
+document.addEventListener("keydown", e => {
+    if (e.key === "Escape") closeTaskListPopover();
+});
+
+const FRONTEND_DOMAIN_CONFLICTS = {
+    cards_write: ["cards_write", "build_pkg", "eagle", "qq_docs", "fetch"],
+    build_pkg: ["cards_write", "build_pkg"],
+    eagle: ["cards_write", "eagle"],
+    qq_docs: ["cards_write", "qq_docs"],
+    fetch: ["cards_write", "fetch"],
+};
+
+function beginDomainBusy(domain) {
+    if (!domain) return;
+    state.busyDomains.set(domain, (state.busyDomains.get(domain) || 0) + 1);
+}
+
+function endDomainBusy(domain) {
+    if (!domain) return;
+    const next = (state.busyDomains.get(domain) || 0) - 1;
+    if (next <= 0) state.busyDomains.delete(domain);
+    else state.busyDomains.set(domain, next);
+}
+
+function downgradeJobDomain(jobId, nextDomain) {
+    const entry = state.activeJobs.get(jobId);
+    if (!entry || entry.domain === nextDomain) return;
+    endDomainBusy(entry.domain);
+    entry.domain = nextDomain;
+    beginDomainBusy(nextDomain);
+    if (typeof renderStage3 === "function") renderStage3();
+}
+
+function isDomainBusy(domain) {
+    if (state.stage3Busy && (domain === "cards_write" || domain === "build_pkg")) return true;
+    if (state.stage1Busy && (domain === "fetch" || domain === "cards_write")) return true;
+    const conflicts = FRONTEND_DOMAIN_CONFLICTS[domain] || [domain];
+    for (const c of conflicts) {
+        if ((state.busyDomains.get(c) || 0) > 0) return true;
+    }
+    return false;
+}
+
+function isJobBusy() {
+    return Boolean(state.activeJobs.size > 0 || state.activeJob || state.stage3Busy || state.stage1Busy || state.busyDomains.size > 0);
+}
+
 function startJobPolling(jobId, onDone, onError = null, opts = {}) {
-    if (state.activeJob) clearTimeout(state.activeJob.timer);
-    const active = { id: jobId, timer: null };
-    state.activeJob = active;
+    const domain = opts.domain || "cards_write";
+    const taskKey = `job:${jobId}`;
+    const prev = state.activeJobs.get(jobId);
+    if (prev) {
+        clearTimeout(prev.timer);
+        endDomainBusy(prev.domain);
+        endUiTask(prev.taskKey);
+        state.activeJobs.delete(jobId);
+    }
+    const active = { id: jobId, domain, timer: null, taskKey };
+    state.activeJobs.set(jobId, active);
+    beginDomainBusy(domain);
+    syncPrimaryActiveJob();
+    beginUiTask(taskKey, opts.label || "后台任务执行中", {
+        btnId: opts.btnId || "",
+        busyText: opts.busyText || opts.label || "执行中...",
+        pct: typeof opts.pct === "number" ? opts.pct : null,
+        detail: opts.detail || "",
+    });
     if (opts.openLog === true) openLogBar();
-    $("jobStatusPill").textContent = "执行中...";
-    $("jobStatusPill").className = "pill info";
     const poll = async () => {
-        if (state.activeJob !== active) return;
-        const res = await api(`/api/jobs/${jobId}`);
-        await refreshLogs();
-        if (state.activeJob !== active) return;
-        if (res.http_status === 404) { interruptActiveJob(); return; }
+        if (state.activeJobs.get(jobId) !== active) return;
+        const res = await api(`/api/jobs/${jobId}?include_logs=0`);
+        if (!$("logBar")?.classList.contains("collapsed")) await refreshLogs();
+        if (state.activeJobs.get(jobId) !== active) return;
+        if (res.http_status === 404) { interruptActiveJob(jobId); return; }
         if (!res.ok) { active.timer = setTimeout(poll, 4000); return; }
         const job = res.job;
+        const prog = job.progress || {};
+        updateUiTask(taskKey, {
+            label: opts.label || job.name || "执行中",
+            detail: prog.detail || "",
+            pct: typeof prog.pct === "number" ? prog.pct : null,
+        });
         if (opts.onTick) opts.onTick(job);
         if (job.status === "running") {
-            active.timer = setTimeout(poll, 420);
+            active.timer = setTimeout(poll, 500);
         } else if (job.status === "done") {
-            state.activeJob = null;
-            $("jobStatusPill").textContent = `已完成: ${job.name}`;
-            $("jobStatusPill").className = "pill ok";
-            toast(`执行完成: ${job.name}`, "ok");
+            state.activeJobs.delete(jobId);
+            endDomainBusy(active.domain);
+            syncPrimaryActiveJob();
+            endUiTask(taskKey);
+            toast(`执行完成: ${opts.label || job.name}`, "ok");
             if (onDone) await onDone(job);
             await refreshLogs();
         } else {
-            state.activeJob = null;
-            $("jobStatusPill").textContent = `失败: ${job.name}`;
-            $("jobStatusPill").className = "pill err";
+            state.activeJobs.delete(jobId);
+            endDomainBusy(active.domain);
+            syncPrimaryActiveJob();
+            endUiTask(taskKey);
             openLogBar();
-            toast(job.error || `执行失败: ${job.name}`, "err");
+            toast(job.error || `执行失败: ${opts.label || job.name}`, "err");
             if (onError) await onError(job);
             await refreshLogs();
         }
@@ -550,16 +1104,52 @@ $("btnCloseGuide").addEventListener("click", () => $("guideModal").classList.add
 $("guideModal").addEventListener("click", (e) => { if (e.target === $("guideModal")) $("guideModal").classList.add("hidden"); });
 
 // Init
+function formatVerTag(raw) {
+    const s = String(raw || "").trim();
+    if (!s) return "未记录";
+    return /^\d/.test(s) ? `v${s}` : s;
+}
+
+function formatCardVersionSummary(res) {
+    const cardsVer = String(res?.cards_version || (res?.cards_metadata || {}).game_version || "").trim();
+    const dbVer = String(res?.db_version || "").trim();
+    if (cardsVer && dbVer && cardsVer !== dbVer) {
+        const cTag = formatVerTag(cardsVer);
+        const dTag = formatVerTag(dbVer);
+        return {
+            text: `卡库 ${cTag} ≠ 运行库 ${dTag}`,
+            mismatch: true,
+            title: `cards/metadata.json (${cTag}) 与运行时 assets/database/db.json (${dTag}) 版本不一致，在阶段 3 重建数据库后即可同步`,
+        };
+    }
+    const tag = formatVerTag(cardsVer || dbVer);
+    return { text: `卡牌数据版本 ${tag}`, mismatch: false, title: `卡牌数据版本: ${tag}` };
+}
+
 function updateStudioMeta(res) {
     state.meta = res;
-    $("metaSub").textContent = `${res.worktree_name} · 七圣召唤卡牌工作台`;
-    const gv = (res.cards_metadata || {}).game_version || "未记录";
-    $("metaDbVer").textContent = `当前库: ${gv}`;
-    const wbInput = $("workbookPathInput");
-    if (wbInput && !wbInput.value && res.default_workbook_path) {
-        wbInput.value = res.default_workbook_path;
+    $("metaSub").textContent = res.worktree_name || "Card Studio";
+    const cardVer = formatCardVersionSummary(res);
+    const appVer = formatVerTag(res.props?.informational_version || res.props?.version_number || "");
+    const verTone = cardVer.mismatch ? "warn" : "info";
+    $("metaDbVer").textContent = cardVer.text;
+    $("metaDbVer").className = `pill ${verTone}`;
+    $("metaDbVer").title = cardVer.title;
+    if ($("metaAppVerS1")) $("metaAppVerS1").textContent = `APP版本 ${appVer}`;
+    if ($("metaVerS2")) {
+        $("metaVerS2").textContent = `${cardVer.text} · APP版本 ${appVer}`;
+        $("metaVerS2").className = `pill${cardVer.mismatch ? " warn" : ""}`;
+        $("metaVerS2").title = cardVer.title;
     }
+    if ($("s3DbVerPill")) {
+        $("s3DbVerPill").textContent = cardVer.text;
+        $("s3DbVerPill").className = `pill ${verTone}`;
+        $("s3DbVerPill").title = cardVer.title;
+    }
+    renderCredentialsSettings();
     renderPropsPills();
+    if (typeof syncPropsInputs === "function") syncPropsInputs();
+    if (typeof renderStage3Release === "function") renderStage3Release();
 }
 
 async function boot() {
@@ -605,16 +1195,21 @@ async function loadBatchByVersion(ver, autoJump = false, preserveDirty = false) 
     if (!res.ok) { toast(`批次 ${ver} 尚未拉取`, "info"); return; }
     if (state.version !== ver) {
         resetUndo();
+        state.s2SeenSnapshots = new Set();
         state.pipelineProgress = null;
         state.s3Summary = null;
         state.testDecks = [];
         state.s3ReleaseSummary = null;
+        state.qqRemoteDiff = null;
+        state.qqRemoteResult = null;
         if ($("workbookVerifyResult")) $("workbookVerifyResult").innerHTML = "";
         if ($("eagleResultBox")) $("eagleResultBox").innerHTML = "";
+        if ($("qqRemoteBox")) $("qqRemoteBox").innerHTML = "";
         if ($("qqCopyButtons")) $("qqCopyButtons").innerHTML = `<button id="btnLoadQqPaste" class="tonal sm" onclick="loadQqPaste()">生成粘贴块</button>`;
     }
     state.version = ver;
     state.batch = res.batch;
+    state.testDecks = Array.isArray(res.batch?.test_decks) ? res.batch.test_decks : [];
     state.reviewHints = res.review_hints || null;
     state.qqPaste = res.qq_paste || null;
     state.rollbackInfo = res.rollback_info || { available: false };
@@ -626,6 +1221,7 @@ async function loadBatchByVersion(ver, autoJump = false, preserveDirty = false) 
     $("annPickerWrap").classList.add("hidden");
     state.shareDecodeErrors = [];
     $("changelogInput").value = state.batch.changelog_draft || "";
+    if ($("patchNotesInput")) $("patchNotesInput").value = state.batch.patch_notes_draft || "";
     if (autoJump) autoPickStageAndSelection();
     else if (!state.selected) autoSelectFirstWorkItem();
     renderAll();
@@ -664,11 +1260,14 @@ function updateTopStageBadges() {
     b1.classList.toggle("done", !!wf.fetched);
     $("s1Badge").innerHTML = wf.fetched ? checkSvg : "1";
     const pending = countPendingReview();
-    const s2Done = !!wf.dry_run_ok || !!wf.applied;
+    const s2ChecklistDone = !!state.batch && typeof getMissingStage2Checklist === "function"
+        ? getMissingStage2Checklist().length === 0
+        : false;
+    const s2Done = !!wf.applied || s2ChecklistDone;
     b2.classList.toggle("done", s2Done);
     $("s2Badge").innerHTML = s2Done ? checkSvg : "2";
     $("s2Label").textContent = state.batch && !wf.applied && pending > 0 ? `核对与微调 (${pending})` : "核对与微调";
-    const s3Done = !!wf.applied && !!wf.db_built && !!wf.built && !!wf.fast_verified && !!wf.workbook_verified && !!wf.release_dry_run_ok;
+    const s3Done = !!wf.applied && !!wf.db_built && !!wf.built && !!wf.fast_verified && !!wf.workbook_verified && (!!wf.release_dry_run_ok || !!wf.release_published);
     b3.classList.toggle("done", s3Done);
     $("s3Badge").innerHTML = s3Done ? checkSvg : "3";
 }

@@ -1,6 +1,6 @@
 # Backend optimization roadmap
 
-Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, M6 `m6-ergonomics-polish`, Milestone A `backend-triple-buffer` (`d34c283`), Milestone B `backend-message-streamline` (`dd00524`), the `CaptureBase` & single-lock steady-state cleanup (`4743926`), `backend-runtime-unification` (`8a5ed21`), and the WGC native wheel rewrite + direct 3-slot D3D11 staging + main-thread `logic` binding (`b4edf81`) are implemented and verified on frozen recognition logic. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain separate pending gates.
+Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, M6 `m6-ergonomics-polish`, Milestone A `backend-triple-buffer` (`d34c283`), Milestone B `backend-message-streamline` (`dd00524`), the `CaptureBase` & single-lock steady-state cleanup (`4743926`), `backend-runtime-unification` (`8a5ed21`), the WGC native wheel rewrite + direct 3-slot D3D11 staging + main-thread `logic` binding (`b4edf81`), `package-size-optimization` (`6f1ec8a`), `card-update-pipeline-studio` (`265e720`), and `stage3-sync-release-hardening` (`8bb2d06`, covering packaging protocol invariants, staged smoke probes, Updater slow-network/forward-layout hardening, and isolated real-package regression) are implemented and verified on frozen recognition logic. The remaining active engineering tracks are Updater compatibility closure (optional `Package-Python` omission + final edge-case hardening) and Backend Stages 2-5 (Python recognition logic/algorithm optimization). Human video ground-truth review and clean idle-host full-corpus benchmark review remain optional calibration gates before Stage 3-5 tuning.
 
 ## Goal
 
@@ -44,7 +44,7 @@ Stage 2a owns production messaging, unified session control (`start/pause/step/r
 
 - This document records direction, stage order, dependencies, and shared constraints; it is not one large implementation change.
 - Each stage uses independently reviewable OpenSpec changes with its own scope, tasks, and acceptance evidence. Split a stage further when its parts can be validated and delivered independently.
-- **Current detail status:** Stage 1A (`backend-test-pipeline`), M1-M4 (`code-structure-refactor`, implementing Stage 2a transport/decoupling), M5 (`backend-threading-config`), M6 (`m6-ergonomics-polish`), Milestone A (`backend-triple-buffer`, `d34c283`), Milestone B (`backend-message-streamline`, `dd00524`), the `CaptureBase` + single-lock cleanup (`4743926`), `backend-runtime-unification` (`8a5ed21`), and the WGC direct-slot / GIL / external-stop / `BindMainThread` pass (`b4edf81`) are implemented and committed. The historical `backend-message-control` draft records Stage 2a's original scope. Human video ground-truth review, clean idle-host full-corpus benchmark review, and maintainer acceptance remain pending; implementation does not satisfy those gates. Stages 2, 3, 4, and 5 remain directional until the gates produce baseline measurements (and current-version gameplay clips for Stage 4); do not freeze untested algorithms in requirements.
+- **Current detail status:** All infrastructure, capture/messaging, packaging, Card Studio, and core Updater hardening tracks (`backend-test-pipeline`, `code-structure-refactor`, `backend-threading-config`, `m6-ergonomics-polish`, `backend-triple-buffer`, `backend-message-streamline`, `backend-runtime-unification`, WGC `b4edf81`, `package-size-optimization`, `card-update-pipeline-studio`, and `stage3-sync-release-hardening` `8bb2d06`) are implemented and committed on `develop`. The historical `backend-message-control` draft records Stage 2a's original scope (absorbed into `code-structure-refactor`). Active upcoming code work focuses on **(a) final Updater compatibility/stability closure** and **(b) Backend Stages 2-5** (starting with the 5 reproducible Stage 2 correctness fixes, followed by Stage 3 localization, Stage 4 recognition, and Stage 5 aggregation / `CharInGame` decoupling). Stages 3-5 remain directional until current-version gameplay clips and baseline measurements are collected; do not freeze untested algorithms in requirements.
 - Use proposed capability deltas under each change. Sync them into the main specifications under `agent/openspec/specs/` only after implementation and acceptance.
 - Update this roadmap only at milestone/gate transitions or scope changes, not on routine code commits.
 
@@ -163,48 +163,18 @@ remains supported. The v1 status field `command_queue_depth` remains zero. Recog
 Stage 1A replay, C# transport, and the external-termination escape for hung recognition
 remain unchanged. Human review and maintainer acceptance remain separate gates.
 
-## Deferred Future Engineering Tracks
+## Active & Deferred Engineering Tracks
 
-1. **Stage 1A Test-Case Cleanup & Idle-Host Latency Baseline:** Prune redundant full recordings
-   in private `cards/testcases/` in favor of short targeted clips, keeping 1-2 representative
-   full matches. Review video ground truth and rerun `--benchmark --repeat 3` on a clean,
-   idle-CPU host before accepting the latency baseline.
-2. **Wire Protocol v2 Schema Refinements:** Emit `LogFps` as a numeric float, give `event_type`
-   a dedicated typed schema, retire `PythonBackend`'s legacy `{"level","data"}` compatibility
-   wrapper, and expose `dropped_frames` telemetry. The current v1 wire contract stays frozen.
-3. **Backend Stage 2 (CV Accuracy & Speed):** Fix WeMeet `OnResize`'s missing `ratio_type`,
-   `CardBack` skipping in `StartingHand`, the `OpCharacters` completion-order drop, sticky
-   `is_strict`, and `CardFlow` weak votes. Evaluate coarse multi-slot extraction parallelism
-   only if benchmarks justify it.
-4. **Future Native C# Hosting (`CSharpEmbedded` / `CSharpDetached`):** The enum now reserves
-   in-process and detached hosting; both still select `PythonBackend` until implemented.
-   Detached hosting will reuse Form I stderr/loopback TCP v1 transport. Explore WinRT WGC,
-   `BitBlt`, `OpenCvSharp4`, and exact 100-bit SIMD/`BitOperations.PopCount` Hamming search over
-   the roughly 1,000-entry catalog. Retire Annoy and the roughly 87 MB `Package-Python` runtime
-   only after 171-case Stage 1A parity verification.
-5. **Post-Refactor Updater Stability & Upgrade Compatibility Regression Testing:** Before any
-   public release shipping the refactored `LumiTracker.Core.Updating` pipeline (and after
-   removing `ReleaseInstaller.RequiredLayoutFiles` in favor of the minimal launchable-target
-   consumer guard plus optional root-file updates), run a dedicated end-to-end stability
-   regression pass on real published/packaged artifacts (beyond unit tests) and relocate
-   current-release completeness checks to the producer side (`cicd/packaging/package.py`):
-   - Producer-side packaging completeness gate in `cicd/packaging/package.py` verifying that
-     the staged Publish output for the *current* release contains all expected binaries,
-     runtime assets, and backend modules before emitting checksummed update ZIPs.
-   - Legacy `v1.3.14` -> post-refactor distinct-`InfoName` upgrade (Patch-only asset/Python reuse
-     and full 3-package upgrade, both Main and OB).
-   - Post-refactor version -> newer version upgrade across internal layout changes (renamed
-     Python entrypoint, changed internal DLL/asset layout, removed `LumiTrackerOB.exe`,
-     renamed app executable with updated `VersionSelector.exe`, optional/removed `Utils.bat`,
-     and future OB/Python-optional migration in `UpdateCoordinator` / `ValidateInstalledLayout`),
-     verifying zero false layout rejections.
-   - Slow-network download robustness: review `UpdateService._client.Timeout` (`300 s` total
-     request cap vs ~87 MB `Package-Python` on slow links where per-read `30 s` stall timeout
-     should govern instead of aborting healthy sustained downloads).
-   - Same-base hotfix progression (`Patch1` -> `Patch2`), stale running-process hotfix
-     idempotence, Main/OB restart directory tokens, `LumiTracker.ini.bak` preservation, and
-     deferred `CleanupObsoleteVersions()` behavior.
-   - Fault-injection and concurrency stability: `.update.lock` Main/OB contention, mirror
-     failover and read-timeout recovery, corrupted/truncated archive checksum rejection,
-     mid-download cancellation / app-exit drain, and pre-commit rollback with locked
-     `LumiTracker.ini` / `LumiTracker.exe` verified through real `VersionSelector.exe` launch.
+1. **Backend Stages 2-5 (CV Logic, Localization, Recognition & Aggregation — Primary Active Track):**
+   - **Stage 2 (Deterministic Correctness Fixes):** Fix `StartingHand` skipping `CardBack` in early Round 1, `OpCharacters` completion-order event drop, sticky `is_strict`, WeMeet `OnResize` missing `ratio_type`, and `CardFlow` weak votes.
+   - **Stage 3 (Localization):** Reduce crop and pixel-shift errors across held-out layouts within budget (preserving C# `RegionUtils` compatibility).
+   - **Stage 4 (Recognition):** Distinguish visually similar cards without accepting backgrounds (current-version Transfiguration cards, circular talents, and re-evaluating `cards/metadata.json` `obc_triage.deferred_variants` such as color variants of `呼噜噜秘藏瓶`).
+   - **Stage 5 (Event Aggregation & In-Game Decoupling):** Time/quality-aware multi-frame aggregation, turn-transition buffering, VS-window decoupling (`tasks/characters.py` `CharInGame`), duplicate/sequence checks, and automated update regression reports.
+   - **Stage 1A Corpus Maintenance (Supporting Calibration):** Prune redundant full recordings in private `cards/testcases/` in favor of short targeted clips (keeping 1-2 representative matches), collect 2-3 current-version clips (Transfiguration & circular talents), and run `--benchmark --repeat 3` on an idle host when calibrating Stages 3-5.
+2. **Updater Stability & Forward Compatibility (Mostly Completed in `8bb2d06` — Final Closure Track):**
+   - **Completed & verified in `8bb2d06`:** producer-side protocol invariants and dynamic staged smoke probes in `cicd/packaging/package.py`; `UpdateService._client.Timeout = Timeout.InfiniteTimeSpan` + 30 s per-read stall failover; forward-compatible `ReleaseInstaller.ValidateLayout` / `ValidateInstalledLayout` (top-level `*.exe` check without hardcoded `LumiTrackerOB.exe` / `Utils.bat` / `python/`); xUnit transport & lifecycle tests; and isolated real-package regression (`.7z`, Inno `Setup.exe`, `v1.3.14 -> new version`, `Patch1 -> Patch2`, `.update.lock` contention, mirror failover, checksum rejection, and rollback via real `VersionSelector.exe`).
+   - **Remaining code closure:** make `Package-Python` (and optionally `Assets`) genuinely optional during upgrade planning/staging in `UpdateCoordinator.cs` (`InstallAsync`) and `ReleaseInstaller.cs` (`StageAsync`) when a future release omits `Package-Python-*.txt` metadata, audit any remaining Updater edge cases / recovery paths, and ensure the first post-refactor release bumps `Directory.Build.props` `VersionNumber` to a distinct `InfoName` (e.g., `1.4.0`).
+3. **Future Native C# Hosting (`CSharpEmbedded` / `CSharpDetached` — Far-Future, On Hold):**
+   - `EBackend` reserves both enum entries (currently routing to `PythonBackend` with zero overhead). Explore WinRT WGC, `BitBlt`, `OpenCvSharp4`, and SIMD/`BitOperations.PopCount` 100-bit Hamming search only after Python Stages 2-5 recognition algorithms stabilize; retire Annoy and the ~87 MB `Package-Python` runtime only after 171-case Stage 1A parity verification.
+4. **Wire Protocol v2 Schema Refinements (Deprioritized / Not Planned):**
+   - Previously considered items (`LogFps` numeric float, dedicated typed `event_type` schema, retiring `PythonBackend`'s 15-line legacy `{"level","data"}` compatibility wrapper, and `dropped_frames` telemetry) offer negligible runtime or user value relative to cross-language churn. Keep the v1 wire contract frozen unless a future major IPC expansion or native C# hosting justifies breaking changes.

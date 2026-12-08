@@ -1,7 +1,7 @@
 """Thread-safe UTF-8 session logs with bounded startup archives."""
 
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 import threading
 
@@ -34,7 +34,7 @@ class StudioLogger:
             if self._stream.closed:
                 return
             for line in str(message).splitlines():
-                formatted = f"{datetime.now(timezone.utc).isoformat(timespec='milliseconds')} {line}"
+                formatted = f"{datetime.now().astimezone().isoformat(timespec='milliseconds')} {line}"
                 self._stream.write(formatted + "\n")
                 self._stream.flush()
                 self._seq += 1

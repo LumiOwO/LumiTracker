@@ -1,6 +1,7 @@
 param(
     [Parameter(Position = 0)]
     [string]$WorktreePath = ".",
+    [string]$SourceWorktree = "",
     [switch]$CheckOnly
 )
 
@@ -12,6 +13,19 @@ $script:Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 function Normalize-FullPath {
     param([string]$PathValue)
     return ([System.IO.Path]::GetFullPath($PathValue)).TrimEnd('\', '/')
+}
+
+function Resolve-EffectiveTarget {
+    param([string]$PathValue)
+    $normalized = Normalize-FullPath $PathValue
+    $item = Get-Item -LiteralPath $normalized -Force -ErrorAction SilentlyContinue
+    if ($null -ne $item -and (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) -and $item.Target) {
+        $rawTarget = if ($item.Target -is [System.Array]) { $item.Target[0] } else { $item.Target }
+        if ($rawTarget) {
+            return Normalize-FullPath $rawTarget
+        }
+    }
+    return $normalized
 }
 
 function Resolve-RelativeOrFullPath {
@@ -192,17 +206,35 @@ $ok = (Write-Utf8LfFile -FilePath $gitDirAdminPath -ExpectedContent "../../../$w
 $watcherTarget = Join-Path $worktreeDir "src\LumiTracker.Watcher\watcher"
 $ok = (Ensure-Junction -LinkPath (Join-Path $worktreeDir "watcher") -TargetPath $watcherTarget -CheckOnlyMode:$CheckOnly) -and $ok
 
-# Shared external/runtime junctions under <bare-root>\_shared
+# Link heavy untracked/runtime directories from the reference worktree (default: <bare-root>\develop).
+# Legacy <bare-root>\_shared is only used as a fallback when a target is absent in the reference worktree.
+$sourceDir = if ([string]::IsNullOrWhiteSpace($SourceWorktree)) {
+    Join-Path $bareRoot "develop"
+} else {
+    Resolve-RelativeOrFullPath -BaseDir (Get-Location).Path -RawPath $SourceWorktree
+}
+$sourceDir = Normalize-FullPath $sourceDir
 $sharedRoot = Join-Path $bareRoot "_shared"
-if (Test-Path -LiteralPath $sharedRoot) {
-    $sharedLinks = @(
-        @{ Link = (Join-Path $worktreeDir "cards"); Target = (Join-Path $sharedRoot "cards") },
-        @{ Link = (Join-Path $worktreeDir "assets\images"); Target = (Join-Path $sharedRoot "assets_images") },
-        @{ Link = (Join-Path $worktreeDir "python\Lib"); Target = (Join-Path $sharedRoot "python_env\Lib") },
-        @{ Link = (Join-Path $worktreeDir "python\Scripts"); Target = (Join-Path $sharedRoot "python_env\Scripts") }
+
+if (-not $worktreeDir.Equals($sourceDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+    $resourceSpecs = @(
+        @{ Rel = "cards";          LegacyRel = "cards" },
+        @{ Rel = "assets\images";  LegacyRel = "assets_images" },
+        @{ Rel = "python\Lib";     LegacyRel = "python_env\Lib" },
+        @{ Rel = "python\Scripts"; LegacyRel = "python_env\Scripts" }
     )
-    foreach ($entry in $sharedLinks) {
-        $ok = (Ensure-Junction -LinkPath $entry.Link -TargetPath $entry.Target -CheckOnlyMode:$CheckOnly) -and $ok
+    foreach ($spec in $resourceSpecs) {
+        $primaryTarget = Join-Path $sourceDir $spec.Rel
+        $legacyTarget  = Join-Path $sharedRoot $spec.LegacyRel
+        $selectedTarget = if (Test-Path -LiteralPath $primaryTarget) {
+            Resolve-EffectiveTarget $primaryTarget
+        } elseif (Test-Path -LiteralPath $legacyTarget) {
+            Resolve-EffectiveTarget $legacyTarget
+        } else {
+            $primaryTarget
+        }
+        $linkPath = Join-Path $worktreeDir $spec.Rel
+        $ok = (Ensure-Junction -LinkPath $linkPath -TargetPath $selectedTarget -CheckOnlyMode:$CheckOnly) -and $ok
     }
 }
 

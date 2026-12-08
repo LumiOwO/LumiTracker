@@ -79,7 +79,7 @@ def extract_tcg_excerpts(raw_html):
         start = idx
         end = idx + 1
         # Collect lines until the next unrelated top-level section heading.
-        while end < len(lines) and (end - start) < 40:
+        while end < len(lines):
             nxt = lines[end]
             if MAJOR_HEADING_RE.match(nxt) and "七圣召唤" not in nxt:
                 break

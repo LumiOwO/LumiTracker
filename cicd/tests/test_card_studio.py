@@ -285,6 +285,15 @@ class SourceAdaptersTests(unittest.TestCase):
         self.assertEqual(ann["url"], "https://www.miyoushe.com/ys/article/79322732")
         self.assertTrue(any("法尔伽" in item.get("text", "") for item in ann["tcg_excerpts"]))
 
+        # Long balance sections (>40 lines) must not be truncated while stopping at the next major heading.
+        long_items = "".join(f"<p>{i}. 调整了行动牌「测试卡{i}」费用。</p>" for i in range(1, 66))
+        long_html = f"<p>〓七圣召唤平衡性调整〓</p>{long_items}<p>九、其他调整</p><p>非七圣无关条目</p>"
+        long_excerpts = miyoushe.extract_tcg_excerpts(long_html)
+        self.assertEqual(len(long_excerpts), 1)
+        self.assertIn("测试卡65", long_excerpts[0]["text"])
+        self.assertNotIn("九、其他调整", long_excerpts[0]["text"])
+        self.assertNotIn("非七圣无关条目", long_excerpts[0]["text"])
+
     def test_graceful_degradation_when_optional_sources_fail(self):
         with _temp_dir("degrade-") as tmp:
             root = Path(tmp)
@@ -532,6 +541,18 @@ class CardStudioHttpTests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertTrue(json.loads(raw)["ok"])
 
+    def test_existing_token_next_id_in_state(self):
+        st, raw = self._req("GET", "/api/state")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["existing_token_next_id"], 0)
+        _write_csv(self.cards / "generated/tokens.csv", rules.TOKEN_HEADERS, [
+            {"id": 0, "zh-HANS": "旧衍生0", "ja-JP": "旧0", "en-US": "Old 0", "type": "Token", "element": "Same", "cost": "0", "snapshot_top": 250},
+            {"id": 57, "zh-HANS": "旧衍生57", "ja-JP": "旧57", "en-US": "Old 57", "type": "Token", "element": "Same", "cost": "1", "snapshot_top": 250},
+        ])
+        st, raw = self._req("GET", "/api/state")
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["existing_token_next_id"], 58)
+
     def test_apply_rollback_and_reset_draft_preserve_edits(self):
         bdir = self.updates / "v7.9"
         batch = batch_mod.load_batch(bdir)
@@ -550,11 +571,12 @@ class CardStudioHttpTests(unittest.TestCase):
         self.assertTrue(json.loads(raw)["rollback_info"]["available"])
         st, raw = self._req("POST", "/api/batch/v7.9/reset-draft", {})
         self.assertEqual(st, 400)
-        self.assertEqual(json.loads(raw)["error"], "Cannot reset draft after apply; rollback the apply first.")
+        self.assertEqual(json.loads(raw)["error"], "该批次已写入 cards/，清空草稿前请先执行「撤销写入」。")
         edited = batch_mod.load_batch(bdir)
         edited["actions"][0]["snapshot_top"] = 315
         for key in ("built", "fast_verified", "workbook_verified", "eagle_synced", "packaged", "release_dry_run_ok"):
             edited["workflow_state"][key] = True
+        edited["workflow_state"]["packaged_mode"] = "full"
         batch_mod.save_batch(bdir, edited)
         st, raw = self._req("POST", "/api/batch/v7.9/rollback", {"rebuild_db": False})
         self.assertEqual(st, 200, raw)
@@ -565,6 +587,7 @@ class CardStudioHttpTests(unittest.TestCase):
             "workbook_verified", "eagle_synced", "packaged", "release_dry_run_ok",
         ):
             self.assertFalse(data["batch"]["workflow_state"][key], f"Expected {key} reset on rollback")
+        self.assertEqual(data["batch"]["workflow_state"]["packaged_mode"], "")
         self.assertTrue(data["batch"]["workflow_state"]["snapshots_reviewed"])
         after = {p.relative_to(self.cards): p.read_bytes() for p in self.cards.rglob("*") if p.is_file()}
         self.assertEqual(after, before)
@@ -1362,7 +1385,7 @@ class CardStudioHttpTests(unittest.TestCase):
             "token_candidates": [
                 {"zh-HANS": "未核实衍生", "en-US": "", "ja-JP": "テスト", "source": "obc_ch234",
                  "element": "Same", "element_verified": False, "enrichment_source": "Yatta",
-                 "obc_tags": ["类型/事件牌", "花费/花费2"], "cost": "2", "decision": "pending"},
+                 "obc_tags": ["类型/事件牌", "花费/花费2"], "cost": "2", "decision": "include", "decision_auto": True},
             ],
             "patches": [],
         }
@@ -1370,6 +1393,7 @@ class CardStudioHttpTests(unittest.TestCase):
         self.assertEqual(ctx["sources_status"]["obc"]["ok"], False)
         self.assertEqual(ctx["token_candidates"][0]["element"], "Same")
         self.assertEqual(ctx["token_candidates"][0]["element_verified"], False)
+        self.assertEqual(ctx["token_candidates"][0]["decision_auto"], True)
         self.assertEqual(ctx["token_candidates"][0]["obc_tags"], ["类型/事件牌", "花费/花费2"])
         anomaly_kinds = {a["kind"] for a in ctx["anomalies"]}
         self.assertEqual(anomaly_kinds, {
@@ -1441,6 +1465,407 @@ class CardStudioHttpTests(unittest.TestCase):
         self.assertTrue(Path(p2["qq_doc_sync_path"]).is_file())
         self.assertTrue(len(p2["decks"]) >= 1)
         self.assertTrue(all(p2["workflow_state"][k] for k in ("dry_run_ok", "applied", "db_built", "built", "fast_verified")))
+
+    def test_stage3_props_credentials_eagle_qq_docs_release_execute_and_checklist(self):
+        import time
+        root = self.server.studio_ctx.repo_root
+        # Seed isolated Directory.Build.props, runtime db_version, and Lang*.resx.
+        props_path = root / "Directory.Build.props"
+        props_path.write_text(
+            "<Project>\n  <PropertyGroup>\n"
+            "    <VersionNumber>1.3.14</VersionNumber>\n"
+            "    <BetaNumber></BetaNumber>\n"
+            "    <PatchNumber>0</PatchNumber>\n"
+            "  </PropertyGroup>\n</Project>\n",
+            encoding="utf-8",
+        )
+        (root / "assets/database").mkdir(parents=True, exist_ok=True)
+        (root / "assets/database/db.json").write_text(
+            json.dumps({"game_version": "7.2"}), encoding="utf-8"
+        )
+        loc_dir = root / "src/LumiTracker.Config"
+        loc_dir.mkdir(parents=True, exist_ok=True)
+        for name, val in (
+            ("Lang.resx", "Genshin Version"),
+            ("Lang.zh-HANS.resx", "对应原神版本"),
+            ("Lang.ja-JP.resx", "対応原神バージョン"),
+        ):
+            (loc_dir / name).write_text(
+                f'<?xml version="1.0" encoding="utf-8"?><root>'
+                f'<data name="GameVersion" xml:space="preserve"><value>{val}</value></data>'
+                f"</root>\n",
+                encoding="utf-8",
+            )
+        (self.cards / "generated/language.csv").write_text(
+            "Project\tFile\tKey\tComment\t\tComment.zh-Hans\t.zh-Hans\tComment.ja-JP\t.ja-JP\n",
+            encoding="utf-8",
+        )
+
+        # 1. /api/state exposes db_version, cards_version, props, credentials (no secrets), and language drift.
+        st, raw = self._req("GET", "/api/state")
+        self.assertEqual(st, 200, raw)
+        meta = json.loads(raw)
+        self.assertEqual(meta["db_version"], "7.2")
+        self.assertEqual(meta["props"]["informational_version"], "1.3.14")
+        self.assertEqual(meta["props"]["tag"], "v1.3.14")
+        self.assertTrue(meta["language_resx_drift"]["available"])
+        self.assertFalse(meta["language_resx_drift"]["in_sync"])
+
+        # 2. POST /api/language/sync-resx adds missing GameVersion into language.csv cleanly.
+        st, raw = self._req("POST", "/api/language/sync-resx", {})
+        self.assertEqual(st, 200, raw)
+        sync_res = json.loads(raw)
+        self.assertEqual(sync_res["result"]["added"], 1)
+        self.assertTrue(sync_res["language_resx_drift"]["in_sync"])
+
+        # 3. POST /api/props validates and updates Directory.Build.props, invalidating downstream build/release flags.
+        bdir = self.updates / "v7.9"
+        batch = batch_mod.load_batch(bdir)
+        batch["workflow_state"].update({
+            "applied": True, "db_built": True, "built": True,
+            "fast_verified": True, "packaged": True, "packaged_mode": "patch", "release_dry_run_ok": True,
+        })
+        batch_mod.save_batch(bdir, batch)
+
+        st_bad, _ = self._req("POST", "/api/props", {"version_number": "not-semver", "beta_number": "", "patch_number": "0"})
+        self.assertEqual(st_bad, 400)
+
+        st_ok, raw_ok = self._req("POST", "/api/props", {
+            "version_number": "1.4.0", "beta_number": "1", "patch_number": "2", "version": "v7.9",
+        })
+        self.assertEqual(st_ok, 200, raw_ok)
+        props_res = json.loads(raw_ok)
+        self.assertTrue(props_res["changed"])
+        self.assertEqual(props_res["props"]["informational_version"], "1.4.0-beta1")
+        self.assertEqual(props_res["props"]["tag"], "v1.4.0-beta1")
+        self.assertEqual(props_res["props"]["patch_number"], "2")
+        wf_after = props_res["batch"]["workflow_state"]
+        self.assertTrue(wf_after["applied"])
+        self.assertTrue(wf_after["db_built"])
+        for cleared in ("built", "fast_verified", "packaged", "release_dry_run_ok", "release_published"):
+            self.assertFalse(wf_after[cleared])
+        self.assertEqual(wf_after["packaged_mode"], "")
+
+        # 3b. POST /api/ops/package persists packaged_mode ("patch" / "full").
+        with mock.patch.object(self.server.studio_ctx, "run_publish_and_package", return_value=None):
+            st_pkg, raw_pkg = self._req("POST", "/api/ops/package", {"mode": "patch", "version": "v7.9"})
+            self.assertEqual(st_pkg, 202, raw_pkg)
+            job_id = json.loads(raw_pkg)["job_id"]
+            for _ in range(100):
+                _, jraw = self._req("GET", f"/api/jobs/{job_id}")
+                if json.loads(jraw)["job"]["status"] != "running":
+                    break
+                time.sleep(0.02)
+            wf_pkg = batch_mod.load_batch(bdir)["workflow_state"]
+            self.assertTrue(wf_pkg["packaged"])
+            self.assertEqual(wf_pkg["packaged_mode"], "patch")
+
+        # 4. Credentials override/clear never echoes raw secrets in HTTP response or Studio log.
+        secret_tok = "ghp_SUPER_SECRET_STUDIO_TEST_999"
+        st_c, raw_c = self._req("POST", "/api/credentials", {
+            "updates": {
+                "GITHUB_TOKEN": secret_tok,
+                "TENCENT_DOCS_FILE_ID": "https://docs.qq.com/sheet/DTestSheetId001?tab=BB08J2",
+            }
+        })
+        self.assertEqual(st_c, 200, raw_c)
+        raw_c_text = raw_c.decode("utf-8")
+        self.assertNotIn(secret_tok, raw_c_text)
+        self.assertNotIn("DTestSheetId001", raw_c_text)
+        c_data = json.loads(raw_c)
+        self.assertTrue(c_data["keys"]["GITHUB_TOKEN"]["has_override"])
+        self.assertEqual(c_data["keys"]["GITHUB_TOKEN"]["source"], "override")
+        self.assertTrue(c_data["keys"]["TENCENT_DOCS_FILE_ID"]["configured"])
+        log_text = self.server.studio_ctx.log_file.read_text(encoding="utf-8")
+        self.assertNotIn(secret_tok, log_text)
+        self.assertNotIn("DTestSheetId001", log_text)
+
+        st_clr, raw_clr = self._req("POST", "/api/credentials", {"clear": ["GITHUB_TOKEN", "TENCENT_DOCS_FILE_ID"]})
+        self.assertEqual(st_clr, 200, raw_clr)
+        self.assertFalse(json.loads(raw_clr)["keys"]["GITHUB_TOKEN"]["has_override"])
+
+        # 4b. Manual POST /api/credentials/verify delegates to verify_credentials and logs sanitized error detail.
+        with mock.patch("cicd.card_studio.web.server.verify_credentials", return_value={
+            "ok": True,
+            "results": {
+                "GITHUB_TOKEN": {"configured": True, "ok": False, "status": "network_error", "message": "连接超时或代理异常: EOF"},
+                "GITEE_TOKEN": {"configured": False, "ok": False, "status": "missing", "message": "未配置"},
+                "QQ_DOCS": {"configured": False, "ok": False, "status": "missing", "message": "未配置"},
+            },
+        }):
+            st_v, raw_v = self._req("POST", "/api/credentials/verify", {})
+        self.assertEqual(st_v, 200, raw_v)
+        self.assertEqual(json.loads(raw_v)["results"]["GITHUB_TOKEN"]["status"], "network_error")
+        log_after_v = self.server.studio_ctx.log_file.read_text(encoding="utf-8")
+        self.assertIn("[Credentials Verify] github=network_error(连接超时或代理异常: EOF) gitee=missing qq_docs=missing", log_after_v)
+
+        # 4c. POST /api/batch/<ver>/verify-workbook with empty payload defaults to fixed cards/ workbook path.
+        wb_default = self.cards / "【七圣】多语言文本&卡牌数据.xlsx"
+        wb_default.write_bytes(b"fake-xlsx")
+        with mock.patch("cicd.card_studio.web.server.verify_workbook", return_value={"ok": True, "tables": []}) as mock_vw:
+            st_wb, raw_wb = self._req("POST", "/api/batch/v7.9/verify-workbook", {})
+        self.assertEqual(st_wb, 200, raw_wb)
+        self.assertEqual(Path(mock_vw.call_args[0][0]), wb_default)
+
+        # 5. Quiet Eagle polling passes lightweight=True (fast application/info probe only) and suppresses repeated logs;
+        #    explicit non-quiet check passes lightweight=False and auto-marks eagle_synced=True on 0 missing.
+        with mock.patch("cicd.card_studio.web.server.plan_and_sync_eagle", return_value={"ok": True, "skipped": True, "lightweight": True, "reason": "offline"}) as mock_e_off:
+            st_e1, raw_e1 = self._req("GET", "/api/eagle/status?quiet=1")
+            st_e2, raw_e2 = self._req("GET", "/api/eagle/status?quiet=1")
+        self.assertEqual(st_e1, 200)
+        self.assertEqual(st_e2, 200)
+        self.assertTrue(mock_e_off.call_args.kwargs.get("lightweight"))
+        self.assertFalse(json.loads(raw_e1)["reachable"])
+        self.assertNotIn("[Eagle Check]", self.server.studio_ctx.log_file.read_text(encoding="utf-8"))
+        with mock.patch("cicd.card_studio.web.server.plan_and_sync_eagle", return_value={"ok": True, "skipped": False, "eagle_version": "4.0", "total_to_add": 0}) as mock_e_on:
+            st_e3, raw_e3 = self._req("GET", "/api/eagle/status?quiet=1")
+            self.assertTrue(mock_e_on.call_args.kwargs.get("lightweight"))
+            st_e4, raw_e4 = self._req("GET", "/api/eagle/status?version=v7.9")
+            self.assertFalse(mock_e_on.call_args.kwargs.get("lightweight"))
+        self.assertEqual(st_e3, 200)
+        self.assertTrue(json.loads(raw_e3)["reachable"])
+        self.assertEqual(st_e4, 200, raw_e4)
+        self.assertTrue(batch_mod.load_batch(bdir)["workflow_state"]["eagle_synced"])
+        self.assertIn("[Eagle Check] online version=4.0", self.server.studio_ctx.log_file.read_text(encoding="utf-8"))
+
+        # 5b. Lightweight Eagle probe invokes ONLY probe_online (never folder/item scan) and /api/jobs supports include_logs=0.
+        class _ProbeOnlyClient:
+            def __init__(self):
+                self.calls = []
+            def probe_online(self):
+                self.calls.append("probe_online")
+                return {"reachable": True, "version": "4.0.1"}
+            def probe_status(self):
+                raise AssertionError("lightweight probe must not call full probe_status")
+
+        probe_client = _ProbeOnlyClient()
+        lw_res = eagle_sync.plan_and_sync_eagle(self.cards, execute=False, client=probe_client, lightweight=True)
+        self.assertTrue(lw_res["ok"] and lw_res["lightweight"] and not lw_res["skipped"])
+        self.assertEqual(probe_client.calls, ["probe_online"])
+
+        jid_logs = self.server.studio_ctx.jobs.start("log-test", lambda log: (log("line-1"), {"done": True})[1])
+        for _ in range(100):
+            _, jr_full = self._req("GET", f"/api/jobs/{jid_logs}")
+            if json.loads(jr_full)["job"]["status"] != "running":
+                break
+            time.sleep(0.01)
+        _, jr_lite = self._req("GET", f"/api/jobs/{jid_logs}?include_logs=0")
+        self.assertEqual(json.loads(jr_full)["job"]["logs"], ["line-1"])
+        self.assertEqual(json.loads(jr_lite)["job"]["logs"], [])
+
+        # 6. manual_checklist preserves release_dry_run_ok; patch_notes_draft invalidates it.
+        batch = batch_mod.load_batch(bdir)
+        batch["workflow_state"]["release_dry_run_ok"] = True
+        batch_mod.save_batch(bdir, batch)
+        st_chk, raw_chk = self._req("POST", "/api/batch/v7.9/save", {
+            "manual_checklist": {"baidu_pan": True, "bilibili_post": False},
+        })
+        self.assertEqual(st_chk, 200, raw_chk)
+        chk_batch = json.loads(raw_chk)["batch"]
+        self.assertTrue(chk_batch["manual_checklist"]["baidu_pan"])
+        self.assertTrue(chk_batch["workflow_state"]["release_dry_run_ok"])
+
+        st_pn, raw_pn = self._req("POST", "/api/batch/v7.9/save", {"patch_notes_draft": "zh\n----------\nen\n----------\nja"})
+        self.assertEqual(st_pn, 200, raw_pn)
+        self.assertFalse(json.loads(raw_pn)["batch"]["workflow_state"]["release_dry_run_ok"])
+
+        # 7. QQ Docs sync requires confirm=true; zero-diff preview AND mocked sync both mark workbook_verified=True.
+        st_q_no, _ = self._req("POST", "/api/qq-docs/sync", {"version": "v7.9"})
+        self.assertEqual(st_q_no, 400)
+        with mock.patch("cicd.card_studio.web.server.sync_qq_docs", return_value={"ok": True, "configured": True, "dry_run": True, "has_conflicts": False, "has_changes": False}):
+            st_qd, raw_qd = self._req("POST", "/api/qq-docs/diff", {"version": "v7.9", "sync": True})
+        self.assertEqual(st_qd, 200, raw_qd)
+        self.assertTrue(batch_mod.load_batch(bdir)["workflow_state"]["workbook_verified"])
+        batch = batch_mod.load_batch(bdir)
+        batch["workflow_state"]["workbook_verified"] = False
+        batch_mod.save_batch(bdir, batch)
+        with mock.patch("cicd.card_studio.web.server.sync_qq_docs", return_value={"ok": True, "configured": True, "dry_run": False, "saved_local_copy": True}):
+            st_q_ok, raw_q_ok = self._req("POST", "/api/qq-docs/sync", {"version": "v7.9", "confirm": True, "sync": True})
+        self.assertEqual(st_q_ok, 200, raw_q_ok)
+        self.assertTrue(batch_mod.load_batch(bdir)["workflow_state"]["workbook_verified"])
+
+        # 7b. Release dry-run maps plural errors[] into singular error string cleanly.
+        st_rd, raw_rd = self._req("POST", "/api/ops/release-dry-run", {
+            "version": "v7.9", "changelog": "", "check_remote_version": False,
+        })
+        self.assertEqual(st_rd, 400)
+        rd_data = json.loads(raw_rd)
+        self.assertTrue(rd_data.get("error"), rd_data)
+        self.assertIn("=== [Release Dry-Run", self.server.studio_ctx.log_file.read_text(encoding="utf-8"))
+
+        # 8. Live release execute enforces exact tag confirmation, valid trilingual changelog, and auto-derives channel when omitted.
+        good_cl = "中文\n----------\nEnglish\n----------\n日本語"
+        st_r_bad_tag, _ = self._req("POST", "/api/ops/release-execute", {
+            "changelog": good_cl, "version": "v7.9", "confirm_tag": "v1.3.14",
+        })
+        self.assertEqual(st_r_bad_tag, 400)
+        st_r_bad_cl, _ = self._req("POST", "/api/ops/release-execute", {
+            "changelog": "missing separators", "version": "v7.9", "confirm_tag": "v1.4.0-beta1",
+        })
+        self.assertEqual(st_r_bad_cl, 400)
+        with mock.patch.object(self.server.studio_ctx, "run_subprocess_logged", return_value=(0, "published")) as mock_pub:
+            st_r_ok, raw_r_ok = self._req("POST", "/api/ops/release-execute", {
+                "changelog": good_cl, "patch_notes": good_cl,
+                "version": "v7.9", "confirm_tag": "v1.4.0-beta1",
+            })
+            self.assertEqual(st_r_ok, 202, raw_r_ok)
+            job_id = json.loads(raw_r_ok)["job_id"]
+            for _ in range(50):
+                _, raw_j = self._req("GET", f"/api/jobs/{job_id}")
+                job = json.loads(raw_j)["job"]
+                if job["status"] != "running":
+                    break
+                time.sleep(0.05)
+        self.assertEqual(job["status"], "done", job)
+        cmd_args = mock_pub.call_args[0][0]
+        self.assertEqual(cmd_args[cmd_args.index("--channel") + 1], "beta")
+        self.assertTrue((root / "publish/Patch2.md").is_file())
+        self.assertTrue(batch_mod.load_batch(bdir)["workflow_state"]["release_published"])
+
+        # 9. No-new-card batch generates 1 fallback regression deck code and persists test_decks in batch.json.
+        batch_empty = batch_mod.load_batch(bdir)
+        batch_empty["characters"] = []
+        batch_empty["actions"] = []
+        batch_mod.save_batch(bdir, batch_empty)
+        st_tc, raw_tc = self._req("POST", "/api/batch/v7.9/encode-test-codes", {"key": 7})
+        self.assertEqual(st_tc, 200, raw_tc)
+        decks = json.loads(raw_tc)["decks"]
+        self.assertEqual(len(decks), 1)
+        self.assertTrue(decks[0].get("is_fallback"))
+        self.assertEqual(decks[0]["key"], 7)
+        self.assertEqual(len(batch_mod.load_batch(bdir)["test_decks"]), 1)
+
+    def test_rehearsal_polish_concurrency_tokens_props_and_logging(self):
+        import os
+        import time
+        from cicd.card_studio.web import ops as ops_mod
+        from cicd.card_studio.web.server import DomainLockManager
+
+        bdir = self.updates / "v7.9"
+        root = Path(self.tmp.name)
+
+        # 1. DomainLockManager allows build_pkg + eagle + qq_docs concurrently, keeps cards_write exclusive,
+        #    and supports lock downgrade cards_write -> build_pkg cleanly.
+        mgr = DomainLockManager()
+        ok_b, _ = mgr.try_acquire("build_pkg")
+        self.assertTrue(ok_b)
+        ok_e, _ = mgr.try_acquire("eagle")
+        ok_q, _ = mgr.try_acquire("qq_docs")
+        self.assertTrue(ok_e)
+        self.assertTrue(ok_q)
+        self.assertFalse(mgr.try_acquire("build_pkg")[0])
+        self.assertFalse(mgr.try_acquire("cards_write")[0])
+        mgr.release("build_pkg")
+        mgr.release("eagle")
+        mgr.release("qq_docs")
+
+        ok_cw, _ = mgr.try_acquire("cards_write")
+        self.assertTrue(ok_cw)
+        self.assertFalse(mgr.try_acquire("eagle")[0])
+        self.assertFalse(mgr.try_acquire("qq_docs")[0])
+        self.assertFalse(mgr.try_acquire("build_pkg")[0])
+        mgr.downgrade("cards_write", "build_pkg")
+        # After downgrade to build_pkg, eagle & qq_docs can run concurrently while build_pkg remains exclusive.
+        self.assertTrue(mgr.try_acquire("eagle")[0])
+        self.assertTrue(mgr.try_acquire("qq_docs")[0])
+        self.assertFalse(mgr.try_acquire("build_pkg")[0])
+        mgr.release("build_pkg")
+        mgr.release("eagle")
+        mgr.release("qq_docs")
+
+        # 2. HTTP release-dry-run returns 409 when build_pkg is held.
+        ok_hold, _ = self.server.studio_ctx._domain_locks.try_acquire("build_pkg")
+        self.assertTrue(ok_hold)
+        try:
+            st_busy, raw_busy = self._req("POST", "/api/ops/release-dry-run", {"version": "v7.9", "changelog": "x"})
+            self.assertEqual(st_busy, 409, raw_busy)
+        finally:
+            self.server.studio_ctx._domain_locks.release("build_pkg")
+
+        # 3. Beta="0" is normalized to "" (stable channel) in /api/props, while non-numeric beta is still rejected.
+        (root / "Directory.Build.props").write_text(
+            "<Project><PropertyGroup>\n"
+            "  <VersionNumber>1.3.14</VersionNumber>\n"
+            "  <BetaNumber>1</BetaNumber>\n"
+            "  <PatchNumber>0</PatchNumber>\n"
+            "</PropertyGroup></Project>\n",
+            encoding="utf-8",
+        )
+        st_b0, raw_b0 = self._req("POST", "/api/props", {"version_number": "1.4.0", "beta_number": "0", "patch_number": "0"})
+        self.assertEqual(st_b0, 200, raw_b0)
+        p0 = json.loads(raw_b0)["props"]
+        self.assertEqual(p0["beta_number"], "")
+        self.assertEqual(p0["tag"], "v1.4.0")
+        st_bad_b, _ = self._req("POST", "/api/props", {"version_number": "1.4.0", "beta_number": "abc", "patch_number": "0"})
+        self.assertEqual(st_bad_b, 400)
+
+        # 4. POST /api/props/check-remote compares candidate version against remote latest and degrades gracefully if offline.
+        with mock.patch("cicd.scripts.publish.check_remote_latest_version", return_value={
+            "ok": False, "local": "v1.4.0", "remote_latest": "v1.4.0", "remote_repo": "LumiOwO/LumiTracker",
+            "error": "当前版本 v1.4.0 不大于线上最新版本 v1.4.0", "warnings": [],
+        }):
+            st_cr, raw_cr = self._req("POST", "/api/props/check-remote", {"version_number": "1.4.0", "beta_number": "", "patch_number": "0"})
+        self.assertEqual(st_cr, 200, raw_cr)
+        cr = json.loads(raw_cr)
+        self.assertTrue(cr["ok"])
+        self.assertFalse(cr["remote_ok"])
+        self.assertEqual(cr["remote_latest"], "v1.4.0")
+
+        # 5. find_app_dir prefers exact LumiTrackerApp-<informational_version> from Directory.Build.props over newer mtime.
+        bin_rel = root / "bin/x64/Release"
+        old_target = bin_rel / "LumiTrackerApp-1.4.0"
+        new_other = bin_rel / "LumiTrackerApp-1.3.14"
+        old_target.mkdir(parents=True, exist_ok=True)
+        new_other.mkdir(parents=True, exist_ok=True)
+        (old_target / "LumiTrackerApp.exe").write_bytes(b"old")
+        (new_other / "LumiTrackerApp.exe").write_bytes(b"new")
+        t_now = time.time()
+        os.utime(old_target, (t_now - 100, t_now - 100))
+        os.utime(new_other, (t_now, t_now))
+        self.assertEqual(ops_mod.find_app_dir(root), old_target)
+
+        # 6. Pending candidate tokens are hard-blocked by dry-run / apply.
+        batch = batch_mod.load_batch(bdir)
+        batch["token_candidates"] = [{
+            "zh-HANS": "未决定衍生", "en-US": "Undecided Token", "type": "Token",
+            "element": "Same", "cost": "0", "decision": "pending", "icon_name": "tok_pending",
+        }]
+        batch_mod.save_batch(bdir, batch)
+        st_pend, raw_pend = self._req("POST", "/api/batch/v7.9/dry-run", {})
+        self.assertEqual(st_pend, 400, raw_pend)
+        self.assertIn("待定", json.loads(raw_pend)["error"])
+
+        # 7. Freshly parsed Yatta & OBC token candidates default to decision='include' and decision_auto=True.
+        yatta_cands = yatta.extract_detail_token_candidates(
+            ["1101"],
+            {("1101", "chs"): {"name": "测试角色", "dictionary": {
+                "C110101": {"name": "默认收录衍生", "tags": {"GCG_TAG_NON_DISCOVERABLE": True}, "description": "加入手牌", "cost": {"GCG_COST_DICE_SAME": 1}}
+            }}},
+            existing_token_names=set(),
+            existing_action_names=set(),
+        )
+        self.assertEqual(len(yatta_cands), 1)
+        self.assertEqual(yatta_cands[0]["decision"], "include")
+        self.assertTrue(yatta_cands[0]["decision_auto"])
+
+        # 8. Structured QQ Docs diff summary is written to studio.log.
+        fake_diff = {
+            "ok": False, "configured": True, "dry_run": True, "has_changes": True, "has_conflicts": True,
+            "total_appends": 1, "total_cell_updates": 0, "total_insertions": 0, "error": "检测到远端协作冲突",
+            "sheets": {
+                "tokens": {
+                    "appends": [], "cell_updates": [], "row_insertions": [],
+                    "conflicts": [{"type": "remote_only_row", "key": "58", "remote_name": "远端卡", "message": "远端多出 id=58（「远端卡」）"}],
+                },
+            },
+        }
+        with mock.patch("cicd.card_studio.web.server.sync_qq_docs", return_value=fake_diff):
+            st_qlog, _ = self._req("POST", "/api/qq-docs/diff", {"version": "v7.9", "sync": True})
+        self.assertEqual(st_qlog, 400)
+        log_text = self.server.studio_ctx.log_file.read_text(encoding="utf-8")
+        self.assertIn("[QQ Docs Diff v7.9]", log_text)
+        self.assertIn("conflicts=1", log_text)
+        self.assertIn("远端多出 id=58", log_text)
 
 
 if __name__ == "__main__":

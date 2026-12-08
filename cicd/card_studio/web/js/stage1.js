@@ -9,7 +9,7 @@ function renderFetchButton() {
     const exists = state.batches.some(batch => batch.version === ver);
     const btn = $("btnFetchAll");
     const rescanBtn = $("btnRescanObc");
-    const jobBusy = state.stage1Busy !== "" || !!state.stage3Busy || !!state.activeJob;
+    const jobBusy = isDomainBusy("fetch");
     if (state.stage1Busy === "fetch") {
         btn.disabled = true;
         $("fetchVersion").disabled = true;
@@ -88,7 +88,7 @@ function getIncludedTokens() {
 
 $("fetchVersion").addEventListener("input", renderFetchButton);
 $("btnFetchAll").addEventListener("click", async () => {
-    if (isJobBusy()) return;
+    if (isDomainBusy("fetch")) return;
     const { version: ver } = normalizeVersion($("fetchVersion").value);
     if (!ver) return toast("请输入原神版本号", "err");
     if (state.batch && state.version === ver && state.batch.workflow_state?.applied) {
@@ -112,7 +112,7 @@ $("btnFetchAll").addEventListener("click", async () => {
             if (typeof renderStage3 === "function") renderStage3();
         };
         const fail = () => { state.stage1Busy = ""; renderFetchButton(); if (typeof renderStage3 === "function") renderStage3(); };
-        startJobPolling(res.job_id, done, fail, { openLog: false });
+        startJobPolling(res.job_id, done, fail, { openLog: false, domain: "fetch", label: `拉取 ${ver} 数据`, pct: 0 });
     } else {
         state.stage1Busy = "";
         renderFetchButton();
@@ -126,9 +126,14 @@ $("btnRefetchAnn").addEventListener("click", async () => {
     if (!state.batch) return;
     if (!(await flushAutoSave())) return;
     const batch = state.batch;
-    const res = await api(`/api/batch/${encodeURIComponent(state.version)}/announcement`, {
-        method: "POST", body: JSON.stringify({ announcement: $("announcementInput").value.trim() || $("announcementSelect").value }),
-    });
+    const res = await runTrackedTask(
+        "refetch-ann",
+        "切换米游社公告",
+        () => api(`/api/batch/${encodeURIComponent(state.version)}/announcement`, {
+            method: "POST", body: JSON.stringify({ announcement: $("announcementInput").value.trim() || $("announcementSelect").value }),
+        }),
+        { btnId: "btnRefetchAnn", busyText: "切换中..." }
+    );
     if (!res.ok) return toast(res.error || "公告切换失败", "err");
     if (state.batch !== batch) return;
     batch.announcement = res.batch.announcement;
@@ -139,7 +144,7 @@ $("btnRefetchAnn").addEventListener("click", async () => {
     toast(res.warning || "公告已更新", res.warning ? "warn" : "ok");
 });
 $("btnRescanObc").addEventListener("click", async () => {
-    if (isJobBusy()) return;
+    if (isDomainBusy("fetch")) return;
     const ver = state.version || $("fetchVersion").value.trim();
     if (!ver) return toast("请输入批次版本号", "err");
     if (!(await flushAutoSave())) return;
@@ -156,7 +161,7 @@ $("btnRescanObc").addEventListener("click", async () => {
             if (typeof renderStage3 === "function") renderStage3();
         };
         const fail = () => { state.stage1Busy = ""; renderFetchButton(); if (typeof renderStage3 === "function") renderStage3(); };
-        startJobPolling(res.job_id, done, fail, { openLog: false });
+        startJobPolling(res.job_id, done, fail, { openLog: false, domain: "fetch", label: "OBC 增量补图", pct: 5 });
     } else {
         state.stage1Busy = "";
         renderFetchButton();
@@ -168,9 +173,13 @@ $("btnResetDraft").addEventListener("click", async () => {
     if (!state.batch || state.batch.workflow_state?.applied) return;
     if (!window.confirm("清空当前批次草稿？将删除该批次的 batch.json、暂存图片和全部编辑，需要重新拉取；不会修改 cards/ 或执行 Git 命令。")) return;
     if (!(await flushAutoSave())) return;
-    $("btnResetDraft").disabled = true;
     try {
-        const res = await api(`/api/batch/${encodeURIComponent(state.version)}/reset-draft`, { method: "POST", body: "{}" });
+        const res = await runTrackedTask(
+            "reset-draft",
+            "清空草稿",
+            () => api(`/api/batch/${encodeURIComponent(state.version)}/reset-draft`, { method: "POST", body: "{}" }),
+            { btnId: "btnResetDraft", busyText: "清空中..." }
+        );
         if (!res.ok) return toast(res.error || "清空失败", "err");
         visitedAiVersions.delete(state.version);
         $("annPickerWrap").classList.add("hidden");

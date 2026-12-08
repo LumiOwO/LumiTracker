@@ -16,13 +16,13 @@ def decode_share_code(share_code):
     """Decode a 51-byte Base64 deck code into 33 raw share_ids (3 chars + 30 actions)."""
     cleaned = "".join(str(share_code or "").split())
     if not cleaned:
-        raise ValueError("Empty share code.")
+        raise ValueError("分享码不能为空。")
     try:
         raw = bytearray(base64.b64decode(cleaned, validate=True))
     except Exception as exc:
-        raise ValueError(f"Invalid Base64 share code: {exc}") from exc
+        raise ValueError(f"无效的 Base64 分享码：{exc}") from exc
     if len(raw) != CODE_BYTE_LENGTH:
-        raise ValueError(f"Share code decoded to {len(raw)} bytes; expected {CODE_BYTE_LENGTH}.")
+        raise ValueError(f"分享码解码长度为 {len(raw)} 字节，应为 {CODE_BYTE_LENGTH} 字节。")
 
     key = raw[PAYLOAD_BYTES]
     for i in range(PAYLOAD_BYTES):
@@ -221,7 +221,7 @@ def analyze_share_codes(
         try:
             sids = decode_share_code(code)
         except ValueError as exc:
-            errors.append(f"Code #{idx + 1}: {exc}")
+            errors.append(f"第 {idx + 1} 条分享码：{exc}")
             continue
         char_slice = sids[:NUM_CHARACTERS]
         action_slice = sids[NUM_CHARACTERS:]
@@ -262,19 +262,19 @@ def analyze_share_codes(
     expected_actions = len(batch_actions)
     if len(new_char_sids) != expected_chars:
         warnings.append(
-            f"Character share_id count mismatch: decoded {len(new_char_sids)} new vs {expected_chars} in batch."
+            f"角色牌数量不匹配：分享码解出 {len(new_char_sids)} 张新角色，当前批次为 {expected_chars} 张。"
         )
     if len(new_action_sids) != expected_actions:
         warnings.append(
-            f"Action share_id count mismatch: decoded {len(new_action_sids)} new vs {expected_actions} in batch."
+            f"行动牌数量不匹配：分享码解出 {len(new_action_sids)} 张新行动卡，当前批次为 {expected_actions} 张。"
         )
     if gaps:
         warnings.append(
-            f"Non-consecutive share_id gap(s) detected: {gaps}. Consider inserting Unknown<id> placeholder(s)."
+            f"检测到不连续的断号 share_id：{gaps}，建议补齐 Unknown<id> 占位卡。"
         )
     if placeholder_fills:
         warnings.append(
-            f"Decoded share_id(s) {placeholder_fills} match existing Unknown placeholders and will fill them in-place."
+            f"解码出的 share_id {placeholder_fills} 命中了现有 Unknown 占位卡，将原地回填。"
         )
     for conflict in order_conflicts:
         warnings.append(conflict["message"])
@@ -449,18 +449,52 @@ def apply_share_code_analysis(batch, input_codes, analysis):
     return {"applied": True, "blocked_conflicts": [], "initial_ids": default_ids}
 
 
-def generate_test_deck_codes(new_char_sids, new_action_sids, fallback_char_sids, fallback_action_sids, key=None):
+def generate_test_deck_codes(
+    new_char_sids,
+    new_action_sids,
+    fallback_char_sids,
+    fallback_action_sids,
+    key=None,
+    allow_fallback_only=False,
+):
     """Build 1..N valid 33-card test share codes covering all new characters and actions."""
     chars = [int(s) for s in new_char_sids if str(s).strip()]
     actions = [int(s) for s in new_action_sids if str(s).strip()]
-    fb_chars = [int(s) for s in fallback_char_sids if int(s) not in chars]
-    fb_actions = [int(s) for s in fallback_action_sids if int(s) not in actions]
+    fb_chars = list(dict.fromkeys(int(s) for s in fallback_char_sids if int(s) not in chars))
+    fb_actions = list(dict.fromkeys(int(s) for s in fallback_action_sids if int(s) not in actions))
+    is_fallback = False
     if not chars and not actions:
-        return []
+        if not allow_fallback_only:
+            return []
+        is_fallback = True
     if len(chars) + len(fb_chars) < NUM_CHARACTERS:
         raise ValueError("Need at least 3 character share_ids to encode a test deck.")
     if not actions and not fb_actions:
         raise ValueError("Need at least 1 action share_id to encode a test deck.")
+
+    if is_fallback:
+        chosen_chars = random.sample(fb_chars, NUM_CHARACTERS)
+        chosen_actions = random.sample(fb_actions, min(15, len(fb_actions)))
+        deck_actions = []
+        counts = {}
+        for sid in chosen_actions + fb_actions:
+            while counts.get(sid, 0) < 2 and len(deck_actions) < NUM_ACTIONS:
+                deck_actions.append(sid)
+                counts[sid] = counts.get(sid, 0) + 1
+            if len(deck_actions) >= NUM_ACTIONS:
+                break
+        if len(deck_actions) < NUM_ACTIONS:
+            raise ValueError("Not enough action cards available to pad 30 deck slots.")
+        used_key = None if key is None else (int(key) & 0xFF)
+        code, actual_key = encode_share_code(chosen_chars + deck_actions[:NUM_ACTIONS], key=used_key)
+        return [{
+            "deck_index": 1,
+            "code": code,
+            "key": actual_key,
+            "character_share_ids": chosen_chars,
+            "new_action_share_ids": [],
+            "is_fallback": True,
+        }]
 
     # Split characters in groups of 3 and actions in groups of 15 (2 copies each = 30 slots).
     char_chunks = [chars[i:i + NUM_CHARACTERS] for i in range(0, len(chars), NUM_CHARACTERS)] or [[]]

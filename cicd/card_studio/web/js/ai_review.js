@@ -37,9 +37,10 @@ function reviewState() {
 function hintStatus(item) {
     const review = reviewState();
     if (item.kind === "token") {
-        const decision = state.batch.token_candidates[item.index].decision || "pending";
+        const row = state.batch.token_candidates[item.index];
+        const decision = row.decision || "pending";
         if (decision === item.decision) return "accepted";
-        if (decision !== "pending") return "overridden";
+        if (decision !== "pending" && !row.decision_auto) return "overridden";
         return review.dismissed[item.key] ? "rejected" : "pending";
     }
     if (item.kind === "patch") {
@@ -79,7 +80,12 @@ function hintGroupButton(indices, reject, disabled) {
 function hintRow(item, index, sharedReason = false) {
     const status = hintStatus(item);
     const jump = item.kind === "token" ? `selectItem('token_candidates',${item.index})` : "selectItem('patches',0)";
-    const thumb = item.kind === "token" ? `<img class="hint-thumb" src="${imgUrl(state.batch.token_candidates[item.index].icon_name)}" onerror="this.style.opacity=.15" />` : "";
+    const tokRow = item.kind === "token" ? state.batch.token_candidates[item.index] : null;
+    const thumb = tokRow
+        ? (tokRow.icon_name && (!tokRow.card_image_health || tokRow.card_image_health.ok !== false)
+            ? `<img class="hint-thumb" src="${imgUrl(tokRow.icon_name)}" onerror="this.style.opacity=.15" />`
+            : `<span class="hint-thumb nav-thumb-empty" aria-hidden="true">-</span>`)
+        : "";
     return `<div class="hint-row ${status !== "pending" ? "resolved" : ""}">${thumb}${item.kind === "alert" ? `<span class="hint-name">${esc(item.text)}</span>` : `<button class="hint-name text-link" onclick="${jump}">${esc(item.name)}</button>`}
         ${!sharedReason && item.reason ? `<span class="hint-reason" title="${esc(item.reason)}">${esc(item.reason)}</span>` : ""}${item.kind === "alert" || (!sharedReason && item.reason) ? "" : '<span class="spacer"></span>'}${status === "overridden" ? '<span class="pill">已手动调整</span>' : ""}${hintActions(item, index)}</div>`;
 }
@@ -162,12 +168,28 @@ function changeHints(indices, action, pendingOnly = false) {
         } else if (action === "accept") {
             const undo = !pendingOnly && status === "accepted";
             delete review.dismissed[key];
-            if (item.kind === "token") state.batch.token_candidates[item.index].decision = undo ? "pending" : item.decision;
-            else { state.batch.patches[item.index].accepted = item.accepted; review.confirmed_patches[key] = !undo; }
+            if (item.kind === "token") {
+                const row = state.batch.token_candidates[item.index];
+                row.decision = undo ? "pending" : item.decision;
+                row.decision_auto = false;
+            } else { state.batch.patches[item.index].accepted = item.accepted; review.confirmed_patches[key] = !undo; }
         } else {
-            if (item.kind === "token" && status === "accepted") state.batch.token_candidates[item.index].decision = "pending";
+            if (item.kind === "token") {
+                const row = state.batch.token_candidates[item.index];
+                if (status === "accepted") row.decision = "pending";
+                row.decision_auto = false;
+            }
             delete review.confirmed_patches[key];
             review.dismissed[key] = status !== "rejected";
+        }
+    }
+    const cands = state.batch.token_candidates || [];
+    if (cands.length) {
+        state.batch.workflow_state ||= {};
+        if (cands.some(c => (c.decision || "pending") === "pending")) {
+            state.batch.workflow_state.triage_reviewed = false;
+        } else if (cands.every(c => !c.decision_auto)) {
+            state.batch.workflow_state.triage_reviewed = true;
         }
     }
     setDirty(true, true);

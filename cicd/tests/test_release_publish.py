@@ -79,7 +79,7 @@ class ReleasePublishTests(unittest.TestCase):
             patch_zip.write_bytes(b"corrupted-zip-data")
             bad = publish.plan_release(pub, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=root)
             self.assertFalse(bad["ok"])
-            self.assertTrue(any("mismatch" in e.lower() for e in bad["errors"]))
+            self.assertTrue(any("校验和不匹配" in e or "MD5" in e for e in bad["errors"]), bad["errors"])
 
     def test_plan_release_rejects_empty_changelog_and_missing_hotfix_patch_md(self):
         with _temp_dir("rel-gates-") as tmp:
@@ -87,7 +87,7 @@ class ReleasePublishTests(unittest.TestCase):
             pub = _make_publish_fixture(root, version="1.4.0", beta="", patch="0")
             empty_cl = publish.plan_release(pub, channel="stable", changelog_text="   ", repo_root=root)
             self.assertFalse(empty_cl["ok"])
-            self.assertTrue(any("changelog" in e.lower() for e in empty_cl["errors"]))
+            self.assertTrue(any("更新日志" in e for e in empty_cl["errors"]), empty_cl["errors"])
 
             # Hotfix (PatchNumber=2) requires non-empty Patch2.md in publish_dir.
             hotfix_root = root / "hotfix"
@@ -99,7 +99,7 @@ class ReleasePublishTests(unittest.TestCase):
             (hotfix_pub / "Patch2.md").write_text("  \n", encoding="utf-8")
             blank = publish.plan_release(hotfix_pub, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=hotfix_root)
             self.assertFalse(blank["ok"])
-            self.assertTrue(any("Patch2.md is empty" in e for e in blank["errors"]))
+            self.assertTrue(any("Patch2.md 内容不能为空" in e for e in blank["errors"]), blank["errors"])
 
             (hotfix_pub / "Patch2.md").write_text("- Fixed 7.2 token bug\n", encoding="utf-8")
             ok_plan = publish.plan_release(hotfix_pub, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=hotfix_root)
@@ -117,16 +117,16 @@ class ReleasePublishTests(unittest.TestCase):
             python_zip_size = (pub / python_zip_name).stat().st_size
             trace = []
 
-            def make_http(head_status=200):
+            def make_http(head_status=200, download_test_status=200):
                 def fake_http(method, url, headers=None, body=None, timeout=60):
                     trace.append((method, url))
                     if method == "GET" and "/releases/tags/Packages" in url:
                         return 200, {}, json.dumps({
                             "id": 100,
                             "upload_url": "https://uploads.github.com/repos/LumiOwO/LumiTracker/releases/100/assets{?name}",
-                            "assets": [{"name": python_zip_name, "size": python_zip_size}],  # already exists -> skip!
+                            "assets": [{"name": python_zip_name, "size": python_zip_size, "state": "uploaded"}],
                         }).encode("utf-8")
-                    if method == "GET" and "/releases/tags/v1.4.0" in url:
+                    if method == "GET" and "api.github.com" in url and "/releases/tags/v1.4.0" in url:
                         return 404, {}, b"{}"
                     if method == "POST" and "api.github.com" in url:
                         return 201, {}, json.dumps({
@@ -137,9 +137,17 @@ class ReleasePublishTests(unittest.TestCase):
                     if method == "POST" and "uploads.github.com" in url:
                         return 201, {}, b"{}"
                     if method == "HEAD":
+                        if url.endswith("/DownloadTest"):
+                            return download_test_status, {}, b""
                         return head_status, {}, b""
+                    if method == "GET" and "gitee.com" in url and "/releases/tags/" in url:
+                        return 404, {}, b"{}"
+                    if method == "GET" and "gitee.com" in url and "/repos/LumiOwO/LumiTracker?" in url:
+                        return 200, {}, json.dumps({"default_branch": "master"}).encode("utf-8")
                     if method == "POST" and "gitee.com" in url and url.endswith("/releases"):
-                        return 201, {}, json.dumps({"id": 9001}).encode("utf-8")
+                        return 201, {}, json.dumps({"id": 9001, "assets": []}).encode("utf-8")
+                    if method == "GET" and "gitee.com" in url and "/attach_files" in url:
+                        return 200, {}, b"[]"
                     if method == "POST" and "gitee.com" in url and "/attach_files" in url:
                         return 201, {}, b"{}"
                     raise AssertionError(f"Unexpected HTTP call: {method} {url}")
@@ -148,16 +156,19 @@ class ReleasePublishTests(unittest.TestCase):
             # 1) If HEAD check fails, abort strictly BEFORE touching Gitee or GitHub v1.4.0!
             with self.assertRaisesRegex(RuntimeError, "HEAD check failed"):
                 publish.execute_release(
-                    plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"}, http_fn=make_http(head_status=404)
+                    plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"},
+                    http_fn=make_http(head_status=404), sleep_fn=lambda _: None,
                 )
             self.assertFalse(any("gitee.com" in url for _, url in trace))
 
             # 2) Full happy path verifies strict stage order & skipping unchanged Python ZIP.
             trace.clear()
             res = publish.execute_release(
-                plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"}, http_fn=make_http(head_status=302)
+                plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"},
+                http_fn=make_http(head_status=302, download_test_status=200), sleep_fn=lambda _: None,
             )
             self.assertTrue(res["ok"])
+            self.assertEqual([], res["warnings"])
             # Python ZIP was skipped; Patch & Assets ZIPs were uploaded.
             pkg_uploads = [r for r in res["executed"] if r["stage"] == "github_packages_upload"]
             self.assertEqual(sum(1 for r in pkg_uploads if r["skipped"]), 1)
@@ -167,11 +178,105 @@ class ReleasePublishTests(unittest.TestCase):
             idx_last_pkg_upload = max(i for i, (_, u) in enumerate(trace) if "releases/100/assets" in u)
             idx_first_head = min(i for i, (m, _) in enumerate(trace) if m == "HEAD")
             idx_last_head = max(i for i, (m, _) in enumerate(trace) if m == "HEAD")
-            idx_gh_tag = min(i for i, (_, u) in enumerate(trace) if "releases/tags/v1.4.0" in u)
+            idx_gh_tag = min(i for i, (_, u) in enumerate(trace) if "api.github.com" in u and "releases/tags/v1.4.0" in u)
             idx_first_gitee = min(i for i, (_, u) in enumerate(trace) if "gitee.com" in u)
             self.assertLess(idx_last_pkg_upload, idx_first_head)
             self.assertLess(idx_last_head, idx_gh_tag)
             self.assertLess(idx_gh_tag, idx_first_gitee)
+
+    def test_proxy_routing_github_uses_system_proxy_and_gitee_is_direct(self):
+        from unittest.mock import patch
+
+        self.assertTrue(publish.should_use_system_proxy("https://api.github.com/repos/LumiOwO/LumiTracker/releases"))
+        self.assertTrue(publish.should_use_system_proxy("https://uploads.github.com/repos/LumiOwO/LumiTracker/releases/1/assets"))
+        self.assertTrue(publish.should_use_system_proxy("https://github.com/LumiOwO/LumiTracker/releases/download/Packages/a.zip"))
+        self.assertFalse(publish.should_use_system_proxy("https://gitee.com/api/v5/repos/LumiOwO/LumiTracker/releases"))
+        self.assertFalse(publish.should_use_system_proxy("https://api.gitee.com/test"))
+
+        fake_proxies = {"http": "http://127.0.0.1:7890", "https": "http://127.0.0.1:7890"}
+        with patch.object(publish.urllib.request, "getproxies", return_value=fake_proxies):
+            gh_opener = publish.build_http_opener("https://api.github.com/repos/LumiOwO/LumiTracker/releases")
+            gt_opener = publish.build_http_opener("https://gitee.com/api/v5/repos/LumiOwO/LumiTracker/releases")
+
+        gh_proxy_handlers = [h for h in gh_opener.handlers if isinstance(h, publish.urllib.request.ProxyHandler)]
+        gt_proxy_handlers = [h for h in gt_opener.handlers if isinstance(h, publish.urllib.request.ProxyHandler)]
+        self.assertEqual(1, len(gh_proxy_handlers))
+        self.assertEqual(fake_proxies, gh_proxy_handlers[0].proxies)
+        self.assertEqual([], gt_proxy_handlers)
+
+    def test_gitee_resume_idempotency_github_starter_cleanup_and_download_test_warning(self):
+        with _temp_dir("rel-resume-") as tmp:
+            root = Path(tmp)
+            pub = _make_publish_fixture(root, version="1.4.0", beta="1")
+            plan = publish.plan_release(pub, channel="beta", changelog_text=VALID_CHANGELOG, repo_root=root)
+            self.assertTrue(plan["ok"], plan["errors"])
+
+            patch_zip = next(pub.glob("Package-Patch-*.zip"))
+            assets_zip = next(pub.glob("Package-Assets-*.zip"))
+            python_zip = next(pub.glob("Package-Python-*.zip"))
+            patch_txt = next(pub.glob("Package-Patch-*.txt"))
+
+            deleted_assets = []
+            uploaded_gitee = []
+            gitee_post_release_calls = 0
+            transient_hits = {"count": 0}
+
+            def fake_http(method, url, headers=None, body=None, timeout=60):
+                nonlocal gitee_post_release_calls
+                if method == "GET" and "/releases/tags/Packages-Beta" in url:
+                    return 200, {}, json.dumps({
+                        "id": 101,
+                        "upload_url": "https://uploads.github.com/repos/LumiOwO/LumiTracker/releases/101/assets{?name}",
+                        "assets": [
+                            {"id": 501, "name": patch_zip.name, "size": 3, "state": "starter"},  # broken partial upload!
+                            {"id": 502, "name": assets_zip.name, "size": assets_zip.stat().st_size, "state": "uploaded"},
+                            {"id": 503, "name": python_zip.name, "size": python_zip.stat().st_size, "state": "uploaded"},
+                        ],
+                    }).encode("utf-8")
+                if method == "DELETE" and "/releases/assets/" in url:
+                    deleted_assets.append(url.rsplit("/", 1)[-1])
+                    return 204, {}, b""
+                if method == "POST" and "uploads.github.com" in url:
+                    # Simulate one transient 502 that recovers on retry.
+                    transient_hits["count"] += 1
+                    if transient_hits["count"] == 1:
+                        return 502, {}, b"bad gateway"
+                    return 201, {}, b"{}"
+                if method == "HEAD":
+                    if url.endswith("/DownloadTest"):
+                        return 404, {}, b""
+                    return 302, {}, b""
+                if method == "GET" and "api.github.com" in url and "/releases/tags/v1.4.0-beta1" in url:
+                    return 200, {}, json.dumps({
+                        "id": 202,
+                        "upload_url": "https://uploads.github.com/repos/LumiOwO/LumiTracker/releases/202/assets{?name}",
+                        "assets": [
+                            {"name": "LumiTracker_v1.4.0-beta1.7z", "size": 7, "state": "uploaded"},
+                            {"name": "LumiTracker_v1.4.0-beta1_Setup.exe", "size": 8, "state": "uploaded"},
+                        ],
+                    }).encode("utf-8")
+                if method == "GET" and "gitee.com" in url and "/releases/tags/v1.4.0-beta1" in url:
+                    return 200, {}, json.dumps({"id": 777, "assets": []}).encode("utf-8")
+                if method == "POST" and "gitee.com" in url and url.endswith("/releases"):
+                    gitee_post_release_calls += 1
+                    return 201, {}, json.dumps({"id": 778}).encode("utf-8")
+                if method == "GET" and "gitee.com" in url and "/releases/777/attach_files" in url:
+                    return 200, {}, json.dumps([{"name": patch_txt.name}]).encode("utf-8")
+                if method == "POST" and "gitee.com" in url and "/releases/777/attach_files" in url:
+                    uploaded_gitee.append(body)
+                    return 201, {}, b"{}"
+                raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+
+            res = publish.execute_release(
+                plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"},
+                http_fn=fake_http, sleep_fn=lambda _: None,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(["501"], deleted_assets)  # starter broken asset deleted before re-upload
+            self.assertEqual(0, gitee_post_release_calls)  # reused existing Gitee release!
+            self.assertEqual(2, len(uploaded_gitee))  # skipped Patch .txt, uploaded only Assets & Python .txt
+            self.assertEqual(1, len(res["warnings"]))
+            self.assertIn("DownloadTest", res["warnings"][0])
 
     def test_plan_release_warns_missing_full_assets_and_staged_version_mismatch(self):
         with _temp_dir("pub-warn-") as tmp:
@@ -184,8 +289,66 @@ class ReleasePublishTests(unittest.TestCase):
 
             plan = publish.plan_release(pub, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=root)
             self.assertTrue(plan["ok"], plan["errors"])
-            self.assertTrue(any("Full portable/installer assets" in w for w in plan["warnings"]), plan["warnings"])
+            self.assertTrue(any("缺少全量便携包/安装包" in w for w in plan["warnings"]), plan["warnings"])
             self.assertTrue(any("LumiTrackerApp-1.3.9" in w for w in plan["warnings"]), plan["warnings"])
+
+    def test_app_version_ordering_and_remote_latest_version_gate(self):
+        # Exact parity with src/LumiTracker.Config/Version.cs bit packing.
+        ordered = [
+            "v1.3.14",
+            "v1.3.14-Patch1",
+            "v1.3.14-Patch2",
+            "v1.4.0-Beta1",
+            "v1.4.0-Beta1-Patch1",
+            "v1.4.0-Beta2",
+            "v1.4.0",
+            "v1.4.0-Patch1",
+        ]
+        packed = [publish.parse_app_version(v)["packed"] for v in ordered]
+        self.assertEqual(packed, sorted(packed))
+        self.assertEqual(len(set(packed)), len(ordered))
+
+        with _temp_dir("pub-remote-ver-") as tmp:
+            root = Path(tmp)
+            pub = _make_publish_fixture(root, version="1.3.14", beta="", patch="0")
+
+            def remote_http(method, url, headers=None, body=None, timeout=6):
+                if "LumiTracker/releases/latest" in url:
+                    return 200, {}, json.dumps({"tag_name": "v1.3.14", "assets": []}).encode("utf-8")
+                if "LumiTracker-Beta/releases/latest" in url:
+                    return 200, {}, json.dumps({"tag_name": "v1.4.0-beta1", "assets": [{"name": "Patch1.md"}]}).encode("utf-8")
+                return 404, {}, b"{}"
+
+            # 1) Same version (v1.3.14 <= remote v1.3.14) MUST fail dry-run!
+            same_plan = publish.plan_release(
+                pub, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=root,
+                check_remote_version=True, http_fn=remote_http,
+            )
+            self.assertFalse(same_plan["ok"])
+            self.assertTrue(any("不大于线上最新版本" in e for e in same_plan["errors"]), same_plan["errors"])
+
+            # 2) Patch hotfix (v1.3.14-Patch1 > remote v1.3.14) passes!
+            pub_p1 = _make_publish_fixture(root / "p1", version="1.3.14", beta="", patch="1")
+            (pub_p1 / "Patch1.md").write_text(VALID_CHANGELOG, encoding="utf-8")
+            p1_plan = publish.plan_release(
+                pub_p1, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=root / "p1",
+                check_remote_version=True, http_fn=remote_http,
+            )
+            self.assertTrue(p1_plan["ok"], p1_plan["errors"])
+
+            # 3) Beta channel compares against BOTH stable & beta repos (v1.4.0-beta1 <= remote v1.4.0-Beta1-Patch1 fails; beta2 passes!).
+            pub_b1 = _make_publish_fixture(root / "b1", version="1.4.0", beta="1", patch="0")
+            b1_plan = publish.plan_release(
+                pub_b1, channel="beta", changelog_text=VALID_CHANGELOG, repo_root=root / "b1",
+                check_remote_version=True, http_fn=remote_http,
+            )
+            self.assertFalse(b1_plan["ok"])
+            pub_b2 = _make_publish_fixture(root / "b2", version="1.4.0", beta="2", patch="0")
+            b2_plan = publish.plan_release(
+                pub_b2, channel="beta", changelog_text=VALID_CHANGELOG, repo_root=root / "b2",
+                check_remote_version=True, http_fn=remote_http,
+            )
+            self.assertTrue(b2_plan["ok"], b2_plan["errors"])
 
     def test_consolidated_scripts_layout_and_entrypoints(self):
         self.assertFalse((REPO / "cicd/release").exists())
