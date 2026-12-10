@@ -124,6 +124,7 @@ class GameStateNatureAndWisdom(GameState):
         self.num_select = num_cards
         self.stage = self.EStage.Select
         self.task_registry.NatureAndWisdom_Select._Reset(num_cards, cards)
+        task.Reset()
         self.ctx.LogDebug(
             info=f"[NatureAndWisdom] Stage: {self.EStage.Count.name} ---> {self.EStage.Select.name}",
             num_cards=num_cards, 

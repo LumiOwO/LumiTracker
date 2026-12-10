@@ -9,7 +9,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[5]
 RUNS = REPO / "agent/temp/backend-tests/runs"
 DEFAULT_PACK = REPO / "cards/testcases/pack.json"
-DB_FILES = ("db.json", "actions_a.ann", "actions_d.ann", "characters_a.ann", "characters_d.ann", "ctrls.ann", "digits.ann")
+DB_FILES = ("db.json", "templates.npz")
 FAMILIES = {"actions", "characters", "controls", "digits", "inline_controls"}
 ADAPTERS = {
     "database_audit": {"database"}, "card_crop": {"action", "character"},

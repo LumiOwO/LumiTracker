@@ -1,0 +1,500 @@
+"""Dirty-region, turn-buffer, and in-game character behavior regressions."""
+
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+REPO = Path(__file__).resolve().parents[4]
+sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(Path(__file__).resolve().parent)]
+os.chdir(REPO)
+
+import numpy as np
+import cv2
+from watcher.clock import VirtualClock
+from watcher.context import RuntimeContext
+from watcher.engine.dirty_gate import DirtyGate
+from watcher.engine.frame_manager import FrameManager
+from watcher.enums import EGameEvent, ERegionType, ETurn
+from watcher.feature import CropBox
+from watcher.states.base import EGameState
+from pipeline.test_pipeline import fake_database
+
+
+class DirtyGateTests(unittest.TestCase):
+    def TestSubtleDeckAnimationCannotHideInsideCompactRegionMean(self):
+        gate = DirtyGate(VirtualClock())
+        task = Mock()
+        box = CropBox(0, 0, 160, 100)
+        task.DirtyRegions.return_value = [("deck", box)]
+        frame = np.zeros((100, 160, 4), np.uint8)
+        gate.Observe(task, "deck", box, frame, True)
+        frame[0, 0, :3] = 9
+        gate.Prepare(frame, [task])
+        self.assertLess(gate._mads[(task, "deck")], 2.5)
+        self.assertFalse(gate.CanSkip(task, "deck", box, frame, True))
+
+    def TestLocalizedChangeCannotHideInsideWideRegionMean(self):
+        gate = DirtyGate(VirtualClock())
+        task = Mock()
+        box = CropBox(0, 0, 320, 40)
+        task.DirtyRegions.return_value = [("center", box)]
+        frame = np.zeros((40, 320, 4), np.uint8)
+        gate.Observe(task, "center", box, frame, True)
+        frame[0, 0, :3] = 18
+        gate.Prepare(frame, [task])
+        self.assertLess(gate._mads[(task, "center")], 2.5)
+        self.assertFalse(gate.CanSkip(task, "center", box, frame, True))
+
+    def TestPackedSamplingHandlesPaddedRowsAndRefresh(self):
+        clock = VirtualClock()
+        gate = DirtyGate(clock)
+        frame = np.zeros((80, 140, 4), np.uint8)[:, :120]
+        self.assertFalse(frame.flags.c_contiguous)
+        tasks = []
+        for box in (CropBox(0, 0, 120, 10), CropBox(10, 20, 40, 60)):
+            task = Mock()
+            task.DirtyRegions.return_value = [("main", box)]
+            tasks.append(task)
+            gate.Observe(task, "main", box, frame, True)
+        gate.Prepare(frame, tasks)
+        self.assertEqual([len(gate.samples[(task, "main")]) for task in tasks], [128, 64])
+        for task in tasks:
+            box = task.DirtyRegions()[0][1]
+            self.assertTrue(gate.CanSkip(task, "main", box, frame, True))
+        clock.AdvanceTo(0.25)
+        self.assertFalse(gate.CanSkip(tasks[0], "main", tasks[0].DirtyRegions()[0][1], frame, True))
+
+    def TestPositivePendingCooldownAndEpochAlwaysRequireFreshPixels(self):
+        gate = DirtyGate(VirtualClock())
+        owner, box = object(), CropBox(0, 0, 32, 32)
+        frame = np.zeros((32, 32, 4), np.uint8)
+        gate.Observe(owner, "main", box, frame, True, dependencies="turn-a")
+        self.assertFalse(gate.CanSkip(owner, "main", box, frame, False, "turn-a"))
+        self.assertFalse(gate.CanSkip(owner, "main", box, frame, True, "turn-b"))
+        gate.Observe(owner, "main", box, frame, False)
+        frame[15, 15, :3] = 255
+        self.assertFalse(gate.CanSkip(owner, "main", box, frame, True))
+        gate.Observe(owner, "main", box, frame, True)
+        gate.Invalidate(owner)
+        self.assertFalse(gate.CanSkip(owner, "main", box, frame, True))
+
+
+class CvTaskTests(unittest.TestCase):
+    def MakeManager(self, gating=True):
+        self.events = []
+        clock = VirtualClock()
+        ctx = RuntimeContext(clock=clock, db=fake_database(),
+                             event_sink=lambda level, payload: self.events.append((clock.PerfCounter(), payload)))
+        ctx.cfg.dirty_roi_gating = gating
+        manager = FrameManager(ctx=ctx)
+        manager.Resize(640, 360)
+        manager.game_started = True
+        self.frame = np.zeros((360, 640, 4), np.uint8)
+        return manager
+
+    def PlayTick(self, manager, task, when, card, raw_turn=ETurn.Null):
+        manager.ctx.clock.AdvanceTo(when)
+        manager.task_registry.Round.raw_turn = raw_turn
+        task.SetFrameBuffer(self.frame)
+        task.card_handler.quality = 1.0
+        with patch.object(task.card_handler, "Update", return_value=(card, 10, [])), \
+                patch("watcher.tasks.card_played.CardName", side_effect=lambda card_id, db: str(card_id)):
+            task.Tick()
+
+    def Plays(self):
+        return [payload for _, payload in self.events if payload.get("type") in ("MyPlayed", "OpPlayed")]
+
+    def TestLeadingConfirmedPlayWaitsForTurnAndEmitsOnce(self):
+        manager = self.MakeManager()
+        manager.SetTurn(ETurn.Op)
+        task = manager.task_registry.MyPlayed
+        for tick in range(21):
+            self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
+        self.assertEqual(self.Plays(), [])
+        self.assertEqual(task.pending_card, 3)
+        manager.ctx.clock.AdvanceTo(0.45)
+        manager.SetTurn(ETurn.My)
+        for tick in range(23, 35):
+            self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
+        self.assertEqual([event["card_id"] for event in self.Plays()], [3])
+
+    def TestLeadingBufferExpiresAndNeverCrossesSides(self):
+        manager = self.MakeManager()
+        manager.SetTurn(ETurn.Op)
+        my_task, op_task = manager.task_registry.MyPlayed, manager.task_registry.OpPlayed
+        for tick in range(21):
+            self.PlayTick(manager, my_task, tick / 50, 3, ETurn.My)
+        self.PlayTick(manager, my_task, 1.1, -1)
+        self.assertEqual(my_task.pending_card, -1)
+        self.assertEqual(op_task.pending_card, -1)
+        manager.SetTurn(ETurn.My)
+        self.PlayTick(manager, my_task, 1.12, -1)
+        self.assertEqual(self.Plays(), [])
+
+    def TestLeadingBufferGapWithinTtlDoesNotEmitTheSamePlayTwice(self):
+        manager = self.MakeManager()
+        manager.SetTurn(ETurn.Op)
+        task = manager.task_registry.MyPlayed
+        for tick in range(21):
+            self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
+        for tick in range(21, 36):
+            self.PlayTick(manager, task, tick / 50, 3, ETurn.Null)
+        self.assertEqual(task.pending_card, 3)
+        self.assertTrue(task.filter.PrevSignalHasLeft())
+        manager.ctx.clock.AdvanceTo(0.72)
+        manager.SetTurn(ETurn.My)
+        for tick in range(36, 60):
+            self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
+        self.assertEqual([event["card_id"] for event in self.Plays()], [3])
+
+    def TestLeadingFlushRetainsDistinctCandidateEvidence(self):
+        manager = self.MakeManager()
+        manager.SetTurn(ETurn.Op)
+        task = manager.task_registry.MyPlayed
+        for tick in range(21):
+            self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
+        for tick in range(21, 36):
+            self.PlayTick(manager, task, tick / 50, -1, ETurn.Null)
+        for tick in range(36, 46):
+            self.PlayTick(manager, task, tick / 50, 4, ETurn.My)
+        self.assertEqual(task.pending_card, 3)
+        self.assertTrue(task.filter.HasPendingCandidate())
+        manager.ctx.clock.AdvanceTo(0.92)
+        manager.SetTurn(ETurn.My)
+        for tick in range(46, 56):
+            self.PlayTick(manager, task, tick / 50, 4, ETurn.My)
+        self.assertEqual([event["card_id"] for event in self.Plays()], [3, 4])
+        self.assertAlmostEqual(self.events[-1][0], 1.10)
+
+    def TestTrailingGraceFinishesOnlyTheExistingCandidate(self):
+        for replacement in (3, 4):
+            with self.subTest(replacement=replacement):
+                manager = self.MakeManager()
+                manager.SetTurn(ETurn.My)
+                task = manager.task_registry.MyPlayed
+                for tick in range(13):
+                    self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
+                manager.ctx.clock.AdvanceTo(0.26)
+                manager.SetTurn(ETurn.Op)
+                for tick in range(13, 40):
+                    self.PlayTick(manager, task, tick / 50, replacement, ETurn.Op)
+                expected = [3] if replacement == 3 else []
+                self.assertEqual([event["card_id"] for event in self.Plays()], expected)
+
+    def TestLeadingOnlyCandidateCannotBecomeATrailingPlay(self):
+        manager = self.MakeManager(gating=False)
+        manager.SetTurn(ETurn.My)
+        manager.ctx.clock.AdvanceTo(10.0)
+        manager.SetTurn(ETurn.Op)
+        task = manager.task_registry.MyPlayed
+        for tick in range(16):
+            self.PlayTick(manager, task, 10.0 + tick / 50, 3, ETurn.My)
+        for tick in range(16, 21):
+            self.PlayTick(manager, task, 10.0 + tick / 50, 3, ETurn.Op)
+        self.assertEqual(self.Plays(), [])
+        manager.ctx.clock.AdvanceTo(10.42)
+        manager.SetTurn(ETurn.My)
+        for tick in range(21, 31):
+            self.PlayTick(manager, task, 10.0 + tick / 50, 3, ETurn.My)
+        self.assertEqual([event["card_id"] for event in self.Plays()], [3])
+
+    def TestOwnedTrailingCandidateCompletesAcrossRawTurnBounce(self):
+        manager = self.MakeManager(gating=False)
+        manager.SetTurn(ETurn.My)
+        task = manager.task_registry.MyPlayed
+        for tick in range(13):
+            self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
+        manager.ctx.clock.AdvanceTo(0.26)
+        manager.SetTurn(ETurn.Op)
+        self.PlayTick(manager, task, 0.26, 3, ETurn.Op)
+        for tick in range(14, 21):
+            self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
+        self.assertEqual([event["card_id"] for event in self.Plays()], [3])
+        self.assertEqual(task.pending_card, -1)
+        self.PlayTick(manager, task, 1.10, -1, ETurn.Op)
+        self.assertEqual([event["card_id"] for event in self.Plays()], [3])
+
+    def TestNewLeadingCardDoesNotInheritTrailingOwnership(self):
+        manager = self.MakeManager(gating=False)
+        manager.SetTurn(ETurn.My)
+        task = manager.task_registry.MyPlayed
+        for tick in range(13):
+            self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
+        manager.ctx.clock.AdvanceTo(0.26)
+        manager.SetTurn(ETurn.Op)
+        for tick in range(13, 34):
+            self.PlayTick(manager, task, tick / 50, 4, ETurn.My)
+        self.assertEqual(self.Plays(), [])
+        self.assertEqual(task.pending_card, 4)
+        manager.ctx.clock.AdvanceTo(0.70)
+        manager.SetTurn(ETurn.My)
+        self.PlayTick(manager, task, 0.70, 4, ETurn.My)
+        self.assertEqual([event["card_id"] for event in self.Plays()], [4])
+
+    def TestIneligibleSideDoesNotRunRecognitionOrStartCandidate(self):
+        manager = self.MakeManager()
+        manager.SetTurn(ETurn.Op)
+        task = manager.task_registry.MyPlayed
+        task.SetFrameBuffer(self.frame)
+        with patch.object(task.card_handler, "Update") as update:
+            task.Tick()
+        update.assert_not_called()
+        self.assertFalse(task.filter.HasPendingCandidate())
+
+    def TestIneligibleExpirationDiscardsLeadingConfirmation(self):
+        for gating in (False, True):
+            with self.subTest(gating=gating):
+                manager = self.MakeManager(gating)
+                manager.SetTurn(ETurn.Op)
+                task = manager.task_registry.MyPlayed
+                for tick in range(40):
+                    card = 1 + tick % 2 if tick < 20 else 3
+                    self.PlayTick(manager, task, tick / 50, card, ETurn.My)
+                self.assertEqual(self.Plays(), [])
+                self.assertEqual(task.pending_card, -1)
+                self.assertAlmostEqual(task.filter._records[3].weighted_time, 0.40)
+
+                self.PlayTick(manager, task, 1.04, -1, ETurn.Op)
+                self.assertIsNone(task._detection_mode)
+                self.assertEqual(task.filter.value, 3)
+                self.assertFalse(task.filter.HasPendingCandidate())
+                self.assertEqual(self.Plays(), [])
+                self.assertEqual(task.card_id_signal, -1)
+                self.assertEqual(task.pending_card, -1)
+                self.assertIsNone(task.pending_t)
+
+    def TestNoisyFramePreservesDominantTrailingCandidate(self):
+        for own_turn, other_turn, name in ((ETurn.My, ETurn.Op, "MyPlayed"),
+                                           (ETurn.Op, ETurn.My, "OpPlayed")):
+            with self.subTest(side=name):
+                manager = self.MakeManager()
+                manager.SetTurn(own_turn)
+                task = getattr(manager.task_registry, name)
+                for tick in range(17):
+                    self.PlayTick(manager, task, tick / 50, 3, own_turn)
+                self.PlayTick(manager, task, 0.34, 4, own_turn)
+                self.assertEqual(self.Plays(), [])
+                manager.ctx.clock.AdvanceTo(0.36)
+                manager.SetTurn(other_turn)
+                self.assertEqual(task._TrailingCandidate(), 3)
+                for tick in range(18, 24):
+                    self.PlayTick(manager, task, tick / 50, 3, other_turn)
+                self.assertEqual([(event["type"], event["card_id"]) for event in self.Plays()], [(name, 3)])
+                self.assertEqual(task.pending_card, -1)
+                self.assertEqual(task.filter.DominantCandidate(), -1)
+                self.assertEqual(task._candidate_turn_epochs, {})
+
+    def TestPositiveCardAlwaysReevaluatesLocalPatchOutsideSampleGrid(self):
+        manager = self.MakeManager()
+        manager.SetTurn(ETurn.My)
+        task = manager.task_registry.MyPlayed
+        task.SetFrameBuffer(self.frame)
+        task.card_handler.quality = 1.0
+        with patch.object(task.card_handler, "Update", return_value=(3, 10, [])) as update, \
+                patch("watcher.tasks.card_played.CardName", return_value="card"):
+            for tick in range(30):
+                manager.ctx.clock.AdvanceTo(tick / 50)
+                self.frame[150, 80, 0] = tick
+                task.Tick()
+        self.assertEqual(update.call_count, 30)
+
+    def TestNegativeGatingOnOffPreservesConfirmationTimeline(self):
+        timelines, evaluations = [], []
+        for gating in (False, True):
+            manager = self.MakeManager(gating)
+            manager.SetTurn(ETurn.My)
+            task = manager.task_registry.MyPlayed
+            task.card_handler.quality = 1.0
+            def detect(*args):
+                return (3, 10, []) if self.frame[0, 0, 0] else (-1, 100, [])
+            with patch.object(task.card_handler, "Update", side_effect=detect) as update, \
+                    patch("watcher.tasks.card_played.CardName", return_value="card"):
+                for tick in range(60):
+                    manager.ctx.clock.AdvanceTo(tick / 50)
+                    self.frame[:] = 255 if tick >= 20 else 0
+                    task.SetFrameBuffer(self.frame)
+                    manager.dirty_gate.Prepare(self.frame, [task])
+                    task.Tick()
+            timelines.append([(time, payload) for time, payload in self.events if payload.get("type") == "MyPlayed"])
+            evaluations.append(update.call_count)
+        self.assertEqual(timelines[0], timelines[1])
+        self.assertLess(evaluations[1], evaluations[0])
+
+    def TestFallbackScansFiveHzBothPositionsAndStopsWhenKnown(self):
+        manager = self.MakeManager()
+        task = manager.task_registry.AllCharacters
+        task.SetRegionType(ERegionType.CharInGame)
+        task.SetFrameBuffer(self.frame)
+        calls = []
+        def recognize(handlers, frame, db, observed_costs=None):
+            calls.append([handler.crop_box.top for handler in handlers])
+            results = []
+            for index, handler in enumerate(handlers):
+                handler.quality = 1.0
+                results.append((index // 2, 10 if index % 2 else 20, []))
+            return results
+        with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch", side_effect=recognize), \
+                patch("watcher.tasks.characters.ChracterName", side_effect=lambda card, db: str(card)):
+            for tick in range(51):
+                manager.ctx.clock.AdvanceTo(tick / 50)
+                task.Tick()
+        self.assertEqual(len(calls), 4)
+        self.assertTrue(all(len(boxes) == 12 for boxes in calls))
+        self.assertNotEqual(calls[0][0], calls[0][1])
+        self.assertEqual([single.card_id for single in task.tasks], list(range(6)))
+        emitted = [payload for _, payload in self.events if payload.get("type") in ("MyCharacters", "OpCharacters")]
+        self.assertEqual([event["type"] for event in emitted], ["MyCharacters", "OpCharacters"])
+        self.assertEqual(emitted[1]["cards"], list(range(6)))
+        self.assertFalse(any(payload.get("type") == "ActiveIndices" for _, payload in self.events))
+
+    def TestFallbackRequiresStartedMatchAndRejectsDefeatedWash(self):
+        manager = self.MakeManager()
+        task = manager.task_registry.AllCharacters
+        task.SetRegionType(ERegionType.CharInGame)
+        task.SetFrameBuffer(self.frame)
+        manager.game_started = False
+        with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch") as update:
+            task.Tick()
+        update.assert_not_called()
+        manager.game_started = True
+        self.frame[:, :, :3] = (20, 20, 220)
+        with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch", return_value=[]) as update:
+            for tick in range(5):
+                manager.ctx.clock.AdvanceTo(tick * 0.2)
+                task.Tick()
+        self.assertTrue(all(not call.args[0] for call in update.call_args_list))
+        self.assertTrue(all(single.card_id == -1 for single in task.tasks))
+
+    def TestFallbackUsesLatestResizeAfterVsFrameStopsUpdating(self):
+        manager = self.MakeManager()
+        task = manager.task_registry.AllCharacters
+        task.SetFrameBuffer(self.frame)
+        self.assertEqual(task.region, ERegionType.CharVS)
+        manager.state = manager.states[EGameState.StartingHand.value]
+        self.assertNotIn(task, manager.state.CollectTasks())
+        width, height = 1280, 800
+        manager.Resize(width, height)
+        self.assertEqual(task.frame_buffer.shape[:2], (360, 640))
+        manager.states[EGameState.ActionPhase.value].OnEnter(EGameState.StartingHand)
+
+        ratio = manager.ctx.regions.GetRatioType(width, height)
+        region = manager.ctx.regions[ratio][ERegionType.CharInGame]
+        left, top = round(width * region[0]), round(height * region[1])
+        card_width, card_height = round(width * region[2]), round(height * region[3])
+        box = task.tasks[0].crop_box
+        self.assertEqual((box.left, box.top, box.right, box.bottom),
+                         (left, top, left + card_width, top + card_height))
+        self.assertEqual(task.tasks[3].crop_box.bottom, height - top)
+        task.SetFrameBuffer(np.zeros((height, width, 4), np.uint8))
+        with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch", return_value=[]) as update:
+            task.Tick()
+        self.assertEqual(len(update.call_args.args[0]), 12)
+        self.assertEqual(update.call_args.args[0][0].crop_box.top, top)
+
+    def TestDeckPositiveFramesKeepEveryTimestampAndSourceChangesInvalidate(self):
+        manager = self.MakeManager()
+        task = manager.task_registry.CardFlow
+        task.SetFrameBuffer(self.frame)
+        manager.my_card_back = np.arange(16, dtype=np.uint8).reshape(4, 4)
+        with patch("watcher.tasks.card_flow.cv2.matchTemplate", return_value=np.ones((1, 1))) as match:
+            for tick in range(8):
+                manager.ctx.clock.AdvanceTo(tick / 50)
+                manager.dirty_gate.Prepare(self.frame, [task])
+                task._DetectDeck(False)
+        self.assertEqual(match.call_count, 8)
+        self.assertEqual(list(task.my_deck_queue), [tick / 50 for tick in range(8)])
+        task.InvalidateDirtyCache()
+        with patch("watcher.tasks.card_flow.cv2.matchTemplate", return_value=np.zeros((1, 1))) as match:
+            task._DetectDeck(False)
+            task._DetectDeck(False)
+            self.assertEqual(match.call_count, 1)
+            manager.my_card_back = manager.my_card_back.copy()
+            task._DetectDeck(False)
+            self.assertEqual(match.call_count, 2)
+            manager.my_card_back = np.zeros((0,))
+            task._DetectDeck(False)
+            self.assertEqual(match.call_count, 2)
+
+    def TestRoundIdleSchedulerKeepsPendingRoundAndTurnAtFullRate(self):
+        manager = self.MakeManager(gating=False)
+        manager.state = manager.states[EGameState.ActionPhase.value]
+        task = manager.task_registry.Round
+        task.SetFrameBuffer(self.frame)
+        with patch.object(task, "TickTurn") as turn, \
+                patch.object(task, "DetectCurrentRound", return_value=-1) as detect:
+            for when in (0, 0.02, 0.04, 0.06):
+                manager.ctx.clock.AdvanceTo(when)
+                task.Tick()
+            self.assertEqual(turn.call_count, 4)
+            self.assertEqual(detect.call_count, 2)
+            task.filter.Filter(2)
+            for when in (0.08, 0.10, 0.12):
+                manager.ctx.clock.AdvanceTo(when)
+                task.Tick()
+            self.assertEqual(turn.call_count, 7)
+            self.assertEqual(detect.call_count, 5)
+
+    def TestRoundPrecedesBothPlayedTasksAndResetInvalidatesCache(self):
+        manager = self.MakeManager()
+        tasks = manager.states[EGameState.ActionPhase.value].CollectTasks()
+        self.assertLess(tasks.index(manager.task_registry.Round), tasks.index(manager.task_registry.MyPlayed))
+        self.assertLess(tasks.index(manager.task_registry.Round), tasks.index(manager.task_registry.OpPlayed))
+        task = manager.task_registry.MyPlayed
+        task.SetFrameBuffer(self.frame)
+        box = task.card_handler.crop_box
+        task.ObserveRegion("main", box, True)
+        self.assertTrue(task.CanSkip("main", box))
+        task.Reset()
+        self.assertFalse(task.CanSkip("main", box))
+        task.ObserveRegion("main", box, True)
+        manager.Resize(640, 360)
+        self.assertFalse(task.CanSkip("main", box))
+
+    def TestLeadingPlayCannotBecomeAnOpponentPlay(self):
+        manager = self.MakeManager()
+        manager.SetTurn(ETurn.Op)
+        my_task, op_task = manager.task_registry.MyPlayed, manager.task_registry.OpPlayed
+        for tick in range(21):
+            self.PlayTick(manager, my_task, tick / 50, 3, ETurn.My)
+            self.PlayTick(manager, op_task, tick / 50, 4, ETurn.My)
+        self.assertEqual([(event["type"], event["card_id"]) for event in self.Plays()], [("OpPlayed", 4)])
+        manager.ctx.clock.AdvanceTo(0.42)
+        manager.SetTurn(ETurn.My)
+        self.PlayTick(manager, my_task, 0.42, 3, ETurn.My)
+        self.assertEqual([(event["type"], event["card_id"]) for event in self.Plays()],
+                         [("OpPlayed", 4), ("MyPlayed", 3)])
+
+    def TestLivingFallbackAcrossFiveActualAspectRatios(self):
+        fixtures = [
+            ("Snipaste_2024-09-21_19-17-54.png", [46, 74, 48, 4, 20, 25]),
+            ("Snipaste_2024-09-21_21-27-38.png", [46, 74, 48, 4, 20, 25]),
+            ("Snipaste_2024-08-03_15-29-56.png", [90, 89, 88, 4, 20, 25]),
+            ("Snipaste_2024-08-03_15-42-01.png", [90, 89, 88, 4, 20, 25]),
+            ("Snipaste_2024-09-21_21-42-49.png", [46, 74, 48, 4, 20, 25]),
+        ]
+        source = REPO / "cards/testcases/media/frames"
+        if not all((source / name).is_file() for name, _ in fixtures):
+            self.skipTest("Private multi-ratio character fixtures are unavailable")
+        ctx = RuntimeContext(clock=VirtualClock(), event_sink=lambda *args: None)
+        manager = FrameManager(ctx=ctx)
+        manager.game_started = True
+        for name, expected in fixtures:
+            with self.subTest(frame=name):
+                frame = cv2.cvtColor(cv2.imread(str(source / name)), cv2.COLOR_BGR2BGRA)
+                manager.Resize(frame.shape[1], frame.shape[0])
+                task = manager.task_registry.AllCharacters
+                task.Reset()
+                task.SetFrameBuffer(frame)
+                task.SetRegionType(ERegionType.CharInGame)
+                for when in (0.0, 0.2, 0.4, 0.6):
+                    ctx.clock.AdvanceTo(when)
+                    task.Tick()
+                self.assertEqual([slot.card_id for slot in task.tasks], expected)
+
+
+if __name__ == "__main__":
+    loader = unittest.TestLoader()
+    loader.testMethodPrefix = "Test"
+    unittest.main(testLoader=loader, verbosity=2)

@@ -4,7 +4,7 @@ from ..enums import EAnnType, ECtrlType, EGamePhase, ERegionType
 from ..config import override
 from ..feature import CropBox, ExtractFeature_Control_Grayed
 from ..image_io import SaveImage
-from ..stream_filter import StreamFilter
+from ..stream_filter import DEFAULT_PROFILE, StreamFilter
 
 import numpy as np
 import cv2
@@ -18,10 +18,12 @@ class GamePhaseTask(TaskBase):
 
     @override
     def Reset(self):
-        self.filter = StreamFilter(ctx=self.ctx, null_val=EGamePhase.Null)
+        self.InvalidateDirtyCache()
+        self.filter = StreamFilter(ctx=self.ctx, null_val=EGamePhase.Null, **DEFAULT_PROFILE)
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
+        self.InvalidateDirtyCache()
         box    = self.ctx.regions[ratio_type][ERegionType.Phase]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
@@ -32,7 +34,11 @@ class GamePhaseTask(TaskBase):
 
     @override
     def Tick(self):
-        res, dist = self.DetectGamePhase()
+        if self.CanSkip("main", self.crop_box):
+            res, dist = EGamePhase.Null, 100
+        else:
+            res, dist = self.DetectGamePhase()
+            self.ObserveRegion("main", self.crop_box, res == EGamePhase.Null)
         res = self.filter.Filter(res, dist)
 
         self.phase_signal = res
@@ -67,7 +73,9 @@ class GamePhaseTask(TaskBase):
         feature = ExtractFeature_Control_Grayed(content, ctx=self.ctx)
         ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
         ctrl_id, dist = ctrl_ids[0], dists[0]
-        if dist > self.ctx.cfg.strict_threshold:
+        # Small text rasterization needs the normal gate and an unambiguous match.
+        ambiguous = dist > self.ctx.cfg.strict_threshold and dists[1] - dist <= 5
+        if dist > self.ctx.cfg.threshold or ambiguous:
             res = EGamePhase.Null
         elif ECtrlType.IsPhaseAction(ctrl_id):
             res = EGamePhase.Action

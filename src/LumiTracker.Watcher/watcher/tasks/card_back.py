@@ -4,7 +4,7 @@ from ..enums import EGameEvent, ERegionType, ECtrlType
 from ..config import override
 from ..feature import CropBox, ExtractFeature_Control_Single, HashToFeature, FeatureDistance, ImageHash
 from ..image_io import SaveImage
-from ..stream_filter import StreamFilter
+from ..stream_filter import StreamFilter, DEFAULT_PROFILE
 
 import numpy as np
 import os
@@ -20,10 +20,12 @@ class CardBackTask(TaskBase):
 
     @override
     def Reset(self):
-        self.filter = StreamFilter(ctx=self.ctx, null_val=False)
+        self.InvalidateDirtyCache()
+        self.filter = StreamFilter(ctx=self.ctx, null_val=False, **DEFAULT_PROFILE)
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
+        self.InvalidateDirtyCache()
         box    = self.ctx.regions[ratio_type][ERegionType.History]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
@@ -46,6 +48,9 @@ class CardBackTask(TaskBase):
 
     @override
     def Tick(self):
+        if self.CanSkip("main", self.history_box):
+            self.filter.Filter(False)
+            return
         buffer = self.frame_buffer[
             self.history_box.top  : self.history_box.bottom, 
             self.history_box.left : self.history_box.right
@@ -54,6 +59,7 @@ class CardBackTask(TaskBase):
         feature = ExtractFeature_Control_Single(buffer, ctx=self.ctx)
         dist = FeatureDistance(feature, self.history_feature)
         detected = (dist <= self.ctx.cfg.strict_threshold)
+        self.ObserveRegion("main", self.history_box, not detected)
         # self.ctx.LogDebug(turn=f"{detected}", dist=dist)
         detected = self.filter.Filter(detected, dist)
 
@@ -79,3 +85,6 @@ class CardBackTask(TaskBase):
             if self.ctx.cfg.DEBUG_SAVE:
                 SaveImage(my_card_back, os.path.join(self.ctx.cfg.debug_dir, "save", f"my_card_back.png"), remove_alpha=True)
                 SaveImage(op_card_back, os.path.join(self.ctx.cfg.debug_dir, "save", f"op_card_back.png"), remove_alpha=True)
+
+    def DirtyRegions(self):
+        return [("main", getattr(self, "history_box", None))]

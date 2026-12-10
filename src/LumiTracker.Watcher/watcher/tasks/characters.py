@@ -5,7 +5,7 @@ from ..enums import EAnnType, ECtrlType, EGameEvent, ERegionType
 from ..config import override
 from ..feature import CropBox, CharacterCardHandler, ChracterName
 from ..image_io import SaveImage
-from ..stream_filter import StreamFilter
+from ..stream_filter import CHAR_IN_GAME_FALLBACK_PROFILE, DEFAULT_PROFILE, FAST_PROFILE, StreamFilter
 
 import numpy as np
 import os
@@ -17,6 +17,7 @@ class SingleCharacterTask(TaskBase):
         self.parent        = parent
         self.index         = index
         self.handler       = CharacterCardHandler(ctx=self.ctx)
+        self.fallback_handlers = [CharacterCardHandler(ctx=self.ctx, kind="char_ingame") for _ in range(2)]
         # init when parent resize
         self.crop_box      = None   
         self.border_box    = None
@@ -25,12 +26,15 @@ class SingleCharacterTask(TaskBase):
 
     @override
     def Reset(self):
+        self.InvalidateDirtyCache()
         # VS
         self.card_id = -1
-        self.filter  = StreamFilter(ctx=self.ctx, null_val=-1)
+        self.filter  = StreamFilter(ctx=self.ctx, null_val=-1, **DEFAULT_PROFILE)
+        self.fallback_filter = StreamFilter(ctx=self.ctx, null_val=-1, **CHAR_IN_GAME_FALLBACK_PROFILE)
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
+        self.InvalidateDirtyCache()
         # Should resized by parent
         raise NotImplementedError()
 
@@ -40,12 +44,8 @@ class SingleCharacterTask(TaskBase):
         raise NotImplementedError()
 
     def TickVS(self):
-        buffer = self.frame_buffer[
-            self.crop_box.top  : self.crop_box.bottom, 
-            self.crop_box.left : self.crop_box.right
-        ]
-        card_id, dist, dists = self.handler.Update(buffer, self.db)
-        card_id = self.filter.Filter(card_id, dist=dist)
+        card_id, dist, dists = self.handler.Update(self.frame_buffer, self.db)
+        card_id = self.filter.Filter(card_id, dist=dist, quality=self.handler.quality)
         if card_id >= 0:
             self.card_id = card_id
 
@@ -82,20 +82,26 @@ class AllCharactersTask(TaskBase):
 
     @override
     def Reset(self):
+        self.InvalidateDirtyCache()
         self.my_active = -1
         self.op_active = -1
-        # Tune the parameters to make it trigger faster
-        self.my_active_filter = StreamFilter(ctx=self.ctx, null_val=-1, window_size=10, valid_count=1, window_min_count=6)
-        self.op_active_filter = StreamFilter(ctx=self.ctx, null_val=-1, window_size=10, valid_count=1, window_min_count=6)
+        self.my_emitted = False
+        self.op_emitted = False
+        self._last_fallback_scan = None
+        self.my_active_filter = StreamFilter(ctx=self.ctx, null_val=-1, **FAST_PROFILE)
+        self.op_active_filter = StreamFilter(ctx=self.ctx, null_val=-1, **FAST_PROFILE)
         for i in range(6):
             self.tasks[i].Reset()
         self.SetRegionType(ERegionType.CharVS)
 
     def SetRegionType(self, region):
+        self.InvalidateDirtyCache()
         self.region = region
-        if self.frame_buffer is not None:
-            height = self.frame_buffer.shape[0]
-            width  = self.frame_buffer.shape[1]
+        if hasattr(self, "_resize_size"):
+            width, height = self._resize_size
+            self.OnResize(width, height, self.ctx.regions.GetRatioType(width, height))
+        elif self.frame_buffer is not None:
+            height, width = self.frame_buffer.shape[:2]
             self.OnResize(width, height, self.ctx.regions.GetRatioType(width, height))
 
     @override
@@ -106,6 +112,8 @@ class AllCharactersTask(TaskBase):
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
+        self.InvalidateDirtyCache()
+        self._resize_size = (client_width, client_height)
         box          = self.ctx.regions[ratio_type][self.region]
         left         = round(client_width  * box[0])
         top          = round(client_height * box[1])
@@ -117,8 +125,6 @@ class AllCharactersTask(TaskBase):
         marginInGame = round(client_width  * box[1])
         deltaY       = round(client_height * box[2])
         for i in range(6):
-            self.tasks[i].handler.OnResize(CropBox(0, 0, width, height))
-
             offsetX = 0
             offsetY = 0
             border_offsetY = 0
@@ -159,6 +165,7 @@ class AllCharactersTask(TaskBase):
                 )
 
             self.tasks[i].crop_box = crop_box
+            self.tasks[i].handler.OnResize(crop_box)
             self.tasks[i].border_box = border_box
 
     @override
@@ -166,42 +173,83 @@ class AllCharactersTask(TaskBase):
         if self.region == ERegionType.CharVS:
             self.TickVS()
         elif self.region == ERegionType.CharInGame:
-            pass
-            # TODO: temporarily disable this
-            # self.TickInGame()
+            self.TickFallback()
         else:
             raise NotImplementedError()
 
     def TickVS(self):
-        my_ctx = [0, 0] # prev, cur
-        op_ctx = [0, 0]
-        for i in range(6):
-            task = self.tasks[i]
-            ctx = my_ctx if i < 3 else op_ctx
-            if task.card_id >= 0:
-                ctx[0] += 1
-                continue
+        unknown = [task for task in self.tasks if task.card_id < 0]
+        handlers = [task.handler for task in unknown]
+        results = CharacterCardHandler.UpdateBatch(handlers, self.frame_buffer, self.db) if handlers else []
+        for task, (card_id, dist, _) in zip(unknown, results):
+            signal = task.filter.Filter(card_id, dist=dist, quality=task.handler.quality)
+            if signal >= 0:
+                task.card_id = signal
+        self._EmitCompletedCharacters()
 
-            task.TickVS()
-
-            if task.card_id >= 0:
-                ctx[1] += 1
-
+    def _EmitCompletedCharacters(self):
         cards = [task.card_id for task in self.tasks]
-        my_sum = sum(my_ctx)
-        if my_ctx[1] > 0 and my_sum == 3:
+        my_sum = sum(card >= 0 for card in cards[:3])
+        op_sum = sum(card >= 0 for card in cards[3:])
+        if op_sum == 3:
+            self.fm.op_characters = cards[3:]
+        if not self.my_emitted and my_sum == 3:
             self.ctx.EmitEvent(EGameEvent.MyCharacters,
                 cards=cards[:3],
                 names=[ChracterName(card_id, self.db) for card_id in cards[:3]],
                 )
+            self.my_emitted = True
 
-        op_sum = sum(op_ctx)
-        if my_sum == 3 and op_ctx[1] > 0 and op_sum == 3:
+        if not self.op_emitted and my_sum == 3 and op_sum == 3:
             self.ctx.EmitEvent(EGameEvent.OpCharacters,
                 cards=cards,
                 names=[ChracterName(card_id, self.db) for card_id in cards[3:]],
                 )
-            self.fm.op_characters = cards[3:]
+            self.op_emitted = True
+
+    def TickFallback(self):
+        unknown = [task for task in self.tasks if task.card_id < 0]
+        if not unknown or not self.fm.game_started:
+            return
+        now = self.ctx.clock.PerfCounter()
+        if self._last_fallback_scan is not None:
+            elapsed = now - self._last_fallback_scan
+            if 0 <= elapsed < 0.20 - 1e-12:
+                return
+            if elapsed < 0:
+                for task in unknown:
+                    task.fallback_filter.Reset()
+        self._last_fallback_scan = now
+        height, width = self.frame_buffer.shape[:2]
+        frame_box = CropBox(0, 0, width, height)
+        handlers, owners = [], []
+        for task in unknown:
+            for handler, dy in zip(task.fallback_handlers, (0, task.active_deltaY)):
+                box = task.crop_box
+                shifted = CropBox(box.left, box.top + dy, box.right, box.bottom + dy)
+                if not shifted.Inside(frame_box) or self._IsDefeated(shifted):
+                    continue
+                handler.OnResize(shifted)
+                handlers.append(handler)
+                owners.append(task)
+        results = CharacterCardHandler.UpdateBatch(handlers, self.frame_buffer, self.db) if handlers else []
+        best = {}
+        for task, handler, result in zip(owners, handlers, results):
+            card_id, dist, _ = result
+            if card_id >= 0 and (task not in best or dist < best[task][1]):
+                best[task] = (card_id, dist, handler.quality)
+        for task in unknown:
+            card_id, dist, quality = best.get(task, (-1, 100, None))
+            signal = task.fallback_filter.Filter(card_id, dist=dist, quality=quality)
+            if signal >= 0:
+                task.card_id = signal
+        self._EmitCompletedCharacters()
+
+    def _IsDefeated(self, box):
+        pixels = self.frame_buffer[box.top:box.bottom:4, box.left:box.right:4, :3].astype(np.float32)
+        blue, green, red = pixels[:, :, 0], pixels[:, :, 1], pixels[:, :, 2]
+        washed = (red > 110) & (red > 1.4 * green) & (red > 1.4 * blue)
+        return np.mean(washed) > 0.80
 
     def TickInGameForPlayer(self, active_filter : StreamFilter):
         is_op = (active_filter == self.op_active_filter)

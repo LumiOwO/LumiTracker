@@ -1,0 +1,445 @@
+"""Shared deterministic Lab descriptors and exact card matching."""
+
+from dataclasses import dataclass
+from functools import lru_cache
+import math
+
+import cv2
+import numpy as np
+
+
+DESCRIPTOR_VERSION = 1
+L1_SIZE = (16, 24)
+L2_SIZE = (48, 72)
+SHIFT_RADIUS = 4
+SAFE_BOXES = {
+    "action": (0.09, 0.07, 0.91, 0.92),
+    "char": (0.10, 0.08, 0.90, 0.90),
+    "char_ingame": (0.10, 0.08, 0.90, 0.90),
+}
+
+
+def descriptor_metadata():
+    return {
+        "descriptor_version": DESCRIPTOR_VERSION,
+        "l1_size": list(L1_SIZE),
+        "l2_size": list(L2_SIZE),
+        "safe_boxes": {kind: list(box) for kind, box in SAFE_BOXES.items()},
+        "overlay_exclusions": {
+            "action": [[0.0, 0.0, 0.30, 0.24], [0.72, 0.0, 1.0, 0.22]],
+            "char": [[0.0, 0.0, 0.30, 0.25]],
+            "char_ingame": [[0.0, 0.0, 0.28, 0.68], [0.84, 0.0, 1.0, 1.0],
+                            [0.0, 0.84, 1.0, 1.0]],
+        },
+        "luminance_weight": 0.60,
+        "chroma_weight": 0.40,
+        "chroma_floor": 80.0,
+        "shift_radius": SHIFT_RADIUS,
+    }
+
+
+@lru_cache(maxsize=None)
+def safe_mask(kind="action", size=L2_SIZE):
+    width, height = size
+    x0, y0, x1, y1 = SAFE_BOXES[kind]
+    xs = x0 + (np.arange(width) + 0.5) / width * (x1 - x0)
+    ys = y0 + (np.arange(height) + 0.5) / height * (y1 - y0)
+    xx, yy = np.meshgrid(xs, ys)
+    if kind == "action":
+        mask = ~(((xx < 0.30) & (yy < 0.24)) | ((xx > 0.72) & (yy < 0.22)))
+    elif kind == "char_ingame":
+        mask = ~(((xx < 0.28) & (yy < 0.68)) | (xx > 0.84) | (yy > 0.84))
+    else:
+        mask = ~((xx < 0.30) & (yy < 0.25))
+    mask.setflags(write=False)
+    return mask
+
+
+def _image_and_bounds(image, kind):
+    if image is None or image.ndim != 3 or image.shape[2] < 3 or min(image.shape[:2]) < 2:
+        return None, None
+    if image.dtype != np.uint8:
+        if not np.isfinite(image).all():
+            return None, None
+        image = np.clip(image, 0, 255).astype(np.uint8)
+    height, width = image.shape[:2]
+    x0, y0, x1, y1 = SAFE_BOXES[kind]
+    left, top = round(x0 * width), round(y0 * height)
+    right, bottom = round(x1 * width), round(y1 * height)
+    if right <= left or bottom <= top:
+        return None, None
+    return image[:, :, :3], (left, top, right, bottom)
+
+
+def extract_l1(image, kind="action"):
+    mask = safe_mask(kind, L1_SIZE)
+    result = np.zeros(int(mask.sum()) * 3, dtype=np.float32)
+    image, bounds = _image_and_bounds(image, kind)
+    if bounds is None:
+        return result
+    left, top, right, bottom = bounds
+    roi = image[top:bottom, left:right]
+    sy, sx = max(1, roi.shape[0] // 48), max(1, roi.shape[1] // 32)
+    bgr = cv2.resize(roi[::sy, ::sx], L1_SIZE, interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)[mask]
+    luminance = lab[:, 0] - lab[:, 0].mean()
+    luminance_norm = np.linalg.norm(luminance)
+    if luminance_norm > 1e-2:
+        luminance /= luminance_norm + 1e-4
+    else:
+        luminance.fill(0)
+    chroma = (lab[:, 1:] - 128.0).ravel()
+    chroma /= np.linalg.norm(chroma) + 80.0
+    count = len(luminance)
+    result[:count] = math.sqrt(0.60) * luminance
+    result[count:] = math.sqrt(0.40) * chroma
+    norm = np.linalg.norm(result)
+    if not np.isfinite(norm) or norm < 1e-3:
+        result.fill(0)
+    else:
+        result /= norm
+    return result
+
+
+def extract_l2(image, kind="action"):
+    image, bounds = _image_and_bounds(image, kind)
+    if bounds is None:
+        return np.zeros((L2_SIZE[1], L2_SIZE[0], 3), dtype=np.uint8)
+    left, top, right, bottom = bounds
+    bgr = cv2.resize(image[top:bottom, left:right], L2_SIZE, interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+
+
+def extract_search(image, kind="action"):
+    image, bounds = _image_and_bounds(image, kind)
+    if bounds is None:
+        return None
+    left, top, right, bottom = bounds
+    pad_x = max(1, round((right - left) * SHIFT_RADIUS / L2_SIZE[0]))
+    pad_y = max(1, round((bottom - top) * SHIFT_RADIUS / L2_SIZE[1]))
+    height, width = image.shape[:2]
+    x0, y0 = left - pad_x, top - pad_y
+    x1, y1 = right + pad_x, bottom + pad_y
+    roi = image[max(y0, 0):min(y1, height), max(x0, 0):min(x1, width)]
+    if y0 < 0 or x0 < 0 or y1 > height or x1 > width:
+        roi = cv2.copyMakeBorder(roi, max(-y0, 0), max(y1 - height, 0),
+                                 max(-x0, 0), max(x1 - width, 0), cv2.BORDER_REPLICATE)
+    bgr = cv2.resize(roi, (L2_SIZE[0] + 2 * SHIFT_RADIUS, L2_SIZE[1] + 2 * SHIFT_RADIUS),
+                     interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+
+
+def _similarity(query, template):
+    query = np.asarray(query, dtype=np.float32)
+    template = np.asarray(template, dtype=np.float32)
+    if not len(query) or not np.isfinite(query).all() or not np.isfinite(template).all():
+        return -1.0
+    ql = query[:, 0] - query[:, 0].mean()
+    tl = template[:, 0] - template[:, 0].mean()
+    luminance = 0.0
+    if np.std(ql) >= 2.0 and np.std(tl) >= 2.0:
+        luminance = float(np.dot(ql, tl) / (np.linalg.norm(ql) * np.linalg.norm(tl)))
+    qa = (query[:, 1:] - 128.0).ravel()
+    ta = (template[:, 1:] - 128.0).ravel()
+    chroma = float(np.dot(qa, ta) / (np.linalg.norm(qa) * np.linalg.norm(ta) + 80.0))
+    return float(np.clip(0.60 * luminance + 0.40 * chroma, -1.0, 1.0))
+
+
+def score_patch(aligned_lab, template_lab, patch, mask=None):
+    x0, y0, x1, y1 = patch
+    if mask is None:
+        mask = np.ones(template_lab.shape[:2], dtype=bool)
+    valid = mask[y0:y1, x0:x1]
+    query = aligned_lab[y0:y1, x0:x1][valid].astype(np.float32)
+    template = template_lab[y0:y1, x0:x1][valid].astype(np.float32)
+    if not len(query) or not np.isfinite(query).all() or not np.isfinite(template).all():
+        return -1.0
+    ql = query[:, 0] - query[:, 0].mean()
+    tl = template[:, 0] - template[:, 0].mean()
+    luminance = 0.0
+    if np.std(ql) >= 2.0 and np.std(tl) >= 2.0:
+        luminance = float(np.dot(ql, tl) / (np.linalg.norm(ql) * np.linalg.norm(tl)))
+    qa = query[:, 1:].mean(axis=0) - 128.0
+    ta = template[:, 1:].mean(axis=0) - 128.0
+    chroma = float(np.dot(qa, ta) / (np.linalg.norm(qa) * np.linalg.norm(ta) + 1.0))
+    return float(np.clip(0.60 * luminance + 0.40 * chroma, -1.0, 1.0))
+
+
+@lru_cache(maxsize=None)
+def _alignment_mask(kind):
+    mask = cv2.erode(safe_mask(kind).astype(np.uint8),
+                     np.ones((2 * SHIFT_RADIUS + 1, 2 * SHIFT_RADIUS + 1), np.uint8),
+                     borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    mask.setflags(write=False)
+    return mask
+
+
+class PreparedTemplate:
+    def __init__(self, template, kind, template_mask=None):
+        self.kind = kind
+        self.mask = safe_mask(kind) if template_mask is None else template_mask
+        self.align_mask = _alignment_mask(kind) if template_mask is None else cv2.erode(
+            (self.mask & safe_mask(kind)).astype(np.uint8), np.ones((9, 9), np.uint8),
+            borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        self.luminance = np.ascontiguousarray(template[:, :, 0], dtype=np.float32)
+        self.nonflat = np.std(self.luminance[self.align_mask != 0]) >= 2.0
+        self.align_weights = self.align_mask.astype(np.float32)
+        self.align_count = max(float(self.align_weights.sum()), 1.0)
+        centered = (self.luminance - (self.luminance * self.align_weights).sum() / self.align_count) * self.align_weights
+        self.align_template = centered / max(float(np.linalg.norm(centered)), 1e-6)
+        self.blocks = template.reshape(6, 12, 4, 12, 3).transpose(0, 2, 1, 3, 4).reshape(24, 144, 3).astype(np.float32)
+        self.statistics = {}
+
+    def Statistics(self, dx, dy):
+        key = (dx, dy)
+        if key not in self.statistics:
+            query = _query_mask(self.kind, dx, dy)
+            mask = self.mask & query
+            valid = mask.reshape(6, 12, 4, 12).transpose(0, 2, 1, 3).reshape(24, 144).astype(np.float32)
+            counts = valid.sum(axis=1)
+            safe_counts = np.maximum(counts, 1)
+            tl = self.blocks[:, :, 0]
+            tl = (tl - (tl * valid).sum(axis=1)[:, None] / safe_counts[:, None]) * valid
+            ta = (self.blocks[:, :, 1:] - 128.0) * valid[:, :, None]
+            if len(self.statistics) >= 4:
+                self.statistics.pop(next(iter(self.statistics)))
+            self.statistics[key] = (valid, counts >= 72, safe_counts, tl,
+                                     (tl * tl).sum(axis=1), ta, (ta * ta).sum(axis=(1, 2)))
+        return self.statistics[key]
+
+
+@lru_cache(maxsize=None)
+def _query_mask(kind, dx, dy):
+    mask = np.pad(safe_mask(kind), SHIFT_RADIUS, constant_values=False)
+    mask = mask[SHIFT_RADIUS + dy:SHIFT_RADIUS + dy + 72,
+                SHIFT_RADIUS + dx:SHIFT_RADIUS + dx + 48]
+    mask.setflags(write=False)
+    return mask
+
+
+def score_l2(search_lab, template_lab, kind="action", template_mask=None, prepared=None, alignment_cache=None):
+    if search_lab is None or not np.isfinite(search_lab).all() or not np.isfinite(template_lab).all():
+        return -1.0, None, (0, 0)
+    height, width = template_lab.shape[:2]
+    if search_lab.shape[0] < height or search_lab.shape[1] < width:
+        return -1.0, None, (0, 0)
+    prepared = PreparedTemplate(template_lab, kind, template_mask) if prepared is None else prepared
+    if not prepared.nonflat:
+        return -1.0, None, (0, 0)
+    alignment_cache = {} if alignment_cache is None else alignment_cache
+    key = id(prepared.align_mask)
+    if key not in alignment_cache:
+        search_l = search_lab[:, :, 0].astype(np.float32)
+        sums = cv2.matchTemplate(search_l, prepared.align_weights, cv2.TM_CCORR)
+        squares = cv2.matchTemplate(search_l * search_l, prepared.align_weights, cv2.TM_CCORR)
+        norms = np.sqrt(np.maximum(squares - sums * sums / prepared.align_count, 0.0))
+        alignment_cache[key] = (search_l, norms)
+    search_l, norms = alignment_cache[key]
+    numerator = cv2.matchTemplate(search_l, prepared.align_template, cv2.TM_CCORR)
+    scores = np.divide(numerator, norms, out=np.full_like(numerator, -1.0), where=norms > 0)
+    scores = np.where(np.isfinite(scores), scores, -1.0)
+    y, x = np.unravel_index(int(np.argmax(scores)), scores.shape)
+    if scores[y, x] <= -1.0:
+        return -1.0, None, (0, 0)
+    aligned = search_lab[y:y + height, x:x + width]
+    offset_x = x - (search_lab.shape[1] - width) // 2
+    offset_y = y - (search_lab.shape[0] - height) // 2
+    valid, usable, safe_counts, tl, tl_energy, ta, ta_energy = prepared.Statistics(int(offset_x), int(offset_y))
+    if not np.any(usable):
+        return -1.0, aligned, (int(offset_x), int(offset_y))
+    query_blocks = aligned.reshape(6, 12, 4, 12, 3).transpose(0, 2, 1, 3, 4).reshape(24, 144, 3).astype(np.float32)
+    ql = query_blocks[:, :, 0]
+    ql = (ql - (ql * valid).sum(axis=1)[:, None] / safe_counts[:, None]) * valid
+    ql_energy = (ql * ql).sum(axis=1)
+    nonflat = (ql_energy >= 4.0 * safe_counts) & (tl_energy >= 4.0 * safe_counts)
+    luminance = np.divide((ql * tl).sum(axis=1), np.sqrt(ql_energy * tl_energy),
+                          out=np.zeros(24, np.float32), where=nonflat)
+    qa = (query_blocks[:, :, 1:] - 128.0) * valid[:, :, None]
+    chroma = (qa * ta).sum(axis=(1, 2)) / (np.sqrt((qa * qa).sum(axis=(1, 2)) * ta_energy) + 80.0)
+    block_scores = np.sort(np.clip(0.60 * luminance + 0.40 * chroma, -1.0, 1.0)[usable])
+    score = float(np.mean(block_scores[len(block_scores) // 4:]))
+    return score, aligned, (int(offset_x), int(offset_y))
+
+
+@dataclass(frozen=True)
+class RecognitionResult:
+    card_id: int
+    distance: float
+    quality: float
+    details: dict
+
+
+class CardRecognizer:
+    def __init__(self, data, templates, config=None):
+        self.data = data
+        self.templates = templates
+        self.l1_gate = getattr(config, "cv_l1_gate", 0.50)
+        self.action_l1_gate = getattr(config, "cv_l1_gate", 0.62)
+        self.l2_threshold = getattr(config, "cv_l2_threshold", 0.72)
+        self.l2_strict = getattr(config, "cv_l2_strict", 0.88)
+        self.margin_min = getattr(config, "cv_margin_min", 0.025)
+        self.cluster_margin = getattr(config, "cv_cluster_margin", 0.02)
+        self.char_ingame_l2_threshold = getattr(config, "cv_char_ingame_l2_threshold", 0.62)
+        self.char_ingame_margin = getattr(config, "cv_char_ingame_margin", 0.10)
+        self.clusters = data.get("cv_meta", {}).get("confusable_clusters", {})
+        self.member_clusters = {}
+        self.scaled_templates = {}
+        self.prepared_templates = {}
+        for cluster in self.clusters.values():
+            for member in cluster["members"]:
+                self.member_clusters[int(member)] = cluster
+
+    def _CanonicalId(self, index, kind, event):
+        count = len(self.data["actions"])
+        if kind != "action" or index < count:
+            return index
+        extra = index - count
+        extras = self.data["extras"]
+        expected = "MyPlayed" if extra < len(extras) // 2 else "OpPlayed"
+        if getattr(event, "name", event) != expected:
+            return -1
+        return int(extras[extra])
+
+    def RecognizeBatch(self, images, kinds, events=None, observed_costs=None):
+        count = len(images)
+        if len(kinds) != count:
+            raise ValueError("Each image requires a recognition kind")
+        events = [None] * count if events is None else events
+        observed_costs = [None] * count if observed_costs is None else observed_costs
+        if len(events) != count or len(observed_costs) != count:
+            raise ValueError("Recognition metadata must align with images")
+        results = [RecognitionResult(-1, 100.0, 0.0, {"reason": "zero_energy"}) for _ in images]
+        for kind in dict.fromkeys(kinds):
+            indices, vectors = [], []
+            for index, image in enumerate(images):
+                if kinds[index] != kind:
+                    continue
+                vector = extract_l1(image, kind)
+                if np.isfinite(vector).all() and np.linalg.norm(vector) >= 1e-3:
+                    indices.append(index)
+                    vectors.append(vector)
+            if not vectors:
+                continue
+            matrix = self.templates[kind + "_l1"]
+            similarities = (matrix @ vectors[0])[None, :] if len(vectors) == 1 else np.stack(vectors) @ matrix.T
+            for index, similarities_row in zip(indices, similarities):
+                results[index] = self._Recognize(images[index], kind, similarities_row,
+                                                 events[index], observed_costs[index])
+                details = results[index].details
+                if (kind == "action" and results[index].card_id < 0
+                        and details.get("reason") in ("l2_gate", "margin")
+                        and details.get("l1", -1.0) >= 0.62 and details.get("l2", -1.0) >= 0.50):
+                    retry = self._Recognize(images[index], kind, similarities_row,
+                                            events[index], observed_costs[index], scale=1.20)
+                    if retry.card_id >= 0 or retry.details.get("l2", -1.0) > results[index].details.get("l2", -1.0):
+                        results[index] = retry
+        return results
+
+    def _ScaledTemplate(self, index, scale):
+        key = (index, scale)
+        if key not in self.scaled_templates:
+            transform = cv2.getRotationMatrix2D((L2_SIZE[0] / 2, L2_SIZE[1] / 2), 0, scale)
+            template = cv2.warpAffine(self.templates["action_l2"][index], transform, L2_SIZE,
+                                      flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+            valid = cv2.erode(safe_mask("action").astype(np.uint8), np.ones((3, 3), np.uint8),
+                              borderType=cv2.BORDER_CONSTANT, borderValue=0)
+            mask = cv2.warpAffine(valid, transform, L2_SIZE,
+                                  flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) != 0
+            self.scaled_templates[key] = (template, mask)
+        return self.scaled_templates[key]
+
+    def _Recognize(self, image, kind, similarities, event, observed_cost, scale=1.0):
+        l1_gate = self.action_l1_gate if kind == "action" else self.l1_gate
+        l2_threshold = self.char_ingame_l2_threshold if kind == "char_ingame" else self.l2_threshold
+        margin_min = self.char_ingame_margin if kind == "char_ingame" else self.margin_min
+        details = {"l1": -1.0, "l2": -1.0, "margin": 0.0, "scale": scale, "candidates": []}
+        candidates = {}
+        for index in np.argsort(-similarities, kind="stable"):
+            canonical = self._CanonicalId(int(index), kind, event)
+            if canonical >= 0 and canonical not in candidates:
+                candidates[canonical] = int(index)
+                if len(candidates) == 5:
+                    break
+        if not candidates:
+            return RecognitionResult(-1, 100.0, 0.0, details)
+        details["l1"] = float(similarities[next(iter(candidates.values()))])
+        if not np.isfinite(details["l1"]) or details["l1"] < l1_gate:
+            details["reason"] = "l1_gate"
+            return RecognitionResult(-1, 100.0, 0.0, details)
+        top_candidates = list(candidates.items())
+        if (kind in ("action", "char") and len(top_candidates) > 2
+                and details["l1"] >= 0.85
+                and details["l1"] - float(similarities[top_candidates[1][1]]) >= 0.12
+                and top_candidates[0][0] not in self.member_clusters):
+            candidates = dict(top_candidates[:2])
+        search = extract_search(image, kind)
+        templates = self.templates["action_l2" if kind == "action" else "char_l2"]
+        evaluated = {}
+        alignment_cache = {}
+
+        def evaluate(canonical, index):
+            template, mask = self._ScaledTemplate(index, scale) if scale != 1.0 else (templates[index], None)
+            key = (kind, index, scale)
+            if key not in self.prepared_templates:
+                if len(self.prepared_templates) >= 768:
+                    self.prepared_templates.pop(next(iter(self.prepared_templates)))
+                self.prepared_templates[key] = PreparedTemplate(template, kind, mask)
+            score, aligned, offset = score_l2(search, template, kind, mask, self.prepared_templates[key], alignment_cache)
+            evaluated[canonical] = {"card_id": canonical, "template_id": index, "l2": score,
+                                    "aligned": aligned, "offset": offset, "final": score}
+
+        for canonical, index in candidates.items():
+            evaluate(canonical, index)
+        ranked = sorted(evaluated.values(), key=lambda item: (-item["l2"], item["card_id"]))
+        cluster = self.member_clusters.get(ranked[0]["card_id"]) if kind == "action" else None
+        first_margin = ranked[0]["l2"] - ranked[1]["l2"] if len(ranked) > 1 else 1.0
+        shared_cluster = cluster is not None and len(ranked) > 1 and ranked[1]["card_id"] in cluster["members"]
+        first_margin_ok = first_margin >= margin_min or shared_cluster
+        # Zoom templates have a different coordinate system from canonical patches.
+        if (cluster and ranked[0]["l2"] >= l2_threshold - 0.12
+                and ranked[0]["template_id"] < len(self.data["actions"])):
+            for canonical in cluster["members"]:
+                canonical = int(canonical)
+                if canonical not in evaluated or evaluated[canonical]["template_id"] != canonical:
+                    evaluate(canonical, canonical)
+            for canonical in cluster["members"]:
+                item = evaluated[int(canonical)]
+                template, mask = self._ScaledTemplate(item["template_id"], scale) if scale != 1.0 else (templates[item["template_id"]], safe_mask(kind))
+                patches = cluster["patches"]
+                if scale != 1.0:
+                    patches = [[max(0, round(24 + (patch[0] - 24) * scale)),
+                                max(0, round(36 + (patch[1] - 36) * scale)),
+                                min(48, round(24 + (patch[2] - 24) * scale)),
+                                min(72, round(36 + (patch[3] - 36) * scale))] for patch in patches]
+                query_mask = np.pad(safe_mask(kind), SHIFT_RADIUS, constant_values=False)
+                dx, dy = item["offset"]
+                mask = mask & query_mask[SHIFT_RADIUS + dy:SHIFT_RADIUS + dy + 72,
+                                         SHIFT_RADIUS + dx:SHIFT_RADIUS + dx + 48]
+                scores = [score_patch(item["aligned"], template, patch, mask)
+                          for patch in patches] if item["aligned"] is not None else [-1.0]
+                item["patch"] = float(np.mean(scores)) if scores else -1.0
+                item["final"] = 0.35 * item["l2"] + 0.65 * item["patch"]
+            ranked = sorted((evaluated[int(member)] for member in cluster["members"]),
+                            key=lambda item: (-item["final"], item["card_id"]))
+            if observed_cost is not None and len(ranked) > 1 and ranked[0]["final"] - ranked[1]["final"] < 0.015:
+                costs = [self.data["actions"][item["card_id"]]["cost"][0] for item in ranked[:2]]
+                if costs[0] != costs[1]:
+                    for item, cost in zip(ranked[:2], costs):
+                        if cost == observed_cost:
+                            item["final"] += 0.02
+                            item["cost_bonus"] = 0.02
+                    ranked.sort(key=lambda item: (-item["final"], item["card_id"]))
+            required_margin = self.cluster_margin
+        else:
+            required_margin = margin_min
+        winner = ranked[0]
+        margin = winner["final"] - ranked[1]["final"] if len(ranked) > 1 else 1.0
+        details.update(l2=winner["l2"], margin=float(margin), alignment=winner["offset"])
+        details["candidates"] = [{key: value for key, value in item.items() if key != "aligned"}
+                                 for item in evaluated.values()]
+        distance = round((1.0 - winner["l2"]) * 100.0, 2)
+        if not np.isfinite(winner["l2"]) or winner["l2"] < l2_threshold or margin < required_margin or not first_margin_ok:
+            details["reason"] = "l2_gate" if winner["l2"] < l2_threshold else "margin"
+            return RecognitionResult(-1, distance, 0.0, details)
+        quality = 1.25 if winner["l2"] >= self.l2_strict and margin >= 2 * required_margin else 1.0
+        return RecognitionResult(winner["card_id"], distance, quality, details)

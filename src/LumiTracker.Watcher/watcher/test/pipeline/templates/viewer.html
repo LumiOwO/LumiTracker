@@ -2450,10 +2450,13 @@
             const h1 = node('h4', 'Database Integrity');
             h1.append(badge(audit.integrity_valid ? 'PASS' : 'FAIL'));
             famCard.append(h1);
-            table(['Family', 'Templates', 'Pairs', 'Close Pairs', 'Min A', 'Min D', 'Min Joint Max'],
+            table(['Family', 'Templates', 'Pairs', 'Close Pairs', 'Metric', 'Min L1 / Hamming', 'Min L2 Separation', 'Min L3 Separation'],
                 Object.entries(audit.families || {}).map(([name, d]) => [
-                    name, d.count, d.pair_count, d.close_pairs.length, d.minimum?.a, d.minimum?.d, d.minimum?.joint_max
+                    name, d.count, d.pair_count, d.close_pairs.length, d.metric || 'Legacy Hamming',
+                    d.minimum?.l1_distance ?? d.minimum?.hamming ?? d.minimum?.joint_max,
+                    d.minimum?.l2_separation, d.minimum?.l3_final_separation
                 ]), famCard);
+            famCard.append(node('p', 'L1 and Hamming cover all template pairs. L2/L3 separation uses stored crops for close pairs; larger values distinguish the pair more strongly.', 'muted'));
             scroll.append(famCard);
 
             const artCard = node('div', null, 'card');
@@ -2469,11 +2472,12 @@
                       src.timing?.total_ms != null ? (src.timing.total_ms / 1000).toFixed(2) + ' s' : '—']], artCard);
                 artCard.append(node('p', src.rule, 'muted'));
                 if (src.mismatches?.length) {
-                    table(['Path', 'Family', 'Expected', 'Nearest', 'Distances / Reason'],
+                    table(['Path', 'Family', 'Expected', 'Recognized / Nearest', 'Verification / Reason'],
                         src.mismatches.map(m => [
                             m.path, m.family, cardName(m.expected, m.family, r),
-                            (m.nearest || []).map(id => cardName(id, m.family, r)).join(', '),
-                            m.reason || (m.distances || []).join(', ')
+                            m.actual != null ? cardName(m.actual, 'actions', r) : (m.nearest || []).map(id => cardName(id, m.family, r)).join(', '),
+                            m.reason || (m.l1_cosine != null ? `L1=${m.l1_cosine}; L2 exact=${m.l2_equal}; InGame=${m.char_ingame_cosine}` :
+                                m.details ? JSON.stringify(m.details) : (m.distances || []).join(', '))
                         ]), artCard);
                 }
             }
@@ -2623,10 +2627,11 @@
                     prev.disabled = page === 0;
                     next.disabled = page === pages - 1;
                     scroll.replaceChildren();
-                    table(['Left', 'Right', 'Same', 'A', 'D', 'Max'],
+                    table(['Left', 'Right', 'Same', 'L1 Distance / Hamming', 'L2 Separation', 'L3 Separation'],
                         filtered.slice(page * 25, (page + 1) * 25).map(p => [
                             cardName(p.identities[0], fam, r), cardName(p.identities[1], fam, r),
-                            p.same_identity ? 'Yes' : 'No', p.a, p.d, p.joint_max
+                            p.same_identity ? 'Yes' : 'No', p.l1_distance ?? p.hamming ?? p.joint_max,
+                            p.l2_separation, p.l3_final_separation
                         ]), scroll);
                 };
                 sel.onchange = () => { page = 0; drawPairs(); };

@@ -3,7 +3,7 @@ from .card_flow import CenterCropTask
 from ..enums import EGameEvent
 from ..config import override
 from ..feature import ActionCardHandler, CardName, Counter
-from ..stream_filter import StreamFilter
+from ..stream_filter import StreamFilter, FAST_PROFILE
 
 class CardSelectTask(CenterCropTask):
     def __init__(self, frame_manager=None, n_cards=1, prev_cards=None, is_starting_hand=False, ctx=None):
@@ -18,31 +18,40 @@ class CardSelectTask(CenterCropTask):
         self._Reset(n_cards, prev_cards)
 
     def _Reset(self, n_cards, prev_cards):
+        self.InvalidateDirtyCache()
         self.n_cards     = n_cards
         self.prev_counts = Counter(prev_cards)
         self.cards   = [-1 for _ in range(self.n_cards)]
-        self.filters = [StreamFilter(ctx=self.ctx, null_val=-1, window_size=10, valid_count=1, window_min_count=6) for _ in range(self.n_cards)]
+        self.filters = [StreamFilter(ctx=self.ctx, null_val=-1, **FAST_PROFILE) for _ in range(self.n_cards)]
 
     @override
     def Reset(self):
+        self.InvalidateDirtyCache()
         self._Reset(self.n_cards, [])
 
     @override
     def Tick(self):
         bboxes, costs = self.DetectCenterCards()
         valid = (len(bboxes) == self.n_cards)
+        handlers = []
+        if valid:
+            for bbox in bboxes:
+                handler = ActionCardHandler(ctx=self.ctx)
+                handler.OnResize(bbox)
+                handlers.append(handler)
+        results = (ActionCardHandler.UpdateBatch(handlers, self.frame_buffer, self.db, observed_costs=costs)
+                   if handlers else [])
 
         for i in range(self.n_cards):
             if valid:
-                bbox = bboxes[i]
-                card_handler = ActionCardHandler(ctx=self.ctx)
-                card_handler.OnResize(bbox)
-                card_id, dist, dists = card_handler.Update(self.frame_buffer, self.db, threshold=40, check_next_dist=False)
+                card_id, dist, dists = results[i]
+                quality = handlers[i].quality
             else:
                 card_id = -1
                 dist = 0
+                quality = None
 
-            card_id = self.filters[i].Filter(card_id, dist=dist)
+            card_id = self.filters[i].Filter(card_id, dist=dist, quality=quality)
 
             # record last detected card_id
             if card_id >= 0:

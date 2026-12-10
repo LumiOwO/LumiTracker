@@ -4,7 +4,7 @@ from ..enums import EGameEvent, ERegionType, EAnnType
 from ..config import override
 from ..feature import CropBox, ActionCardHandler, CardName
 from ..feature import ExtractFeature_Digit_Binalized
-from ..stream_filter import StreamFilter
+from ..stream_filter import CARD_FLOW_PROFILE, StreamFilter
 
 from collections import deque, defaultdict
 import cv2
@@ -32,6 +32,7 @@ class CenterCropTask(TaskBase):
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
+        self.InvalidateDirtyCache()
         box    = self.ctx.regions[ratio_type][ERegionType.Center]        # left, top, width, height
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
@@ -50,6 +51,16 @@ class CenterCropTask(TaskBase):
         self.KERNEL = np.ones(size, np.uint8)
 
     def DetectCenterCards(self):
+        if self.CanSkip("center", self.center_crop):
+            return [], []
+        result = self._DetectCenterCards()
+        self.ObserveRegion("center", self.center_crop, not result[0])
+        return result
+
+    def DirtyRegions(self):
+        return [("center", self.center_crop)]
+
+    def _DetectCenterCards(self):
         center_buffer = self.frame_buffer[
             self.center_crop.top  : self.center_crop.bottom, 
             self.center_crop.left : self.center_crop.right
@@ -254,8 +265,11 @@ class CardFlowTask(CenterCropTask):
     
     @override
     def Reset(self):
-        self.filter        = StreamFilter(ctx=self.ctx, null_val=0)
+        self.InvalidateDirtyCache()
+        self.filter        = StreamFilter(ctx=self.ctx, null_val=0, **CARD_FLOW_PROFILE)
         self.card_recorder = {}
+        self._last_detection_time = None
+        self._last_recognized_num_cards = 0
         
         self.signaled_num_cards = 0
         self.signaled_timestamp = 0
@@ -265,10 +279,12 @@ class CardFlowTask(CenterCropTask):
 
         self.my_card_back_scaled = np.zeros((0,))
         self.op_card_back_scaled = np.zeros((0,))
+        self._scaled_card_back_ids = [None, None]
         self.invalid_card_back_notified = False
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
+        self.InvalidateDirtyCache()
         super().OnResize(client_width, client_height, ratio_type)
 
         box    = self.ctx.regions[ratio_type][ERegionType.Deck]
@@ -313,6 +329,13 @@ class CardFlowTask(CenterCropTask):
                     break
 
     def _DetectCards(self):
+        now = self.ctx.clock.PerfCounter()
+        if self._last_detection_time is not None and now < self._last_detection_time:
+            self.Reset()
+        self._last_detection_time = now
+        if self.signaled_num_cards == 0:
+            self._PruneRecordedCards(now)
+
         # center
         bboxes, costs = self.DetectCenterCards()
         num_bboxes = len(bboxes)
@@ -322,18 +345,27 @@ class CardFlowTask(CenterCropTask):
             detected = []
             debug_bboxes = []
         recorder = self.card_recorder.get(num_bboxes, [])
-        if not recorder:
-            recorder = [defaultdict(int) for _ in range(num_bboxes)]
+        if num_bboxes and not recorder:
+            recorder = [deque() for _ in range(num_bboxes)]
             self.card_recorder[num_bboxes] = recorder
 
         invalid_count = 0
-        for i, bbox in enumerate(bboxes):
+        valid_dists = []
+        handlers = []
+        for bbox in bboxes:
             card_handler = ActionCardHandler(ctx=self.ctx)
             card_handler.OnResize(bbox)
-            card_id, dist, dists = card_handler.Update(self.frame_buffer, self.db, threshold=40, check_next_dist=False)
+            handlers.append(card_handler)
+        results = (ActionCardHandler.UpdateBatch(handlers, self.frame_buffer, self.db, observed_costs=costs)
+                   if handlers else [])
+        for i, (bbox, result) in enumerate(zip(bboxes, results)):
+            card_id, dist, dists = result
 
             if card_id >= 0:
-                recorder[i][card_id] += 1
+                threshold = self.ctx.cfg.threshold
+                weight = max(1.0, (threshold - dist) / threshold * 3.0)
+                recorder[i].append((now, card_id, weight, dist))
+                valid_dists.append(dist)
             else:
                 invalid_count += 1
 
@@ -342,6 +374,10 @@ class CardFlowTask(CenterCropTask):
                 detected.append((card_id, dists))
 
         num_cards = num_bboxes if invalid_count != num_bboxes else 0
+        if num_cards > 0:
+            self._last_recognized_num_cards = num_cards
+        elif self._CanConfirmCountFromGeometry(num_bboxes, now):
+            num_cards = num_bboxes
 
         if self.ctx.cfg.DEBUG:
             self.bboxes = debug_bboxes
@@ -349,7 +385,8 @@ class CardFlowTask(CenterCropTask):
             #     self.ctx.LogDebug(center=[(CardName(card_id, self.db), dists) for card_id, dists in detected])
 
         # stream filtering
-        num_cards = self.filter.Filter(num_cards, dist=0)
+        frame_dist = float(np.median(valid_dists)) if valid_dists else self.ctx.cfg.threshold
+        num_cards = self.filter.Filter(num_cards, dist=frame_dist)
         # self.ctx.LogDebug(num_cards=num_cards)
         if num_cards > 0:
             self.signaled_num_cards = num_cards
@@ -369,16 +406,43 @@ class CardFlowTask(CenterCropTask):
             self.signal_queue.append(info)
             self.card_recorder = {}
             self.signaled_num_cards = 0
+            self._last_recognized_num_cards = 0
             self.ctx.LogDebug(info="[CardFlow]", t_end=info.t_end)
 
+    def _CanConfirmCountFromGeometry(self, num_cards, now):
+        if (num_cards == 0 or self.signaled_num_cards != 0
+                or num_cards != self._last_recognized_num_cards
+                or not self.filter.HasPendingCandidate()):
+            return False
+        cards, valid = self.GetRecordedCards(num_cards)
+        if not valid:
+            return False
+        for card, votes in zip(cards, self.card_recorder[num_cards]):
+            real_votes = [vote for vote in votes if vote[1] == card]
+            if (len(real_votes) < self.filter.min_frames
+                    or now - real_votes[-1][0] > self.filter.max_dt + 1e-12):
+                return False
+        # Fresh geometry can finish count confirmation during a brief card flip.
+        return True
+
+    def _PruneRecordedCards(self, now):
+        cutoff = now - self.filter.window_time
+        for num_cards, recorder in list(self.card_recorder.items()):
+            for votes in recorder:
+                while votes and votes[0][0] < cutoff:
+                    votes.popleft()
+            if not any(recorder):
+                del self.card_recorder[num_cards]
+
     def _IsCardBackValid(self, is_op):
+        card_back = self.fm.op_card_back if is_op else self.fm.my_card_back
         card_back_scaled = self.op_card_back_scaled if is_op else self.my_card_back_scaled
-        if card_back_scaled.size > 0:
+        side = 1 if is_op else 0
+        if card_back_scaled.size > 0 and self._scaled_card_back_ids[side] == id(card_back):
             return True
 
-        card_back = self.fm.op_card_back if is_op else self.fm.my_card_back
         if card_back.size == 0:
-            if (not self.invalid_card_back_notified):
+            if self.fm.round > 1 and not self.invalid_card_back_notified:
                 self.ctx.LogError(info="[CardFlow] _DetectDeck() called, but card_back is empty!", is_op=is_op)
                 self.invalid_card_back_notified = True
             return False
@@ -388,6 +452,7 @@ class CardFlowTask(CenterCropTask):
             self.op_card_back_scaled = card_back_scaled
         else:
             self.my_card_back_scaled = card_back_scaled
+        self._scaled_card_back_ids[side] = id(card_back)
         return True
 
     def _DetectDeck(self, is_op):
@@ -396,13 +461,17 @@ class CardFlowTask(CenterCropTask):
 
         card_back = self.op_card_back_scaled if is_op else self.my_card_back_scaled
         deck_crop = self.op_deck_crop if is_op else self.my_deck_crop
+        name = "op_deck" if is_op else "my_deck"
+        dependencies = (id(self.fm.op_card_back if is_op else self.fm.my_card_back), card_back.shape)
+        if self.CanSkip(name, deck_crop, idle=True, dependencies=dependencies):
+            return
         deck_buffer = self.frame_buffer[
             deck_crop.top  : deck_crop.bottom, 
             deck_crop.left : deck_crop.right
         ]
 
         # Convert to grayscale
-        gray = cv2.cvtColor(deck_buffer, cv2.COLOR_BGR2GRAY)
+        gray = cv2.cvtColor(deck_buffer[::2, ::2], cv2.COLOR_BGR2GRAY)
         # Resize to a relative small size for performance
         gray = cv2.resize(gray, self.deck_dst_size, interpolation=cv2.INTER_AREA)
         # Template matching
@@ -411,6 +480,7 @@ class CardFlowTask(CenterCropTask):
         # Set threshold
         threshold = 0.8
         found = np.any(result > threshold)
+        self.ObserveRegion(name, deck_crop, not found, dependencies=dependencies)
 
         if self.ctx.cfg.DEBUG:
             bboxes = []
@@ -428,6 +498,9 @@ class CardFlowTask(CenterCropTask):
             while len(dst_queue) > 0 and (timestamp - dst_queue[0] > self.QUEUE_TIME_RANGE):
                 dst_queue.popleft()
             dst_queue.append(timestamp)
+
+    def DirtyRegions(self):
+        return super().DirtyRegions() + [("my_deck", self.my_deck_crop), ("op_deck", self.op_deck_crop)]
 
     '''
         Return (bool): whether this signal is dumped
@@ -503,8 +576,17 @@ class CardFlowTask(CenterCropTask):
 
         valid = True
         cards = [-1] * num_cards
-        for i, d in enumerate(recorder):
-            card = max(d, key=d.get) if d else -1
+        for i, votes in enumerate(recorder):
+            weights = defaultdict(float)
+            hits = defaultdict(int)
+            best_dists = {}
+            for _, card_id, weight, dist in votes:
+                weights[card_id] += weight
+                hits[card_id] += 1
+                best_dists[card_id] = min(best_dists.get(card_id, dist), dist)
+            card = max(weights, key=weights.get) if weights else -1
+            if card >= 0 and hits[card] == 1 and best_dists[card] > self.ctx.cfg.strict_threshold:
+                card = -1
             if card == -1:
                 valid = False
             cards[i] = card

@@ -18,13 +18,13 @@ os.chdir(REPO)
 
 import cv2
 import numpy as np
-from annoy import AnnoyIndex
 from pipeline import backend, checks, config, runner, sources
 from watcher import clock, config as live_config, regions
 from watcher.database import Database
 from watcher.enums import EActionCard, ECharacterCard, ECtrlType, ERatioType, ERegionType
 from watcher.feature import ActionCardHandler, CharacterCardHandler, CropBox, CardHandler, ImageHash
 from watcher.feature import ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit
+from watcher.cv_recognition import RecognitionResult, descriptor_metadata, extract_l1, extract_l2
 from watcher.engine.frame_manager import FrameManager
 
 
@@ -46,6 +46,8 @@ def fake_database():
     db.data = {"actions": [{}] * EActionCard.NumActions.value, "characters": [{}] * ECharacterCard.NumCharacters.value,
                "ctrls": ["0" * 25] * 4}
     db.SearchByFeature = lambda *args: ([0, 1, 2, 3], [99, 100, 100, 100])
+    db.RecognizeCards = lambda images, kinds, events=None, observed_costs=None: [
+        RecognitionResult(-1, 100.0, 0.0, {"reason": "synthetic_negative"}) for _ in images]
     return db
 
 
@@ -335,58 +337,66 @@ class PipelineTests(unittest.TestCase):
         with workspace() as root, contextlib.ExitStack() as cleanup:
             cards, directory = root / "cards", root / "db"
             directory.mkdir()
-            for folder in ("actions", "characters", "controls", "digits"):
+            for folder in ("actions/extras", "characters", "controls", "digits"):
                 (cards / folder).mkdir(parents=True)
             image = np.random.RandomState(3).randint(0, 256, (720, 420, 4), dtype=np.uint8)
             matrices = {}
-            for family, handler, prefix in (("actions", ActionCardHandler(), "action"), ("characters", CharacterCardHandler(), "character")):
+            for family, kind, prefix in (("actions", "action", "action"), ("characters", "char", "character")):
                 cv2.imwrite(str(cards / family / (prefix + "_0_test.png")), image)
-                handler.OnResize(CropBox(0, 0, 420, 720))
-                handler.frame_buffer = image
-                a, d = handler.ExtractCardFeatures()
-                for name, vector in (("_a", a), ("_d", d)):
-                    matrices[family + name] = [vector, vector] if family == "actions" else [vector]
+                for suffix, vector in (("_l1", extract_l1(image, kind)), ("_l2", extract_l2(image, kind))):
+                    matrices[kind + suffix] = np.array([vector, vector] if family == "actions" else [vector])
+            matrices["char_ingame_l1"] = np.array([extract_l1(image, "char_ingame")])
+            cv2.imwrite(str(cards / "actions/extras/extra_0_action_0.png"), image)
             inline = []
             for i in list(range(ECtrlType.NUM_CTRLS_ANN.value)) + list(range(ECtrlType.CTRL_SINGLE_FIRST.value, ECtrlType.CTRL_SINGLE_LAST.value + 1)):
                 control = image[i:i + 40, :100]
                 cv2.imwrite(str(cards / "controls" / ("control_" + ECtrlType(i).name.lower() + ".png")), control)
                 if i < 13:
-                    matrices.setdefault("ctrls", []).append(ExtractFeature_Control(control))
+                    matrices.setdefault("ctrls_bits", []).append(ExtractFeature_Control(control))
                 else:
                     inline.append(str(ImageHash(ExtractFeature_Control_Single(control))))
             for i in range(20):
                 digit = image[i:i + 40, :30]
                 cv2.imwrite(str(cards / "digits" / f"{i}.png"), digit)
-                matrices.setdefault("digits", []).append(ExtractFeature_Digit(digit))
-            for name, vectors in matrices.items():
-                ann = AnnoyIndex(100, "hamming")
-                for i, vector in enumerate(vectors):
-                    ann.add_item(i, vector)
-                ann.build(1)
-                ann.save(str(directory / (name + ".ann")))
-                ann.unload()
+                matrices.setdefault("digits_bits", []).append(ExtractFeature_Digit(digit))
+            for name in ("ctrls_bits", "digits_bits"):
+                matrices[name] = np.asarray(matrices[name], dtype=np.uint8)
+            np.savez(directory / "templates.npz", **matrices)
             data = {"actions": [{}], "characters": [{}], "extras": [0], "ctrls": inline,
-                    "share_to_internal": [0, 1, -1], "talent_to_character": {}, "artifacts_order": {}}
+                    "share_to_internal": [0, 1, -1], "talent_to_character": {}, "artifacts_order": {},
+                    "cv_meta": {**descriptor_metadata(), "confusable_clusters": {}}}
             config.write_json(directory / "db.json", data)
             plan = {"id": "p:audit", "database": str(directory), "cards_root": str(cards),
                     "case": fixture_case("audit", kind="database_audit", adapter="database",
                                          audit={"families": sorted(config.FAMILIES), "cutoff": 100, "source_art_check": True})}
             session = backend.BackendSession()
-            cleanup.callback(lambda: [ann.unload() for db in session.databases.values() for ann in db.anns])
+            cleanup.callback(session.Close)
             with patch.object(Database, "Load", autospec=True, side_effect=Database.Load) as load:
                 result = session.Execute(plan)
                 again = session.Execute(plan)
                 self.assertEqual(load.call_count, 1)
             self.assertEqual(result["status"], "OBSERVED", result.get("reason"))
-            self.assertEqual(result["audit"]["source_art"]["matched"], 39)
+            self.assertEqual(result["audit"]["source_art"]["matched"], 40)
             self.assertEqual(result["audit"]["source_art"]["mismatched"], 0)
             self.assertTrue(result["audit"]["families"]["actions"]["close_pairs"][0]["same_identity"])
+            self.assertIn("l2_similarity", result["audit"]["families"]["actions"]["close_pairs"][0])
+            self.assertEqual(result["audit"]["families"]["controls"]["metric"], "Hamming")
+            self.assertEqual(result["audit"]["source_art"]["counts"], {"canonical": 39, "retired_golden": 1})
+            with patch.object(ActionCardHandler, "Update", return_value=(-1, 100.0, {})):
+                rejected = session.Execute(plan)
+            self.assertEqual(rejected["audit"]["source_art"]["mismatched"], 1)
+            self.assertEqual(rejected["audit"]["source_art"]["mismatches"][0]["family"], "golden_extras")
             cv2.imwrite(str(cards / "actions/action_0_test.png"), np.zeros_like(image))
             changed = session.Execute(plan)
             self.assertEqual(changed["audit"]["source_art"]["mismatched"], 1)
             expected = {"case_id": "audit", "audit_policy": {"max_source_art_mismatches": 0}}
             self.assertEqual(checks.evaluate(changed, expected)["status"], "FAIL")
             self.assertEqual(again["audit"].keys(), result["audit"].keys())
+            (cards / "digits/19.png").unlink()
+            missing = session.Execute(plan)
+            self.assertEqual(missing["audit"]["source_art"]["mismatched"], 2)
+            self.assertTrue(any("19.png" in item["path"] and "reason" in item
+                                for item in missing["audit"]["source_art"]["mismatches"]))
             pack = {"pack_id": "synthetic", "root": root, "roots": {"db": directory}, "visualization": True}
             cases = [fixture_case(str(i), kind="database_audit", adapter="database", database={"root": "db", "path": "."},
                                   audit={"families": ["actions"], "cutoff": 0}, expect={"integrity_valid": True}) for i in range(5)]
@@ -398,11 +408,6 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(all(r["status"] == "PASS" for r in pooled["results"]), pooled)
             self.assertLessEqual(len({r["worker_pid"] for r in pooled["results"]}), 2)
             self.assertFalse(pooled["visualization"])
-            (cards / "digits/19.png").unlink()
-            missing = session.Execute(plan)
-            self.assertEqual(missing["audit"]["source_art"]["mismatched"], 2)
-            self.assertTrue(any("19.png" in item["path"] and "reason" in item
-                                for item in missing["audit"]["source_art"]["mismatches"]))
 
     def TestImageAdapters(self):
         db, session = fake_database(), backend.BackendSession()
@@ -416,6 +421,23 @@ class PipelineTests(unittest.TestCase):
                         result = session.Execute(plan, collect_overlays=True)
                         self.assertEqual(result["status"], "OBSERVED", result.get("traceback"))
                         self.assertTrue(result["observation"])
+
+    def TestCharacterAdapterUsesFullFrameCoordinates(self):
+        db = fake_database()
+        manager = FrameManager(db=db)
+        manager.Resize(640, 360)
+        frame = np.zeros((360, 640, 4), dtype=np.uint8)
+        for index, child in enumerate(manager.task_registry.AllCharacters.tasks):
+            box = child.crop_box
+            frame[box.top:box.bottom, box.left:box.right] = index + 1
+        def recognize(images, kinds, events=None, observed_costs=None):
+            self.assertEqual(kinds, ["char"] * 6)
+            self.assertTrue(all(image is not None and image.size for image in images))
+            return [RecognitionResult(int(image[0, 0, 0]) - 1, 0.0, 1.25, {}) for image in images]
+        db.RecognizeCards = recognize
+        plan = {"case": fixture_case(adapter="characters")}
+        observation = backend.observe_image(plan, manager, frame, None)
+        self.assertEqual([slot["identity"] for slot in observation["slots"]], list(range(6)))
 
     def TestApplyReview(self):
         with workspace() as root:

@@ -79,7 +79,7 @@ class Observer:
 
     def OnCardUpdated(self, handler, buffer, result):
         identity, distance, _ = result
-        self.Box(handler.crop_box, "character" if handler.ann_type_a.name.startswith("CHARACTERS") else "action",
+        self.Box(handler.crop_box, "action" if handler.kind == "action" else "character",
                  "detected" if identity >= 0 else "rejected", buffer, identity=int(identity), distance=float(distance))
 
     def OnTaskFrame(self, task, buffer):
@@ -206,10 +206,8 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
                 "costs": [int(c) for c in costs], "count": len(boxes)}
     if adapter == "characters":
         identities = []
-        for child in task.tasks:
-            box = child.crop_box
-            buffer = frame[box.top:box.bottom, box.left:box.right]
-            identity, distance, _ = child.handler.Update(buffer, manager.db)
+        handlers = [child.handler for child in task.tasks]
+        for identity, distance, _ in feature.CharacterCardHandler.UpdateBatch(handlers, frame, manager.db):
             identities.append({"identity": int(identity), "identity_name": enum_name_for("character", int(identity)),
                                "distance": float(distance)})
         return {"slots": identities}
@@ -266,7 +264,7 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
 
 
 def load_catalog(db):
-    from watcher.enums import EAnnType
+    from watcher.cv_recognition import L1_SIZE, safe_mask
     data = db.data
     for key in ("actions", "characters", "extras", "ctrls", "share_to_internal"):
         require(isinstance(data.get(key), list), "Invalid database mapping: " + key)
@@ -292,19 +290,22 @@ def load_catalog(db):
     require(len(set(share_chars)) == len(share_chars) and set(share_chars) == set(range(characters)),
             "Character share mapping is incomplete or duplicated")
     require(len(share_actions) <= actions, "Shareable actions exceed catalog size")
-    features = {}
+    features = dict(db.templates)
     dimensions = db.hash_size * db.hash_size
-    for ann_type in EAnnType:
-        if ann_type == EAnnType.ANN_COUNT:
-            continue
-        index = db.anns[ann_type.value]
-        values = np.array([index.get_item_vector(i) for i in range(index.get_n_items())], dtype=np.float32)
-        require(values.ndim == 2 and values.shape[1] == dimensions and np.isfinite(values).all(), "Invalid ANN dimensions/vectors")
-        require(np.isin(values, [0, 1]).all(), "Expected binary descriptors")
-        features[ann_type.name.lower()] = values.astype(bool)
-    require(len(features["actions_a"]) == len(features["actions_d"]) == actions + len(extras), "Action template mapping/count mismatch")
-    require(len(features["characters_a"]) == len(features["characters_d"]) == characters, "Character mapping/count mismatch")
-    require(len(features["ctrls"]) == 13 and len(features["digits"]) == 20, "Control/digit template contract mismatch")
+    require(set(features) == {"action_l1", "action_l2", "char_l1", "char_ingame_l1", "char_l2",
+                              "ctrls_bits", "digits_bits"}, "Unexpected template archive members")
+    for kind, count in (("action", actions + len(extras)), ("char", characters), ("char_ingame", characters)):
+        values = features[kind + "_l1"]
+        require(values.dtype == np.float32 and values.shape == (count, int(safe_mask(kind, L1_SIZE).sum()) * 3)
+                and np.isfinite(values).all(), "Invalid L1 descriptor dimensions/type: " + kind)
+        require(np.allclose(np.linalg.norm(values, axis=1), 1.0, atol=1e-4), "Non-unit L1 descriptors: " + kind)
+    for kind, count in (("action", actions + len(extras)), ("char", characters)):
+        values = features[kind + "_l2"]
+        require(values.dtype == np.uint8 and values.shape == (count, 72, 48, 3), "Invalid L2 templates: " + kind)
+    for kind, count in (("ctrls", 13), ("digits", 20)):
+        values = features[kind + "_bits"]
+        require(values.dtype == np.uint8 and values.shape == (count, dimensions)
+                and np.isin(values, [0, 1]).all(), "Invalid binary descriptors: " + kind)
     require(len(data["ctrls"]) == 4 and all(isinstance(h, str) and len(h) * 4 == dimensions for h in data["ctrls"]),
             "Inline control hash contract mismatch")
     from watcher.feature import HashToFeature
@@ -316,37 +317,62 @@ def audit_database(plan, db, catalog):
     data, features, sharables = catalog
     audit = {"integrity_valid": True, "families": {}, "counts": {k: len(data[k]) for k in ("actions", "characters", "extras")}}
     for family in plan["case"]["audit"]["families"]:
-        paired = family in {"actions", "characters"}
-        a = features[family + "_a" if paired else "ctrls" if family == "controls" else family]
-        d = features[family + "_d"] if paired else a
-        ids = list(range(len(data[family]))) if paired else list(range(len(a)))
+        cards = family in {"actions", "characters"}
+        kind = "action" if family == "actions" else "char"
+        name = kind + "_l1" if cards else {"controls": "ctrls_bits", "digits": "digits_bits"}.get(family, family)
+        matrix = features[name]
+        ids = list(range(len(data[family]))) if cards else list(range(len(matrix)))
         if family == "actions":
             ids += data["extras"]
-        pairs, minima = [], dict.fromkeys(("a", "d", "joint_max", "joint_sum"))
-        for left in range(len(a) - 1):
-            da = np.count_nonzero(a[left + 1:] != a[left], axis=1)
-            dd = np.count_nonzero(d[left + 1:] != d[left], axis=1)
-            for right, (va, vd) in enumerate(zip(da, dd), left + 1):
-                metrics = {"a": int(va), "d": int(vd), "joint_max": int(max(va, vd)), "joint_sum": int(va + vd)}
+        pairs, minima = [], {}
+        for left in range(len(matrix) - 1):
+            distances = np.maximum(0, 100 * (1 - matrix[left + 1:] @ matrix[left])) if cards else np.count_nonzero(matrix[left + 1:] != matrix[left], axis=1)
+            for right, distance in enumerate(distances, left + 1):
+                metrics = {"l1_distance": float(distance)} if cards else {"hamming": int(distance)}
                 for key, value in metrics.items():
-                    minima[key] = min(minima[key], value) if minima[key] is not None else value
-                if min(va, vd) <= plan["case"]["audit"]["cutoff"]:
+                    minima[key] = min(minima.get(key, value), value)
+                if distance <= plan["case"]["audit"]["cutoff"]:
+                    if cards:
+                        metrics.update(card_pair_separation(data, features, kind, left, right, ids))
+                        for key in ("l2_separation", "l3_final_separation"):
+                            if key in metrics:
+                                minima[key] = min(minima.get(key, metrics[key]), metrics[key])
                     pairs.append({"templates": [left, right], "identities": [ids[left], ids[right]],
                                   "same_identity": ids[left] == ids[right], **metrics})
-        audit["families"][family] = {"count": len(a), "pair_count": len(a) * (len(a) - 1) // 2,
-                                     "minimum": minima, "close_pairs": sorted(pairs, key=lambda p: (p["joint_max"], p["templates"]))}
+        audit["families"][family] = {"count": len(matrix), "pair_count": len(matrix) * (len(matrix) - 1) // 2,
+                                     "metric": "L1/L2/L3" if cards else "Hamming",
+                                     "separation_scope": "L1 all pairs; L2/L3 close pairs, stored crops without shift" if cards else "All pairs",
+                                     "minimum": minima, "close_pairs": sorted(pairs, key=lambda p: (p.get("l1_distance", p.get("hamming")), p["templates"]))}
     if plan["case"]["audit"].get("source_art_check"):
-        audit["source_art"] = check_source_art(plan, catalog)
+        audit["source_art"] = check_source_art(plan, db, catalog)
     return audit
 
 
-def check_source_art(plan, catalog):
+def card_pair_separation(data, features, kind, left, right, identities):
+    from watcher.cv_recognition import safe_mask, score_l2, score_patch
+    a, b = features[kind + "_l2"][[left, right]]
+    mask = safe_mask(kind)
+    similarity, aligned, _ = score_l2(a, b, kind)
+    metrics = {"l2_similarity": float(similarity), "l2_separation": float(1.0 - similarity)}
+    if kind == "action" and left < len(data["actions"]) and right < len(data["actions"]):
+        for cluster in data.get("cv_meta", {}).get("confusable_clusters", {}).values():
+            if identities[left] in cluster["members"] and identities[right] in cluster["members"]:
+                patches = [score_patch(aligned, b, patch, mask) for patch in cluster["patches"]]
+                patch_similarity = float(np.mean(patches)) if patches else -1.0
+                metrics.update(l3_patch_similarity=patch_similarity,
+                               l3_final_separation=float(1.0 - (0.35 * similarity + 0.65 * patch_similarity)))
+                break
+    return metrics
+
+
+def check_source_art(plan, db, catalog):
     from watcher.config import LoadConfig
     from watcher.context import RuntimeContext
     ctx = RuntimeContext(cfg=LoadConfig())
     from watcher.feature import (ActionCardHandler, CharacterCardHandler, CropBox,
                                  ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit)
     from watcher.enums import ECtrlType
+    from watcher.cv_recognition import extract_l1, extract_l2
     begin = time.perf_counter()
     data, features, sharables = catalog
     root, assets = Path(plan["cards_root"]), []
@@ -369,7 +395,7 @@ def check_source_art(plan, catalog):
         for path in sorted((root / "actions/extras").glob("extra_*.png")):
             match = re.fullmatch(r"extra_(\d+)_(action|token)_(\d+)\.png", path.name)
             require(match is not None, "Invalid extra filename: " + path.name)
-            assets.append(("actions", int(match[3]) + (sharables if match[2] == "token" else 0), path))
+            assets.append(("golden_extras", int(match[3]) + (sharables if match[2] == "token" else 0), path))
     for family in ("controls", "inline_controls", "digits"):
         if family not in families:
             continue
@@ -383,17 +409,28 @@ def check_source_art(plan, catalog):
     for (family, identity, path), pending in zip(assets, prefetch_images(asset[2] for asset in assets)):
         try:
             frame = bgra(pending.result())
-            if family in {"actions", "characters"}:
-                handler = ActionCardHandler(ctx=ctx) if family == "actions" else CharacterCardHandler(ctx=ctx)
+            if family == "golden_extras":
+                handler = ActionCardHandler(ctx=ctx)
                 handler.OnResize(CropBox(0, 0, frame.shape[1], frame.shape[0]))
-                handler.frame_buffer = frame
-                vectors = handler.ExtractCardFeatures()
-                matrices = (features[family + "_a"], features[family + "_d"])
-                identities = list(range(len(data[family]))) + (data["extras"] if family == "actions" else [])
+                actual, distance, details = handler.Update(frame, db)
+                if actual != identity:
+                    mismatches.append({"path": str(path), "family": family, "expected": identity,
+                                       "actual": int(actual), "distance": float(distance), "details": details})
+                continue
+            if family in {"actions", "characters"}:
+                kind = "action" if family == "actions" else "char"
+                l1 = extract_l1(frame, kind)
+                cosine = float(np.dot(l1, features[kind + "_l1"][identity]))
+                l2_equal = np.array_equal(extract_l2(frame, kind), features[kind + "_l2"][identity])
+                ingame_cosine = float(np.dot(extract_l1(frame, "char_ingame"), features["char_ingame_l1"][identity])) if kind == "char" else 1.0
+                if cosine < .9999 or not l2_equal or ingame_cosine < .9999:
+                    mismatches.append({"path": str(path), "family": family, "expected": identity,
+                                       "l1_cosine": cosine, "l2_equal": bool(l2_equal), "char_ingame_cosine": ingame_cosine})
+                continue
             else:
                 extractor = {"controls": ExtractFeature_Control, "inline_controls": ExtractFeature_Control_Single,
                              "digits": ExtractFeature_Digit}[family]
-                vectors, matrices = (extractor(frame, ctx=ctx),), (features["ctrls" if family == "controls" else family],)
+                vectors, matrices = (extractor(frame, ctx=ctx),), (features[{"controls": "ctrls_bits", "digits": "digits_bits"}.get(family, family)],)
                 identities = list(range(len(matrices[0])))
             distances = [np.count_nonzero(matrix != vector, axis=1) for matrix, vector in zip(matrices, vectors)]
             candidates = [i for i, canonical in enumerate(identities) if canonical == identity]
@@ -404,9 +441,11 @@ def check_source_art(plan, catalog):
                                    "distances": [int(d.min()) for d in distances]})
         except (OSError, ValueError) as exc:
             mismatches.append({"path": str(path), "family": family, "expected": identity, "reason": str(exc)})
-    return {"checked": len(assets), "matched": len(assets) - len(mismatches), "mismatched": len(mismatches),
+    counts = {"canonical": sum(family != "golden_extras" for family, _, _ in assets),
+              "retired_golden": sum(family == "golden_extras" for family, _, _ in assets)}
+    return {"checked": len(assets), "matched": len(assets) - len(mismatches), "mismatched": len(mismatches), "counts": counts,
             "mismatches": mismatches, "timing": timing_stats([time.perf_counter() - begin]),
-            "rule": "Current production descriptors must exactly match a template of the expected canonical identity"}
+            "rule": "Canonical L1 cosine >= 0.9999, exact L2 and Hamming agreement; retired Golden art must recognize its canonical identity"}
 
 
 class BackendSession:
@@ -434,9 +473,7 @@ class BackendSession:
                 db.Load()
                 self.catalogs[key] = load_catalog(db)
             except Exception:
-                for ann in db.anns:
-                    if ann is not None:
-                        ann.unload()
+                db.Close()
                 raise
             self.databases[key] = db
         return self.databases[key], self.catalogs[key]

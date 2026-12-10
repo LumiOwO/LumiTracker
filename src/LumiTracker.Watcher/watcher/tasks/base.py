@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 from types import SimpleNamespace
 
 from ..context import RuntimeContext
+from ..engine.dirty_gate import DirtyGate
 
 class TaskBase(ABC):
     def __init__(self, frame_manager=None, ctx=None):
@@ -13,6 +14,38 @@ class TaskBase(ABC):
         self.fm = frame_manager if frame_manager is not None else SimpleNamespace(db=ctx.db, ctx=ctx)
         self.db = ctx.db
         self.frame_buffer = None
+        self.dirty_gate = getattr(frame_manager, "dirty_gate", None) or DirtyGate(ctx.clock)
+
+    def InvalidateDirtyCache(self):
+        self.dirty_gate.Invalidate(self)
+
+    def DirtyRegions(self):
+        box = getattr(self, "crop_box", None)
+        return [("main", box)] if box is not None else []
+
+    def FiltersAreIdle(self):
+        filters = getattr(self, "filters", None)
+        if filters is None:
+            stream = getattr(self, "filter", None)
+            filters = [] if stream is None else [stream]
+        return all(stream.IsIdle() for stream in filters)
+
+    def CanSkip(self, name, box, idle=None, dependencies=None):
+        if not self.ctx.cfg.dirty_roi_gating or self.frame_buffer is None:
+            return False
+        if idle is None:
+            idle = self.FiltersAreIdle()
+        return self.dirty_gate.CanSkip(self, name, box, self.frame_buffer, idle, dependencies)
+
+    def ObserveRegion(self, name, box, negative, dependencies=None):
+        self.dirty_gate.Observe(self, name, box, self.frame_buffer, negative, dependencies)
+
+    def CanThrottle(self, interval):
+        return self.dirty_gate.CanSkip(self, "main", self.crop_box, self.frame_buffer,
+                                       self.FiltersAreIdle(), max_age=interval)
+
+    def SkipIdleTick(self):
+        self.filter.Filter(self.filter.NULL_VAL)
 
     def SetFrameBuffer(self, frame_buffer):
         self.frame_buffer = frame_buffer

@@ -5,7 +5,7 @@ from ..config import override
 from ..feature import CropBox, ExtractFeature_Control, ExtractFeature_Digit_Binalized
 from ..feature import ExtractFeature_Control_Single, HashToFeature, FeatureDistance
 from ..image_io import SaveImage
-from ..stream_filter import StreamFilter
+from ..stream_filter import StreamFilter, DEFAULT_PROFILE, ROUND_PROFILE
 
 import numpy as np
 import logging
@@ -27,11 +27,14 @@ class RoundTask(TaskBase):
 
     @override
     def Reset(self):
-        self.filter = StreamFilter(ctx=self.ctx, null_val=-1, cooldown=30)
-        self.turn_filter = StreamFilter(ctx=self.ctx, null_val=ETurn.Null)
+        self.InvalidateDirtyCache()
+        self.filter = StreamFilter(ctx=self.ctx, null_val=-1, **ROUND_PROFILE)
+        self.turn_filter = StreamFilter(ctx=self.ctx, null_val=ETurn.Null, **DEFAULT_PROFILE)
+        self.raw_turn = ETurn.Null
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
+        self.InvalidateDirtyCache()
         box    = self.ctx.regions[ratio_type][ERegionType.Round]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
@@ -73,18 +76,27 @@ class RoundTask(TaskBase):
             if dist <= self.ctx.cfg.strict_threshold:
                 detected = ETurn.Op
 
+        self.raw_turn = detected
         detected = self.turn_filter.Filter(detected, dist)
         if detected != ETurn.Null:
             self.ctx.LogDebug(turn=f"{detected}", dist=dist)
             self.fm.SetTurn(detected)
 
     def TickRound(self):
+        if (self.CanSkip("main", self.crop_box, idle=self.filter.IsIdle())
+                or (getattr(self.fm, "state", None) is not None
+                    and self.fm.state.GetState().name == "ActionPhase"
+                    and self.dirty_gate.CanSkip(self, "main", self.crop_box, self.frame_buffer,
+                                               self.filter.IsIdle(), max_age=0.05))):
+            self.filter.Filter(-1)
+            return
         buffer = self.frame_buffer[
             self.crop_box.top  : self.crop_box.bottom, 
             self.crop_box.left : self.crop_box.right
         ]
 
         cur_round = self.DetectCurrentRound(buffer)
+        self.ObserveRegion("main", self.crop_box, cur_round == -1)
         # before = cur_round
         cur_round = self.filter.Filter(cur_round, dist=0)
         # after = cur_round
@@ -149,7 +161,9 @@ class RoundTask(TaskBase):
         content = buffer[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right]
         feature = ExtractFeature_Control(content, ctx=self.ctx)
         ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
-        found = (dists[0] <= self.ctx.cfg.strict_threshold) and ECtrlType.IsRound(ctrl_ids[0])
+        # Keep digit matching strict; allow unambiguous small text rasterization.
+        ambiguous = dists[0] > self.ctx.cfg.strict_threshold and dists[1] - dists[0] <= 5
+        found = (dists[0] <= self.ctx.cfg.threshold) and not ambiguous and ECtrlType.IsRound(ctrl_ids[0])
 
         # self.ctx.LogDebug(found=found, dists=dists[:3], cur_round=cur_round)
 

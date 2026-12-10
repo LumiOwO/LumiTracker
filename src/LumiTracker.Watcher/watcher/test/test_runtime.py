@@ -72,10 +72,11 @@ class RuntimeTests(unittest.TestCase):
             db = CardDatabase()
             db.Load()
             self.assertTrue(db.data["actions"])
-            self.assertEqual(len(db.anns), 6)
+            self.assertEqual(set(db.templates), {"action_l1", "action_l2", "char_l1", "char_ingame_l1",
+                                                 "char_l2", "ctrls_bits", "digits_bits"})
             db.Close()
             db.Close()
-            self.assertTrue(all(ann is None for ann in db.anns))
+            self.assertFalse(db.templates)
         with workspace() as root:
             db = CardDatabase(database_dir=root)
             with self.assertRaises(FileNotFoundError):
@@ -141,30 +142,34 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(second.ctx.regions[ERatioType.E16_9][ERegionType.GameStart], [.4, .4, .1, .1])
         self.assertEqual(regions._REGIONS, defaults)
 
-    def TestCalltimeThresholdsAndStreamFilterContext(self):
+    def TestCardBatchContextAndStreamFilterContext(self):
+        from watcher.cv_recognition import RecognitionResult
         cfg = config.LoadConfig()
         ctx = RuntimeContext(cfg=cfg, db=fake_database())
         handler = ActionCardHandler(ctx=ctx)
-        handler.ExtractCardFeatures = lambda: (None, None)
-        db = SimpleNamespace(SearchByFeature=lambda *args: ([0, 1, 2, 3], [20, 90, 95, 100]))
-        self.assertEqual(handler.Update(None, db)[0], 0)
-        cfg.threshold = 10
-        self.assertEqual(handler.Update(None, db)[0], -1)
-        cfg.strict_threshold = 21
-        self.assertEqual(handler.Update(None, db)[0], 0)
-        with patch.multiple(config.cfg, threshold=10, strict_threshold=19):
-            standalone = ActionCardHandler()
-            standalone.ExtractCardFeatures = lambda: (None, None)
-            self.assertEqual(standalone.Update(None, db)[0], -1)
-            config.cfg.threshold = 26
-            self.assertEqual(standalone.Update(None, db)[0], 0)
-        a, b = RuntimeContext(), RuntimeContext()
+        handler.OnResize(CropBox(1, 2, 5, 7))
+        frame = np.zeros((10, 8, 4), dtype=np.uint8)
+        details = {"l1": .95, "l2": .91, "margin": .10, "alignment": (0, 0), "candidates": []}
+        calls = []
+        def recognize(images, kinds, events=None, observed_costs=None):
+            calls.append((images, kinds, events, observed_costs))
+            return [RecognitionResult(0, 9.0, 1.25, details)]
+        db = SimpleNamespace(RecognizeCards=recognize)
+        self.assertEqual(handler.Update(frame, db, observed_cost=2), (0, 9.0, details))
+        self.assertEqual(handler.quality, 1.25)
+        self.assertIs(handler.cfg, cfg)
+        self.assertTrue(np.shares_memory(calls[0][0][0], frame))
+        self.assertEqual(calls[0][0][0].shape, (5, 4, 4))
+        self.assertEqual(calls[0][1], ["action"])
+        self.assertEqual(calls[0][3], [2])
+        a = RuntimeContext(clock=MediaClock())
+        b = RuntimeContext(clock=MediaClock())
         a.cfg.strict_threshold, b.cfg.strict_threshold = 1, 19
         left, right = StreamFilter(-1, ctx=a), StreamFilter(-1, ctx=b)
-        left.window.UpdateWindow(0, 10)
-        right.window.UpdateWindow(0, 10)
-        self.assertFalse(left.window.records[0].is_strict)
-        self.assertTrue(right.window.records[0].is_strict)
+        self.assertEqual(left.Filter(0, dist=10), -1)
+        self.assertEqual(right.Filter(0, dist=10), -1)
+        self.assertAlmostEqual(left._records[0].weighted_time, 0.02)
+        self.assertAlmostEqual(right._records[0].weighted_time, 0.025)
 
     def TestObserversAndWorkerCleanupAreInstanceOwned(self):
         observer = Observer()
@@ -190,13 +195,17 @@ class RuntimeTests(unittest.TestCase):
         worker.Close()
         worker.Close()
         self.assertFalse(worker.databases)
-        self.assertTrue(all(ann is None for ann in db.anns))
+        self.assertFalse(db.templates)
 
-    def TestWemeetMissingRatioDefectRemainsExplicit(self):
+    def TestWemeetContentResizeUsesEffectiveRatio(self):
         manager = FrameManager(client_type="WeMeet", db=fake_database())
-        manager.FindContentBox = lambda frame: setattr(manager, "content_box", (0, 0, 640, 360))
-        with self.assertRaisesRegex(TypeError, "ratio_type"):
-            manager.OnFrameArrived(np.zeros((360, 640, 4), np.uint8))
+        manager.FindContentBox = lambda frame: setattr(manager, "content_box", (40, 20, 680, 380))
+        manager.Resize(720, 400)
+        with patch.object(manager.task_registry, "OnResize", wraps=manager.task_registry.OnResize) as resize:
+            manager.OnFrameArrived(np.zeros((400, 720, 4), np.uint8))
+        resize.assert_called_once_with(640, 360, ERatioType.E16_9)
+        self.assertEqual(manager.task_registry.GameStart.frame_buffer.shape, (360, 640, 4))
+        self.assertEqual(manager._last_card_back_size, (640, 360))
 
 
 class CaptureTests(unittest.TestCase):

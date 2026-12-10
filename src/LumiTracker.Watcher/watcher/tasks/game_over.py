@@ -4,7 +4,7 @@ from ..enums import EAnnType, ECtrlType, EGameEvent, ERegionType, ETurn
 from ..config import cfg, override
 from ..feature import CropBox, ExtractFeature_Control
 from ..image_io import SaveImage
-from ..stream_filter import StreamFilter
+from ..stream_filter import StreamFilter, DEFAULT_PROFILE
 
 import numpy as np
 import logging
@@ -26,10 +26,12 @@ class GameOverTask(TaskBase):
 
     @override
     def Reset(self):
-        self.filter = StreamFilter(ctx=self.ctx, null_val=EGameResult.Null)
+        self.InvalidateDirtyCache()
+        self.filter = StreamFilter(ctx=self.ctx, null_val=EGameResult.Null, **DEFAULT_PROFILE)
     
     @override
     def OnResize(self, client_width, client_height, ratio_type):
+        self.InvalidateDirtyCache()
         box    = self.ctx.regions[ratio_type][ERegionType.GameOver]
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
@@ -40,7 +42,11 @@ class GameOverTask(TaskBase):
 
     @override
     def Tick(self):
-        res, dist = self.DetectGameResult()
+        if self.CanSkip("main", self.crop_box):
+            res, dist = EGameResult.Null, 100
+        else:
+            res, dist = self.DetectGameResult()
+            self.ObserveRegion("main", self.crop_box, res == EGameResult.Null)
         res = self.filter.Filter(res, dist)
 
         if res != EGameResult.Null:

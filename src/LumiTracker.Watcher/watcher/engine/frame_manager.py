@@ -8,6 +8,7 @@ from ..context import RuntimeContext
 from ..capture.preprocess import WeMeetContentCropper
 from .task_registry import TaskRegistry
 from .match_state import MatchState
+from .dirty_gate import DirtyGate
 
 from ..states import *
 
@@ -21,6 +22,9 @@ class FrameManager:
             self.db.Load()
         self.match_state = MatchState(game_start_time=self.ctx.clock.Now())
         self.cropper = WeMeetContentCropper(self.ctx)
+        self.dirty_gate = DirtyGate(self.ctx.clock)
+        self.turn_changed_at = self.ctx.clock.PerfCounter()
+        self.turn_epoch = 0
         self.task_registry = TaskRegistry(self)
 
         # game states for state machine
@@ -49,6 +53,7 @@ class FrameManager:
         self.client_type     = client_type
         self.content_box     = ()
         self.content_not_found_warned = False
+        self._last_card_back_size = None
 
     def StartNewGame(self):
         self.game_start_time = self.ctx.clock.Now()
@@ -57,6 +62,8 @@ class FrameManager:
         self.op_card_back    = np.zeros((0,))
         self.op_characters   = [-1, -1, -1]
         self.turn            = ETurn.Null
+        self.turn_changed_at = self.ctx.clock.PerfCounter()
+        self.turn_epoch += 1
         self.first_turn      = ETurn.Null
         self.starting_hand   = []
 
@@ -65,6 +72,8 @@ class FrameManager:
             return
 
         self.turn = turn
+        self.turn_changed_at = self.ctx.clock.PerfCounter()
+        self.turn_epoch += 1
         if self.first_turn == ETurn.Null:
             self.first_turn = turn
 
@@ -78,16 +87,20 @@ class FrameManager:
         self.content_not_found_warned = False
         self.task_registry.OnResize(client_width, client_height, ratio_type)
 
-        # Resize card backs
-        if self.my_card_back.size > 0 and self.op_card_back.size > 0:
-            box    = self.ctx.regions[ratio_type][ERegionType.CardBack]
-            width  = round(client_width  * box[2])
-            height = round(client_height * box[3])
-            self.my_card_back = cv2.resize(self.my_card_back, (width, height), interpolation=cv2.INTER_LANCZOS4)
-            self.op_card_back = cv2.resize(self.op_card_back, (width, height), interpolation=cv2.INTER_LANCZOS4)
+        if self.client_type != EClientType.WeMeet.name:
+            self._ResizeCardBacks(client_width, client_height, ratio_type)
 
         if self.test_on_resize:
             self.need_capture = True
+
+    def _ResizeCardBacks(self, width, height, ratio_type):
+        box = self.ctx.regions[ratio_type][ERegionType.CardBack]
+        size = (round(width * box[2]), round(height * box[3]))
+        if self.my_card_back.size > 0:
+            self.my_card_back = cv2.resize(self.my_card_back, size, interpolation=cv2.INTER_LANCZOS4)
+        if self.op_card_back.size > 0:
+            self.op_card_back = cv2.resize(self.op_card_back, size, interpolation=cv2.INTER_LANCZOS4)
+        self._last_card_back_size = (width, height)
 
     def CaptureTest(self, image):
         if self.log_dir == "":
@@ -118,8 +131,11 @@ class FrameManager:
                     return
                 # Remember to resize tasks!
                 left, top, right, bottom = self.content_box
-                # Deferred Stage 2 defect: preserve the missing ratio_type argument.
-                self.task_registry.OnResize(right - left, bottom - top)
+                width, height = right - left, bottom - top
+                ratio_type = self.ctx.regions.GetRatioType(width, height)
+                self.task_registry.OnResize(width, height, ratio_type)
+                if (width, height) != self._last_card_back_size:
+                    self._ResizeCardBacks(width, height, ratio_type)
 
             left, top, right, bottom = self.content_box
             frame_buffer = frame_buffer[top:bottom, left:right]
@@ -132,8 +148,14 @@ class FrameManager:
         ####################
         # Main tasks
         # Note: No PreTick & PostTick is needed right now.
+        self.dirty_gate.Prepare(frame_buffer, self.tasks)
         for task in self.tasks:
             task.SetFrameBuffer(frame_buffer)
+            if self.state.GetState() == EGameState.ActionPhase and task in (
+                    self.task_registry.GameStart, self.task_registry.GameOver):
+                if task.CanThrottle(0.10):
+                    task.SkipIdleTick()
+                    continue
             task.Tick()
 
         # State transfer
@@ -145,6 +167,7 @@ class FrameManager:
         transfer = (self.task_registry.GameStart.detected) or (new_state != old_state)
 
         if transfer:
+            self.dirty_gate.Invalidate()
             self.ctx.LogDebug(info=f"[GameState] {old_state.name} ---> {new_state.name}")
 
             self.state.OnExit(to_state=new_state)

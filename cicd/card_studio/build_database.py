@@ -1,7 +1,8 @@
-"""Offline database, index, enum and optional image generation."""
+"""Offline template database, enum and optional image generation."""
 
 import argparse
 import csv
+import io
 import json
 import os
 import re
@@ -9,6 +10,7 @@ import shutil
 import struct
 import sys
 import zlib
+import zipfile
 from collections import defaultdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,21 +23,18 @@ SNAPSHOT_JPEG_QUALITY = 82
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE_ROOT / "src/LumiTracker.Watcher"))
 
-from annoy import AnnoyIndex
 import cv2
 import numpy as np
 
 from watcher.config import LoadConfig, LogDebug, LogWarning
 from watcher.enums import EActionCardType, EAnnType, ECostType, ECtrlType, EElementType, ELanguage
+from watcher.cv_recognition import descriptor_metadata, extract_l1, extract_l2, safe_mask
 from watcher.feature import (
-    ActionCardHandler,
-    CharacterCardHandler,
     CropBox,
     ExtractFeature_Control,
     ExtractFeature_Control_Single,
     ExtractFeature_Digit,
     FeatureDistance,
-    GetHashSize,
     ImageHash,
 )
 from watcher.image_io import LoadImage, SaveImage
@@ -146,6 +145,85 @@ def string_to_variable_name(s):
     return "".join(words)
 
 
+def write_template_archive(path, arrays):
+    with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        for name in sorted(arrays):
+            array = np.ascontiguousarray(arrays[name])
+            if array.dtype.kind == "f":
+                array = array.astype("<f4", copy=False)
+            buffer = io.BytesIO()
+            np.lib.format.write_array(buffer, array, version=(1, 0), allow_pickle=False)
+            info = zipfile.ZipInfo(name + ".npy", date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            info.compress_type = zipfile.ZIP_DEFLATED
+            archive.writestr(info, buffer.getvalue(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=6)
+
+
+def mine_confusable_clusters(layer1, layer2):
+    similarities = layer1 @ layer1.T
+    parents = list(range(len(layer1)))
+
+    def find_root(index):
+        while parents[index] != index:
+            parents[index] = parents[parents[index]]
+            index = parents[index]
+        return index
+
+    pairs = np.argwhere(np.triu(similarities > 0.88, k=1))
+    for left, right in pairs:
+        left_root, right_root = find_root(int(left)), find_root(int(right))
+        if left_root != right_root:
+            parents[max(left_root, right_root)] = min(left_root, right_root)
+    groups = defaultdict(list)
+    for index in range(len(layer1)):
+        groups[find_root(index)].append(index)
+
+    valid = safe_mask("action", (48, 72)).astype(np.float32)
+    patch_size = 10
+    mask_integral = cv2.integral(valid)
+    coverage = (mask_integral[patch_size:, patch_size:] - mask_integral[:-patch_size, patch_size:]
+                - mask_integral[patch_size:, :-patch_size] + mask_integral[:-patch_size, :-patch_size])
+    clusters = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        variance = np.var(layer2[members].astype(np.float32), axis=0)
+        energy = (variance[:, :, 0] + 2.0 * (variance[:, :, 1] + variance[:, :, 2])) * valid
+        integral = cv2.integral(energy)
+        scores = (integral[patch_size:, patch_size:] - integral[:-patch_size, patch_size:]
+                  - integral[patch_size:, :-patch_size] + integral[:-patch_size, :-patch_size])
+        scores[coverage < patch_size * patch_size * 0.5] = -1.0
+        y, x = np.unravel_index(np.argmax(scores), scores.shape)
+        first_score = float(scores[y, x])
+        patches = [[int(x), int(y), int(x + patch_size), int(y + patch_size)]]
+        # Cover the least-separated sibling pair instead of repeating a dominant variation.
+        least_coverage = float("inf")
+        second_energy = energy
+        for left_index, left in enumerate(members):
+            for right in members[left_index + 1:]:
+                variance = (layer2[left].astype(np.float32) - layer2[right].astype(np.float32)) ** 2 / 4.0
+                pair_energy = (variance[:, :, 0] + 2.0 * variance[:, :, 1:].sum(axis=2)) * valid
+                total = float(pair_energy.sum())
+                if total < 1e-3:
+                    continue
+                fraction = float(pair_energy[y:y + patch_size, x:x + patch_size].sum()) / total
+                if fraction < least_coverage:
+                    least_coverage = fraction
+                    second_energy = pair_energy
+        integral = cv2.integral(second_energy)
+        scores = (integral[patch_size:, patch_size:] - integral[:-patch_size, patch_size:]
+                  - integral[patch_size:, :-patch_size] + integral[:-patch_size, :-patch_size])
+        scores[coverage < patch_size * patch_size * 0.5] = -1.0
+        scores[max(0, y - patch_size + 1):y + patch_size,
+               max(0, x - patch_size + 1):x + patch_size] = -1.0
+        y, x = np.unravel_index(np.argmax(scores), scores.shape)
+        if float(scores[y, x]) > first_score * 0.30:
+            patches.append([int(x), int(y), int(x + patch_size), int(y + patch_size)])
+        clusters[str(len(clusters))] = {"members": members, "patches": patches}
+    return clusters
+
+
 class DatabaseUpdateContext:
     def __init__(self):
         self.save_image_assets = False
@@ -156,20 +234,16 @@ class DatabaseUpdateContext:
         self.num_characters = 0
 
 
-DEFAULT_ANN_N_TREES = 20
-
-
 class DatabaseBuilder:
     def __init__(self, cards_dir, assets_dir, repo_root, allow_shared_write=False):
         self.cfg = LoadConfig()
-        self.ann_n_trees = DEFAULT_ANN_N_TREES
         self.cfg.cards_dir = str(Path(cards_dir).resolve())
         self.cfg.assets_dir = str(Path(assets_dir).resolve())
         self.cfg.database_dir = str(Path(assets_dir).resolve() / "database")
         self.repo_root = Path(repo_root).resolve()
         self.allow_shared_write = allow_shared_write
         self.data = {}
-        self.anns = [None] * EAnnType.ANN_COUNT.value
+        self.templates = {}
         self.ctx = SimpleNamespace(cfg=self.cfg, observer=None)
 
     def CheckHashDistances(self, test_name, hashs, name_func):
@@ -182,9 +256,7 @@ class DatabaseBuilder:
         SaveImage(image, self.CheckWrite(path), remove_alpha)
 
     def Close(self):
-        for ann in self.anns:
-            if ann is not None:
-                ann.unload()
+        pass
 
     def __getitem__(self, key):
         return self.data[key]
@@ -205,8 +277,7 @@ class DatabaseBuilder:
             feature = ExtractFeature_Control(image, ctx=self.ctx)
             features[i] = feature
 
-        ann = self.CreateAndSaveAnn(features, EAnnType.CTRLS)
-        self.anns[EAnnType.CTRLS.value] = ann
+        self.templates["ctrls_bits"] = np.asarray(features, dtype=np.uint8)
 
         print(f"Loaded {n_controls} images from {controls_dir}")
 
@@ -239,15 +310,12 @@ class DatabaseBuilder:
                 row["id"] = int(row["id"]) + num_sharable
                 csv_data.append(row)
 
-        handler = ActionCardHandler(ctx=self.ctx)
-        handler.OnResize(CropBox(0, 0, 420, 720))
-
         arcane_legends = []
         action_cards_dir = os.path.join(self.cfg.cards_dir, "actions")
         num_actions = len(csv_data)
         actions = [None] * num_actions
-        ahashs = [None] * num_actions
-        dhashs = [None] * num_actions
+        layer1 = [None] * num_actions
+        layer2 = [None] * num_actions
         for image_idx, row in enumerate(csv_data):
             card_id = int(row["id"])
             if image_idx < num_sharable:
@@ -271,8 +339,8 @@ class DatabaseBuilder:
                 output.parent.mkdir(parents=True, exist_ok=True)
                 output.write_bytes(encode_snapshot_jpeg(snapshot))
 
-            handler.frame_buffer = image
-            ahash, dhash = handler.ExtractCardFeatures()
+            layer1[card_id] = extract_l1(image, "action")
+            layer2[card_id] = extract_l2(image, "action")
 
             cost_type = row["element"]
             if "," in row["cost"]:
@@ -300,40 +368,17 @@ class DatabaseBuilder:
             elif action["type"] == EActionCardType.Artifact.value:
                 ctx.num_artifacts += 1
 
-            ahashs[card_id] = ahash
-            dhashs[card_id] = dhash
             actions[card_id] = action
 
-        print(f"Loaded {len(ahashs)} images from {action_cards_dir}")
+        print(f"Loaded {len(layer1)} images from {action_cards_dir}")
         self.data["actions"] = actions
 
-        extra_cards_dir = os.path.join(action_cards_dir, "extras")
-        extra_image_names = os.listdir(extra_cards_dir)
-        num_extra_goldens = len(extra_image_names)
+        num_extra_goldens = 0
         num_arcane_legends = len(arcane_legends)
-        num_extras = num_extra_goldens + num_arcane_legends * 2
+        num_extras = num_arcane_legends * 2
         extras = [None] * num_extras
-        ahash_extras = [None] * num_extras
-        dhash_extras = [None] * num_extras
-
-        for extra_image_name in extra_image_names:
-            info = extra_image_name[:-4]
-            parts = info.split("_")
-            extra_id = int(parts[1])
-            mapped_id = int(parts[3])
-            if parts[2] == "token":
-                mapped_id += num_sharable
-
-            extra_path = os.path.join(action_cards_dir, "extras", extra_image_name)
-            image = LoadImage(extra_path)
-            if image is None:
-                alert(info=f"Failed to load image: {extra_path}")
-
-            handler.frame_buffer = image
-            ahash, dhash = handler.ExtractCardFeatures()
-            extras[extra_id] = mapped_id
-            ahash_extras[extra_id] = ahash
-            dhash_extras[extra_id] = dhash
+        layer1_extras = [None] * num_extras
+        layer2_extras = [None] * num_extras
 
         boxes = [
             (-22, 0, 315, 540),
@@ -353,32 +398,15 @@ class DatabaseBuilder:
                 else:
                     buffer[:720 - top, :420 - left] = region
                 buffer = cv2.resize(buffer, (420, 720), interpolation=cv2.INTER_LANCZOS4)
-                handler.frame_buffer = buffer
-                ahash, dhash = handler.ExtractCardFeatures()
-
-                extra_id = j * num_arcane_legends + i + num_extra_goldens
+                extra_id = j * num_arcane_legends + i
                 extras[extra_id] = mapped_id
-                ahash_extras[extra_id] = ahash
-                dhash_extras[extra_id] = dhash
+                layer1_extras[extra_id] = extract_l1(buffer, "action")
+                layer2_extras[extra_id] = extract_l2(buffer, "action")
 
-        print(f"Added {len(ahash_extras)} extra images = {num_extra_goldens} goldens + {num_arcane_legends} arcane legends * 2")
-
-        ahashs += ahash_extras
-        dhashs += dhash_extras
+        print(f"Added {num_extras} generated views = {num_arcane_legends} arcane legends * 2")
         self.data["extras"] = extras
-
-        if self.cfg.DEBUG:
-            self.CheckHashDistances(
-                "actions_a", ahashs,
-                lambda i: actions[i if i < num_actions else extras[i - num_actions]]["zh-HANS"],
-            )
-            self.CheckHashDistances(
-                "actions_d", dhashs,
-                lambda i: actions[i if i < num_actions else extras[i - num_actions]]["zh-HANS"],
-            )
-
-        self.anns[EAnnType.ACTIONS_A.value] = self.CreateAndSaveAnn(ahashs, EAnnType.ACTIONS_A)
-        self.anns[EAnnType.ACTIONS_D.value] = self.CreateAndSaveAnn(dhashs, EAnnType.ACTIONS_D)
+        self.templates["action_l1"] = np.asarray(layer1 + layer1_extras, dtype=np.float32)
+        self.templates["action_l2"] = np.asarray(layer2 + layer2_extras, dtype=np.uint8)
 
         ctx.num_sharable_actions = num_sharable
         ctx.num_extra_goldens = num_extra_goldens
@@ -392,11 +420,10 @@ class DatabaseBuilder:
             data = [row for row in csv.DictReader(csv_file)]
         num_characters = len(data)
 
-        handler = CharacterCardHandler(ctx=self.ctx)
-        handler.OnResize(CropBox(0, 0, 420, 720))
         characters_dir = os.path.join(self.cfg.cards_dir, "characters")
-        ahashs = [None] * num_characters
-        dhashs = [None] * num_characters
+        layer1 = [None] * num_characters
+        ingame_layer1 = [None] * num_characters
+        layer2 = [None] * num_characters
         talent_to_character = {}
         characters = [None] * num_characters
 
@@ -407,10 +434,9 @@ class DatabaseBuilder:
             if image is None:
                 alert(info=f"Failed to load image: {image_path}")
 
-            handler.frame_buffer = image
-            ahash, dhash = handler.ExtractCardFeatures()
-            ahashs[card_id] = ahash
-            dhashs[card_id] = dhash
+            layer1[card_id] = extract_l1(image, "char")
+            ingame_layer1[card_id] = extract_l1(image, "char_ingame")
+            layer2[card_id] = extract_l2(image, "char")
 
             name_langs = {}
             for lang_idx in range(ELanguage.NumELanguages.value):
@@ -442,12 +468,9 @@ class DatabaseBuilder:
         self.data["talent_to_character"] = talent_to_character
         ctx.num_characters = num_characters
 
-        if self.cfg.DEBUG:
-            self.CheckHashDistances("characters_a", ahashs, lambda i: characters[i]["zh-HANS"])
-            self.CheckHashDistances("characters_d", dhashs, lambda i: characters[i]["zh-HANS"])
-
-        self.anns[EAnnType.CHARACTERS_A.value] = self.CreateAndSaveAnn(ahashs, EAnnType.CHARACTERS_A)
-        self.anns[EAnnType.CHARACTERS_D.value] = self.CreateAndSaveAnn(dhashs, EAnnType.CHARACTERS_D)
+        self.templates["char_l1"] = np.asarray(layer1, dtype=np.float32)
+        self.templates["char_ingame_l1"] = np.asarray(ingame_layer1, dtype=np.float32)
+        self.templates["char_l2"] = np.asarray(layer2, dtype=np.uint8)
 
     def _UpdateGeneratedEnums(self, ctx: DatabaseUpdateContext):
         e_actions = [string_to_variable_name(action["en-US"]) for action in self.data["actions"]]
@@ -580,7 +603,7 @@ class DatabaseBuilder:
             image = LoadImage(os.path.join(self.cfg.cards_dir, "digits", f"{i}.png"))
             image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGRA)
             digit_hashs[i] = ExtractFeature_Digit(image, ctx=self.ctx)
-        self.anns[EAnnType.DIGITS.value] = self.CreateAndSaveAnn(digit_hashs, EAnnType.DIGITS)
+        self.templates["digits_bits"] = np.asarray(digit_hashs, dtype=np.uint8)
         if self.cfg.DEBUG:
             self.CheckHashDistances("digits", digit_hashs, name_func=lambda i: "")
 
@@ -598,11 +621,8 @@ class DatabaseBuilder:
             shutil.copy(os.path.join(self.cfg.cards_dir, "empty.png"), dst_file)
 
     def _Update(self, ctx: DatabaseUpdateContext):
-        outputs = [Path(self.cfg.database_dir) / self.cfg.db_filename]
-        outputs += [
-            Path(self.cfg.database_dir) / (ann.name.lower() + ".ann")
-            for ann in EAnnType if ann != EAnnType.ANN_COUNT
-        ]
+        outputs = [Path(self.cfg.database_dir) / self.cfg.db_filename,
+                   Path(self.cfg.database_dir) / "templates.npz"]
         outputs += [
             self.repo_root / "src/LumiTracker.Config/Enums.gen.cs",
             self.repo_root / "src/LumiTracker.Watcher/watcher/_enums_gen.py",
@@ -618,29 +638,24 @@ class DatabaseBuilder:
         self._UpdateActionCards(ctx)
         self._UpdateCharacters(ctx)
         self._UpdateExtraInfos(ctx)
+        self.data["cv_meta"] = descriptor_metadata()
+        count = len(self.data["actions"])
+        self.data["cv_meta"]["confusable_clusters"] = mine_confusable_clusters(
+            self.templates["action_l1"][:count], self.templates["action_l2"][:count])
         self._UpdateGeneratedEnums(ctx)
 
+        write_template_archive(self.CheckWrite(Path(self.cfg.database_dir) / "templates.npz"), self.templates)
         with open(self.CheckWrite(os.path.join(self.cfg.database_dir, self.cfg.db_filename)), "w", encoding="utf-8") as f:
             json.dump(self.data, f, indent=None, ensure_ascii=False)
 
-    def CreateAndSaveAnn(self, features, ann_type):
-        hash_size = GetHashSize(ann_type, ctx=self.ctx)
-        index_len = hash_size * hash_size
-        ann = AnnoyIndex(index_len, self.cfg.ann_metric)
-        for i, feature in enumerate(features):
-            ann.add_item(i, feature)
-        ann.build(self.ann_n_trees)
-        ann_filename = f"{ann_type.name.lower()}.ann"
-        ann.save(str(self.CheckWrite(os.path.join(self.cfg.database_dir, ann_filename))))
-        return ann
-
-    def SearchByFeature(self, feature, ann_type):
-        ann = self.anns[ann_type.value]
-        return ann.get_nns_by_vector(feature, n=20, include_distances=True)
-
-    def GetFeatureById(self, target_id, ann_type):
-        ann = self.anns[ann_type.value]
-        return np.array(ann.get_item_vector(target_id))
+        database_dir = Path(self.cfg.database_dir).resolve()
+        for ann_type in EAnnType:
+            if ann_type == EAnnType.ANN_COUNT:
+                continue
+            obsolete = self.CheckWrite(database_dir / (ann_type.name.lower() + ".ann"))
+            if obsolete.parent != database_dir:
+                raise PermissionError("Obsolete index must stay inside the database directory")
+            obsolete.unlink(missing_ok=True)
 
 
 def main(argv=None):

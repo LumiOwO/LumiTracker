@@ -1,8 +1,8 @@
 import numpy as np
 import cv2
-from abc import ABC, abstractmethod
 
 from .config import LogWarning, cfg, LogDebug, override
+from .cv_recognition import extract_l1, extract_l2
 from .enums import EAnnType, EActionCard, ECharacterCard, ECtrlType, EGameEvent
 
 import itertools
@@ -322,9 +322,6 @@ def ExtractFeature_Control(image, ctx=None):
     return ExtractFeature_Control_Grayed(gray_image, ctx=ctx)
 
 def ExtractFeature_Control_Single(image, ctx=None):
-    # resize
-    image = cv2.resize(image, (160, 160), interpolation=cv2.INTER_LANCZOS4)
-
     return ExtractFeature_Control(image, ctx=ctx)
 
 def ExtractFeature_Digit_Binalized(binary, ctx=None):
@@ -401,275 +398,80 @@ def ChracterName(card_id, db, lang="zh-HANS", is_short=False):
     key = (lang + "_short") if is_short else lang
     return db["characters"][card_id][key]
 
-class CardHandler(ABC):
-    def __init__(self, ctx=None):
+class CardHandler:
+    def __init__(self, ctx=None, kind="action"):
         self.ctx = ctx
         self.cfg = ctx.cfg if ctx is not None else cfg
+        self.kind = kind
+        self.event = EGameEvent.Invalid
         self.feature_buffer = None
-        self.crop_cfgs      = (self.cfg.feature_crop_box0, self.cfg.feature_crop_box1, self.cfg.feature_crop_box2)
-        self.feature_crops  = []
+        self.feature_crops = []
+        self.frame_buffer = None
+        self.region_buffer = None
+        self.crop_box = None
+        self.quality = 0.0
+        self.details = {}
+        self.ann_type_a, self.ann_type_d = self.GetAnnTypes()
 
-        self.frame_buffer   = None
-        self.region_buffer  = None
-        self.crop_box       = None  # init when resize
-
-        ann_type_a, ann_type_d = self.GetAnnTypes()
-        self.ann_type_a     = ann_type_a
-        self.ann_type_d     = ann_type_d
-
-    @abstractmethod
     def GetAnnTypes(self):
-        raise NotImplementedError()
-
-    @abstractmethod
-    def RemapCardId(self, card_id, db, dist, threshold, strict_threshold):
-        raise NotImplementedError()
-
-    @abstractmethod
-    def ExtractFeatures(self, feature_buffer):
-        raise NotImplementedError()
-
-    @abstractmethod
-    def AllowEarlyReturn(self, card_id):
-        raise NotImplementedError()
+        if self.kind == "action":
+            return EAnnType.ACTIONS_A, EAnnType.ACTIONS_D
+        return EAnnType.CHARACTERS_A, EAnnType.CHARACTERS_D
 
     def ExtractCardFeatures(self):
-        # Get card region
-        region_buffer = self.frame_buffer[
-            self.crop_box.top  : self.crop_box.bottom, 
-            self.crop_box.left : self.crop_box.right
-        ]
-        self.region_buffer = region_buffer
+        self._ExtractRegion(self.frame_buffer)
+        return self.ExtractFeatures(self.feature_buffer)
 
-        # Crop card and get feature buffer
-        self.feature_buffer[:self.feature_crops[0].height, :self.feature_crops[0].width] = region_buffer[
-            self.feature_crops[0].top  : self.feature_crops[0].bottom, 
-            self.feature_crops[0].left : self.feature_crops[0].right
-        ]
+    def ExtractFeatures(self, feature_buffer):
+        return extract_l1(feature_buffer, self.kind), extract_l2(feature_buffer, self.kind)
 
-        self.feature_buffer[:self.feature_crops[1].height, self.feature_crops[0].width:] = region_buffer[
-            self.feature_crops[1].top  : self.feature_crops[1].bottom, 
-            self.feature_crops[1].left : self.feature_crops[1].right
-        ]
-
-        self.feature_buffer[self.feature_crops[1].height:, self.feature_crops[0].width:] = region_buffer[
-            self.feature_crops[2].top  : self.feature_crops[2].bottom, 
-            self.feature_crops[2].left : self.feature_crops[2].right
-        ]
-
-        # Extract feature
-        features = self.ExtractFeatures(self.feature_buffer)
-        return features
-
-    def Update(self, frame_buffer, db, check_next_dist=True,
-                    threshold=None, strict_threshold=None, _debug=False):
-        config = self.ctx.cfg if self.ctx is not None else cfg
-        threshold = config.threshold if threshold is None else threshold
-        strict_threshold = config.strict_threshold if strict_threshold is None else strict_threshold
+    def _ExtractRegion(self, frame_buffer):
         self.frame_buffer = frame_buffer
+        box = self.crop_box
+        if box is None or box.left < 0 or box.top < 0 or box.right > frame_buffer.shape[1] or box.bottom > frame_buffer.shape[0]:
+            self.region_buffer = None
+        else:
+            self.region_buffer = frame_buffer[box.top:box.bottom, box.left:box.right]
+        self.feature_buffer = self.region_buffer
+        return self.region_buffer
 
-        ahash, dhash = self.ExtractCardFeatures()
-        card_ids_a, dists_a = db.SearchByFeature(ahash, self.ann_type_a)
-        card_ids_d, dists_d = db.SearchByFeature(dhash, self.ann_type_d)
+    @staticmethod
+    def UpdateBatch(handlers, frame_buffer, db, observed_costs=None):
+        images = [handler._ExtractRegion(frame_buffer) for handler in handlers]
+        results = db.RecognizeCards(images, [handler.kind for handler in handlers],
+                                    [handler.event for handler in handlers], observed_costs)
+        packed = []
+        for handler, result in zip(handlers, results):
+            handler.quality = result.quality
+            handler.details = result.details
+            value = (result.card_id, result.distance, result.details)
+            packed.append(value)
+            if handler.ctx is not None and handler.ctx.observer is not None:
+                handler.ctx.observer.OnCardUpdated(handler, frame_buffer, value)
+        return packed
 
-        card_id_a = card_ids_a[0]
-        card_id_d = card_ids_d[0]
-        dist_a    = dists_a[0]
-        dist_d    = dists_d[0]
+    def Update(self, frame_buffer, db, check_next_dist=True, threshold=None,
+               strict_threshold=None, _debug=False, observed_cost=None):
+        return self.UpdateBatch([self], frame_buffer, db, [observed_cost])[0]
 
-        card_id = -1
-        dist    = max(dist_a, dist_d)
-        def PackedResult():
-            # _debug = True
-            # if _debug:
-            #     NameFunc = CardName if self.ann_type_a == EAnnType.ACTIONS_A else ChracterName
-            #     LogDebug(
-            #         card_a=NameFunc(card_id_a, db),
-            #         card_d=NameFunc(card_id_d, db),
-            #         dists=(dists_a[:3], dists_d[:3]))
-            result = card_id, dist, (dists_a[:3], dists_d[:3])
-            if self.ctx is not None and self.ctx.observer is not None:
-                self.ctx.observer.OnCardUpdated(self, frame_buffer, result)
-            return result
-
-        # Early return if the distance is below the strict threshold.
-        # extra cards should be ignored here
-        if dist_d <= strict_threshold and self.AllowEarlyReturn(card_id_d):
-            # dhash is more sensitive, so check it first
-            card_id = card_id_d
-            dist    = dist_d
-            return PackedResult()
-        if dist_a <= strict_threshold and self.AllowEarlyReturn(card_id_a):
-            card_id = card_id_a
-            dist    = dist_a
-            return PackedResult()
-        
-        # Check whether two hash gives the same result
-        # The smallest dist may contain multiple cards due to brightness change
-        dist_a_next = dists_a[3]
-        set_a = set()
-        for i in range(3):
-            if dists_a[i] != dist_a:
-                dist_a_next = dists_a[i]
-                break
-            remapped_a = self.RemapCardId(card_ids_a[i], db, dist_a, threshold, strict_threshold)
-            if remapped_a < 0:
-                return PackedResult()
-            set_a.add(remapped_a)
-
-        dist_d_next = dists_d[3]
-        set_d = set()
-        for i in range(3):
-            if dists_d[i] != dist_d:
-                dist_d_next = dists_d[i]
-                break
-            remapped_d = self.RemapCardId(card_ids_d[i], db, dist_d, threshold, strict_threshold)
-            if remapped_d < 0:
-                return PackedResult()
-            set_d.add(remapped_d)
-
-        intersection = set_a & set_d
-
-        # Invalid if AHash detect different card from DHash
-        # Note: Count Down To 3 may need extra logic
-        if len(intersection) != 1:
-            return PackedResult()
-        # A too large distance may likely be noise
-        if dist_a > threshold or dist_d > threshold:
-            return PackedResult()
-        # Invalid if 1st nearest Hash differs not much from 2nd nearest Hash
-        if (check_next_dist) and (dist_a_next - dist_a <= 5 or dist_d_next - dist_d <= 5):
-            return PackedResult()
-
-        card_id = intersection.pop()
-        dist    = min(dist_a, dist_d)
-        return PackedResult()
-    
     def OnResize(self, crop_box):
         self.crop_box = crop_box
-
-        self._ResizeFeatureCrops(crop_box.width, crop_box.height)
-
-        feature_buffer_width  = self.feature_crops[0].width + self.feature_crops[1].width
-        feature_buffer_height = self.feature_crops[0].height
-        self.feature_buffer = np.zeros(
-            (feature_buffer_height, feature_buffer_width, 4), dtype=np.uint8)
-
-    def _ResizeFeatureCrops(self, width, height):
-        # ////////////////////////////////
-        # //    Feature buffer
-        # //    Stacked by cropped region
-        # //    
-        # //    ---------------------
-        # //    |         |         |
-        # //    |         |         |
-        # //    |    0    |    1    |
-        # //    |         |         |
-        # //    |         |         |
-        # //    |         |---------|
-        # //    |         |         |
-        # //    |         |    2    |
-        # //    |         |         |
-        # //    |         |         |
-        # //    |---------|---------|
-        # //
-        # ////////////////////////////////
-        feature_crop_l0 = round(self.crop_cfgs[0][0] * width)
-        feature_crop_t0 = round(self.crop_cfgs[0][1] * height)
-        feature_crop_w0 = round(self.crop_cfgs[0][2] * width)
-        feature_crop_h0 = round(self.crop_cfgs[0][3] * height)
-        feature_crop0 = CropBox(
-            feature_crop_l0,
-            feature_crop_t0,
-            feature_crop_l0 + feature_crop_w0,
-            feature_crop_t0 + feature_crop_h0,
-        )
-
-        feature_crop_l1 = round(self.crop_cfgs[1][0] * width)
-        feature_crop_t1 = round(self.crop_cfgs[1][1] * height)
-        feature_crop_w1 = round(self.crop_cfgs[1][2] * width)
-        feature_crop_h1 = round(self.crop_cfgs[1][3] * height)
-        feature_crop1 = CropBox(
-            feature_crop_l1,
-            feature_crop_t1,
-            feature_crop_l1 + feature_crop_w1,
-            feature_crop_t1 + feature_crop_h1,
-        )
-
-        feature_crop_l2 = round(self.crop_cfgs[2][0] * width)
-        feature_crop_t2 = round(self.crop_cfgs[2][1] * height)
-        feature_crop_w2 = feature_crop_w1
-        feature_crop_h2 = feature_crop_h0 - feature_crop_h1
-        feature_crop2 = CropBox(
-            feature_crop_l2,
-            feature_crop_t2,
-            feature_crop_l2 + feature_crop_w2,
-            feature_crop_t2 + feature_crop_h2,
-        )
-        self.feature_crops = [feature_crop0, feature_crop1, feature_crop2]
+        self.feature_crops = [CropBox(0, 0, crop_box.width, crop_box.height)]
+        self.feature_buffer = None
+        self.quality = 0.0
+        self.details = {}
 
 
 class ActionCardHandler(CardHandler):
     def __init__(self, game_event=EGameEvent.Invalid, ctx=None):
-        super().__init__(ctx=ctx)
+        super().__init__(ctx=ctx, kind="action")
         self.event = game_event
-
-    @override
-    def GetAnnTypes(self):
-        return EAnnType.ACTIONS_A, EAnnType.ACTIONS_D
-
-    @override
-    def RemapCardId(self, card_id, db, dist, threshold, strict_threshold):
-        if not EActionCard.IsExtra(card_id):
-            return card_id
-
-        if EActionCard.IsExtraGolden(card_id):
-            return db["extras"][card_id - EActionCard.NumActions.value]
-
-        # Now it must be an Extra ArcaneLegend
-
-        # Extra ArcaneLegend should use strict threshold
-        if dist > strict_threshold:
-            return -1
-
-        # Check whether the game event is matched
-        if EActionCard.IsExtraMyArcaneLegend(card_id):
-            target_event = EGameEvent.MyPlayed
-        elif EActionCard.IsExtraOpArcaneLegend(card_id):
-            target_event = EGameEvent.OpPlayed
-        else:
-            target_event = EGameEvent.Invalid
-        if self.event != target_event:
-            return -1
-
-        # Remap extra cards
-        return db["extras"][card_id - EActionCard.NumActions.value]
-
-    @override
-    def ExtractFeatures(self, feature_buffer):
-        return ExtractFeature_ActionCard(feature_buffer, ctx=self.ctx)
-
-    @override
-    def AllowEarlyReturn(self, card_id):
-        return not EActionCard.IsExtra(card_id)
 
 
 class CharacterCardHandler(CardHandler):
-    def __init__(self, ctx=None):
-        super().__init__(ctx=ctx)
-
-    @override
-    def GetAnnTypes(self):
-        return EAnnType.CHARACTERS_A, EAnnType.CHARACTERS_D
-
-    @override
-    def RemapCardId(self, card_id, db, dist, threshold, strict_threshold):
-        return card_id
-
-    @override
-    def ExtractFeatures(self, feature_buffer):
-        return ExtractFeature_CharacterCard(feature_buffer, ctx=self.ctx)
-
-    @override
-    def AllowEarlyReturn(self, card_id):
-        return True
+    def __init__(self, ctx=None, kind="char", in_game=False):
+        if in_game:
+            kind = "char_ingame"
+        if kind not in ("char", "char_ingame"):
+            raise ValueError("Invalid character recognition kind")
+        super().__init__(ctx=ctx, kind=kind)

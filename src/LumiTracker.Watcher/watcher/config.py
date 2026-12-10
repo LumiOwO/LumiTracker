@@ -5,6 +5,7 @@ from types import MappingProxyType, SimpleNamespace
 
 INTERNAL_DEFAULTS = MappingProxyType({
     "frame_limit": 50,
+    "dirty_roi_gating": True,
     "feature_crop_box0": (0.16666666666666666, 0.4444444444444444, 0.23809523809523808, 0.4166666666666667),
     "feature_crop_box1": (0.42857142857142855, 0.3055555555555556, 0.23809523809523808, 0.2777777777777778),
     "feature_crop_box2": (0.5285714285714286, 0.7055555555555556, 0.23809523809523808, 0.1388888888888889),

@@ -104,7 +104,8 @@ spec = importlib.util.spec_from_file_location('builder', root / 'cicd/card_studi
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 instance = builder.DatabaseBuilder('unused-input', 'unused-assets', 'unused-repo')
-assert instance.ann_n_trees == builder.DEFAULT_ANN_N_TREES == 20
+assert instance.templates == {}
+assert 'annoy' not in sys.modules
 """
         result = subprocess.run([sys.executable, "-E", "-B", "-c", bootstrap, str(REPO)],
                                 cwd=REPO, capture_output=True, timeout=10)

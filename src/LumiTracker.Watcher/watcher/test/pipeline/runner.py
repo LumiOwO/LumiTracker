@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from .checks import aggregate, evaluate, median_timings, perf_compare
-from .config import DEFAULT_PACK, REPO, RUNS, apply_review, json_text, load_pack, make_plan, read_json, require, select_cases, write_json
+from .config import DB_FILES, DEFAULT_PACK, REPO, RUNS, apply_review, json_text, load_pack, make_plan, read_json, require, select_cases, write_json
 
 _session = None
 
@@ -171,10 +171,9 @@ def main(argv=None):
         if args.command == "doctor":
             import cv2
             import numpy
-            import annoy
             import overrides
             output = {"python": sys.executable, "version": sys.version, "opencv": cv2.__version__, "numpy": numpy.__version__,
-                      "repo": str(REPO), "database_available": (REPO / "assets/database/db.json").is_file(),
+                      "repo": str(REPO), "database_available": all((REPO / "assets/database" / name).is_file() for name in DB_FILES),
                       "default_pack_available": DEFAULT_PACK.is_file()}
         elif args.command == "perf-compare":
             output = {"cases": perf_compare(read_report(args.base), read_report(args.target))}

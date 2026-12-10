@@ -9,6 +9,7 @@ import struct
 import subprocess
 import sys
 import unittest
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -74,6 +75,47 @@ def fingerprints(paths):
 
 
 class DatabaseBuilderTests(unittest.TestCase):
+    def TestColdIsolatedBuildsAreByteForByteRepeatable(self):
+        with workspace() as root:
+            cards = root / "input"
+            make_fixture(cards)
+            manifests = []
+            for name in ("first", "second"):
+                output = root / name
+                result = subprocess.run(
+                    [sys.executable, "-E", "-B", str(REPO / "cicd/card_studio/build_database.py"),
+                     "--cards-dir", str(cards), "--assets-dir", str(output / "assets"),
+                     "--repo-root", str(output / "repo")],
+                    cwd=root, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                database = output / "assets/database"
+                manifests.append({path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                                  for path in database.iterdir() if path.is_file()})
+                self.assertFalse((output / "assets/images").exists())
+            self.assertEqual(set(manifests[0]), {"db.json", "templates.npz"})
+            self.assertEqual(manifests[0], manifests[1])
+            with zipfile.ZipFile(database / "templates.npz") as archive:
+                self.assertEqual(archive.namelist(), sorted(archive.namelist()))
+                for entry in archive.infolist():
+                    self.assertEqual(entry.date_time, (1980, 1, 1, 0, 0, 0))
+                    self.assertEqual(entry.compress_type, zipfile.ZIP_DEFLATED)
+                    self.assertEqual(entry.external_attr >> 16, 0o100644)
+
+    def TestClusterMiningCoversMinorSiblingVariation(self):
+        layer1 = np.ones((4, 3), np.float32) / np.sqrt(3.0)
+        templates = np.full((4, 72, 48, 3), [100, 128, 128], np.uint8)
+        templates[1, 52:62, 33:43, 1:] = 173
+        templates[2, 25:35, 15:25, 1:] = 178
+        templates[3, 25:35, 15:25, 1:] = 78
+        clusters = builder.mine_confusable_clusters(layer1, templates)
+        self.assertEqual(clusters["0"]["members"], [0, 1, 2, 3])
+        patches = clusters["0"]["patches"]
+        self.assertEqual(len(patches), 2)
+        self.assertTrue(any(x0 <= 38 < x1 and y0 <= 57 < y1 for x0, y0, x1, y1 in patches))
+        first, second = patches
+        self.assertTrue(first[2] <= second[0] or second[2] <= first[0]
+                        or first[3] <= second[1] or second[3] <= first[1])
+
     def AssertIndexedPng(self, encoded, size):
         self.assertEqual(encoded[:8], b'\x89PNG\r\n\x1a\n')
         chunks = {}
@@ -167,24 +209,26 @@ class DatabaseBuilderTests(unittest.TestCase):
             exec(compile(enum_file.read_text(), str(enum_file), "exec"), namespace)
             self.assertEqual(namespace["EActionCard"].NumActions.value, 4)
             self.assertEqual(namespace["EActionCard"].NumSharables.value, 3)
-            self.assertEqual(namespace["EActionCard"].NumExtraGoldens.value, 1)
+            self.assertEqual(namespace["EActionCard"].NumExtraGoldens.value, 0)
             self.assertEqual(namespace["EActionCard"].NumArcaneLegends.value, 1)
             self.assertEqual(namespace["ECharacterCard"].NumCharacters.value, 1)
             db = CardDatabase(database_dir=assets / "database")
             try:
                 db.Load()
                 self.assertEqual(db.data["share_to_internal"], [0, 1, 2, 3, -1])
-                self.assertEqual(db.data["extras"], [0, 2, 2])
+                self.assertEqual(db.data["extras"], [2, 2])
                 self.assertEqual(db.data["talent_to_character"], {"0": 0})
                 self.assertEqual(db.data["artifacts_order"], {"1": 0})
                 self.assertNotIn("game_version", db.data)
-                self.assertEqual([ann.get_n_items() for ann in db.anns], [7, 7, 13, 20, 1, 1])
+                self.assertEqual({key: len(value) for key, value in db.templates.items()},
+                                 {"action_l1": 6, "action_l2": 6, "char_l1": 1, "char_ingame_l1": 1,
+                                  "char_l2": 1, "ctrls_bits": 13, "digits_bits": 20})
                 for ann_type in EAnnType:
                     if ann_type == EAnnType.ANN_COUNT:
                         continue
                     feature = db.GetFeatureById(0, ann_type)
                     ids, distances = db.SearchByFeature(feature, ann_type)
-                    self.assertEqual(distances[0], 0)
+                    self.assertAlmostEqual(distances[0], 0, places=4)
             finally:
                 db.Close()
             self.assertTrue((assets / "images/snapshots/3.jpg").is_file())

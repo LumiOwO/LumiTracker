@@ -562,7 +562,7 @@ namespace LumiTracker.Config
         NumActions,
         NumSharables = 489,
         NumTokens = NumActions - NumSharables,
-        NumExtraGoldens = 2,
+        NumExtraGoldens = 0,
         NumArcaneLegends = 15,
     }
     

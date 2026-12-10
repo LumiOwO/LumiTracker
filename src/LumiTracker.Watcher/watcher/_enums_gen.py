@@ -561,7 +561,7 @@ class EActionCard(enum.Enum):
     NumActions = enum.auto()
     NumSharables = 489
     NumTokens = NumActions - NumSharables
-    NumExtraGoldens = 2
+    NumExtraGoldens = 0
     NumArcaneLegends = 15
 
 class ECharacterCard(enum.Enum):
