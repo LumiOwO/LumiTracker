@@ -26,7 +26,8 @@ public sealed class ReleaseInstaller
     }
 
     public async Task<string> StageAsync(AppVersion currentVersion, AppVersion targetVersion, IReadOnlyList<AttachMeta> packages,
-        CancellationToken cancellationToken = default, string? reuseAppDir = null)
+        CancellationToken cancellationToken = default, string? reuseAppDir = null,
+        IReadOnlySet<EPackageType>? reusedPackages = null, IReadOnlyDictionary<EPackageType, Stream>? pinnedPackageStreams = null)
     {
         reuseAppDir ??= _paths.AppDir;
         string staging = Path.Combine(_paths.InstallRoot,
@@ -43,14 +44,16 @@ public sealed class ReleaseInstaller
                     EPackageType.Python => Path.Combine(staging, "python"),
                     _ => throw new InvalidDataException("Invalid package type.")
                 };
-                await ExtractAsync(package.ZipPath, destination, cancellationToken).ConfigureAwait(false);
+                Stream? pinned = null;
+                pinnedPackageStreams?.TryGetValue(package.Package, out pinned);
+                await ExtractAsync(package.ZipPath, destination, pinned, cancellationToken).ConfigureAwait(false);
             }
-            if (!packages.Any(package => package.Package == EPackageType.Assets))
+            if (reusedPackages?.Contains(EPackageType.Assets) ?? !packages.Any(package => package.Package == EPackageType.Assets))
             {
                 await CopyDirectoryAsync(Path.Combine(reuseAppDir, "assets", "images"),
                     Path.Combine(staging, "assets", "images"), cancellationToken).ConfigureAwait(false);
             }
-            if (!packages.Any(package => package.Package == EPackageType.Python))
+            if (reusedPackages?.Contains(EPackageType.Python) ?? !packages.Any(package => package.Package == EPackageType.Python))
             {
                 await CopyDirectoryAsync(Path.Combine(reuseAppDir, "python"), Path.Combine(staging, "python"), cancellationToken).ConfigureAwait(false);
             }
@@ -68,34 +71,22 @@ public sealed class ReleaseInstaller
     private static void ValidateLayout(string directory)
     {
         if (!Directory.Exists(directory)
-            || !Directory.EnumerateFiles(directory, "*.exe", SearchOption.TopDirectoryOnly).Any())
+            || !Directory.EnumerateFileSystemEntries(directory).Any())
         {
             throw new InvalidDataException("Staged application directory structure is incomplete.");
-        }
-        string python = Path.Combine(directory, "python");
-        if (Directory.Exists(python) && !Directory.EnumerateFileSystemEntries(python).Any())
-        {
-            throw new InvalidDataException("Staged Python directory is empty.");
         }
     }
 
     internal static void ValidateInstalledLayout(string directory)
     {
-        // Forward-compatible guard: require only a launchable top-level executable
-        // and a non-empty python directory when present.
         if (!Directory.Exists(directory)
-            || !Directory.EnumerateFiles(directory, "*.exe", SearchOption.TopDirectoryOnly).Any())
+            || !Directory.EnumerateFileSystemEntries(directory).Any())
         {
             throw new InvalidDataException("Committed installation layout is incomplete: " + directory);
         }
-        string python = Path.Combine(directory, "python");
-        if (Directory.Exists(python) && !Directory.EnumerateFileSystemEntries(python).Any())
-        {
-            throw new InvalidDataException("Committed installation Python directory is empty: " + directory);
-        }
     }
 
-    internal static void ValidateReusableResource(string directory, EPackageType package)
+    public static bool HasReusableResource(string directory, EPackageType package)
     {
         string required = package switch
         {
@@ -103,17 +94,14 @@ public sealed class ReleaseInstaller
             EPackageType.Python => Path.Combine(directory, "python"),
             _ => throw new ArgumentOutOfRangeException(nameof(package))
         };
-        if (!Directory.Exists(required) || !Directory.EnumerateFileSystemEntries(required).Any())
-        {
-            throw new InvalidDataException($"Committed installation is missing reusable {package} files: {required}");
-        }
+        return Directory.Exists(required) && Directory.EnumerateFileSystemEntries(required).Any();
     }
 
-    private static async Task ExtractAsync(string zipPath, string destination, CancellationToken cancellationToken)
+    private static async Task ExtractAsync(string zipPath, string destination, Stream? pinned, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(destination);
         string root = Path.GetFullPath(destination) + Path.DirectorySeparatorChar;
-        using var archive = ZipFile.OpenRead(zipPath);
+        using var archive = pinned == null ? ZipFile.OpenRead(zipPath) : new ZipArchive(pinned, ZipArchiveMode.Read, leaveOpen: true);
         foreach (var entry in archive.Entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -217,7 +205,15 @@ public sealed class ReleaseInstaller
             }
             File.WriteAllText(temporaryIni, text.ToString());
             Step("BeforeIniSwap");
-            File.Move(temporaryIni, ini, overwrite: true);
+            iniBackup.MarkChanged();
+            if (File.Exists(ini))
+            {
+                File.Replace(temporaryIni, ini, null);
+            }
+            else
+            {
+                File.Move(temporaryIni, ini);
+            }
             committed = true;
         }
         catch (Exception original)
@@ -302,7 +298,9 @@ public sealed class ReleaseInstaller
             return values;
         }
         bool application = false;
-        foreach (string line in File.ReadLines(iniPath))
+        using var stream = new FileStream(iniPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        while (reader.ReadLine() is string line)
         {
             string trimmed = line.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.StartsWith(';'))
@@ -340,7 +338,26 @@ public sealed class ReleaseInstaller
 
     public void CleanupObsoleteVersions()
     {
-        using var installLock = UpdateInstallLock.TryAcquire(_paths.InstallRoot);
+        UpdateInstallLock? acquired;
+        try
+        {
+            acquired = UpdateInstallLock.TryAcquire(_paths.InstallRoot);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _logger.LogInformation("[Update] Cleanup skipped because the installation is read-only.");
+            // Still prune the user-writable update cache when running the committed version.
+            BestEffort(() =>
+            {
+                string? iniDir = TryReadIniVersionDirectory(_paths.IniFilePath, _paths.InstallRoot);
+                if (iniDir == null || UpdatePaths.Equal(iniDir, _paths.AppDir))
+                {
+                    CleanupSharedUpdateCache();
+                }
+            });
+            return;
+        }
+        using var installLock = acquired;
         if (installLock == null)
         {
             _logger.LogInformation("[Update] Cleanup skipped while an installation is in progress.");
@@ -364,6 +381,7 @@ public sealed class ReleaseInstaller
         }
 
         BestEffort(() => DeleteDirectory(_paths.CacheDir));
+        BestEffort(CleanupSharedUpdateCache);
         foreach (string staging in Directory.EnumerateDirectories(_paths.InstallRoot, ".staging-*"))
         {
             if (!UpdatePaths.Equal(staging, _paths.AppDir))
@@ -371,27 +389,61 @@ public sealed class ReleaseInstaller
                 BestEffort(() => DeleteDirectory(staging));
             }
         }
-        var obsolete = Directory.EnumerateDirectories(_paths.InstallRoot, "LumiTrackerApp-*")
-            .Where(path => !UpdatePaths.Equal(path, _paths.AppDir)
-                && (activeIniDir == null || !UpdatePaths.Equal(path, activeIniDir)))
-            .ToList();
-        string? previous = null;
-        BestEffort(() =>
+        foreach (string directory in Directory.EnumerateDirectories(_paths.InstallRoot, "LumiTrackerApp-*"))
         {
-            string? candidate = TryReadIniVersionDirectory(_paths.IniFilePath + ".bak", _paths.InstallRoot);
-            if (candidate != null)
-            {
-                previous = obsolete.FirstOrDefault(path => UpdatePaths.Equal(path, candidate));
-            }
-        });
-        previous ??= obsolete.OrderByDescending(Directory.GetLastWriteTimeUtc).ThenBy(path => path, StringComparer.Ordinal).FirstOrDefault();
-        foreach (string directory in obsolete)
-        {
-            if (previous == null || !UpdatePaths.Equal(directory, previous))
+            if (!UpdatePaths.Equal(directory, _paths.AppDir)
+                && (activeIniDir == null || !UpdatePaths.Equal(directory, activeIniDir)))
             {
                 BestEffort(() => DeleteDirectory(directory));
             }
         }
+        BestEffort(() =>
+        {
+            string iniBackup = _paths.IniFilePath + ".bak";
+            if (File.Exists(iniBackup))
+            {
+                File.Delete(iniBackup);
+            }
+        });
+    }
+
+    private void CleanupSharedUpdateCache()
+    {
+        string userCacheDir = UpdateCoordinator.GetCacheDir(_paths);
+        if (!Directory.Exists(userCacheDir))
+        {
+            return;
+        }
+        using var cacheLock = UpdateInstallLock.TryAcquire(userCacheDir);
+        if (cacheLock == null)
+        {
+            return;
+        }
+        foreach (string file in Directory.EnumerateFiles(userCacheDir))
+        {
+            if (!string.Equals(Path.GetFileName(file), ".update.lock", StringComparison.OrdinalIgnoreCase))
+            {
+                BestEffort(() => File.Delete(file));
+            }
+        }
+    }
+
+    internal void CleanupAfterActivation(string activatedToken, AppVersion targetVersion)
+    {
+        BestEffort(() =>
+        {
+            string target = Path.Combine(_paths.InstallRoot, "LumiTrackerApp-" + activatedToken);
+            foreach (string directory in Directory.EnumerateDirectories(_paths.InstallRoot, "LumiTrackerApp-*"))
+            {
+                if (!UpdatePaths.Equal(directory, _paths.AppDir) && !UpdatePaths.Equal(directory, target)
+                    && AppVersion.TryParse(Path.GetFileName(directory)["LumiTrackerApp-".Length..], out var version)
+                    && version < targetVersion
+                    && (File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0)
+                {
+                    BestEffort(() => DeleteDirectory(directory));
+                }
+            }
+        });
     }
 
     private void BestEffort(Action action)
@@ -446,9 +498,12 @@ public sealed class ReleaseInstaller
             {
                 if (_existed)
                 {
-                    File.Copy(_backup, path, overwrite: true);
+                    if (!File.Exists(path) || !File.ReadAllBytes(path).AsSpan().SequenceEqual(File.ReadAllBytes(_backup)))
+                    {
+                        File.Copy(_backup, path, overwrite: true);
+                    }
                 }
-                else
+                else if (File.Exists(path))
                 {
                     File.Delete(path);
                 }

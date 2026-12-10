@@ -7,6 +7,7 @@ namespace LumiTracker.Core.Updating;
 public interface IReleaseFeedProvider
 {
     Task<ReleaseMeta> DiscoverAsync(bool subscribeToBeta, string defaultPatchLog, CancellationToken cancellationToken = default);
+    PackagePlan PlanInstall(ReleaseMeta meta, IReadOnlyDictionary<string, string> installed, string cacheDir);
     IReadOnlyList<AttachMeta> PlanPackages(ReleaseMeta meta, IReadOnlyDictionary<string, string> installed, string cacheDir);
 }
 
@@ -67,9 +68,13 @@ public sealed class GiteeGitHubLegacyFeedProvider(HttpClient client, UpdateFeedC
     }
 
     public IReadOnlyList<AttachMeta> PlanPackages(ReleaseMeta meta, IReadOnlyDictionary<string, string> installed, string cacheDir)
+        => PlanInstall(meta, installed, cacheDir).PackagesToDownload;
+
+    public PackagePlan PlanInstall(ReleaseMeta meta, IReadOnlyDictionary<string, string> installed, string cacheDir)
     {
         var packages = new List<AttachMeta>();
         var seen = new HashSet<EPackageType>();
+        var reused = new HashSet<EPackageType>();
         foreach (var asset in meta.assets)
         {
             if (!asset.name.StartsWith("Package-", StringComparison.OrdinalIgnoreCase)
@@ -102,11 +107,15 @@ public sealed class GiteeGitHubLegacyFeedProvider(HttpClient client, UpdateFeedC
             {
                 packages.Add(asset);
             }
+            else
+            {
+                reused.Add(type);
+            }
         }
         if (!seen.Contains(EPackageType.Patch))
         {
             throw new InvalidDataException("Missing Patch package.");
         }
-        return packages;
+        return new PackagePlan(packages, reused, seen);
     }
 }

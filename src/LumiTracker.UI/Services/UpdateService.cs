@@ -1,9 +1,13 @@
 using LumiTracker.Config;
 using LumiTracker.Core.Updating;
 using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows.Data;
 using System.Windows.Media;
 using Wpf.Ui.Controls;
@@ -69,6 +73,12 @@ namespace LumiTracker.Services
         [ObservableProperty]
         bool _readyToRestart;
 
+        [ObservableProperty]
+        private string _dialogButtonText = "";
+
+        [ObservableProperty]
+        private bool _dialogButtonEnabled = true;
+
         public UpdateContext()
         {
             // Settings UI
@@ -102,6 +112,8 @@ namespace LumiTracker.Services
             DownloadedSize     = "0.00 MB";
             TotalSize          = "0.00 MB";
             ReadyToRestart     = false;
+            DialogButtonText   = Lang.Cancel;
+            DialogButtonEnabled = true;
         }
     }
 
@@ -138,31 +150,22 @@ namespace LumiTracker.Services
                 await dispatcher.InvokeAsync(() => TryUpdateAsync(ctx, cancellationToken)).Task.Unwrap();
                 return;
             }
-            if (ctx.State != EUpdateState.None)
+            if (_disposed || ctx.State != EUpdateState.None)
             {
                 return;
             }
-            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+            using var userCancel = new CancellationTokenSource();
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token, userCancel.Token);
             CancellationToken token = linked.Token;
             bool installing = false;
             ctx.Reset();
             SetPrompt(ctx, "UpdatePrompt_Fetching", Colors.Gray, SymbolRegular.Question24, loading: true);
             try
             {
-                ReleaseMeta? release = Configuration.Get<ReleaseMeta>("releaseMeta");
                 int attempts = Math.Max(1, Configuration.Get<int>("update_retries"));
-                for (int attempt = 0; release == null; attempt++)
-                {
-                    try
-                    {
-                        release = await _coordinator.DiscoverAsync(Configuration.Get<bool>("subscribe_to_beta_updates"),
-                            Lang.UpdatePrompt_DefaultPatchLog, token);
-                    }
-                    catch (Exception ex) when (attempt + 1 < attempts && !token.IsCancellationRequested)
-                    {
-                        Configuration.Logger.LogWarning(ex, "[Update] Retrying release discovery.");
-                    }
-                }
+                ReleaseMeta release = await _coordinator.DiscoverWithRetryAsync(
+                    Configuration.Get<bool>("subscribe_to_beta_updates"), Lang.UpdatePrompt_DefaultPatchLog,
+                    token, attempts);
                 token.ThrowIfCancellationRequested();
                 Configuration.SetTemporal("releaseMeta", release);
                 ctx.ReleaseMeta = release;
@@ -181,7 +184,16 @@ namespace LumiTracker.Services
                 {
                     Configuration.Logger.LogWarning(ex, "[Update] Failed to save release notes.");
                 }
-                ctx.ProgressDialogTask = await _dialogs.ShowUpdateDialogAsync(ctx).WaitAsync(token);
+                ctx.ProgressDialogTask = await _dialogs.ShowUpdateDialogAsync(ctx, () =>
+                {
+                    try
+                    {
+                        userCancel.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }).WaitAsync(token);
                 if (ctx.ProgressDialogTask == null)
                 {
                     SetPrompt(ctx, "UpdatePrompt_UpdateAvailable", Colors.Orange, SymbolRegular.Alert24);
@@ -189,6 +201,8 @@ namespace LumiTracker.Services
                 }
                 installing = true;
                 ctx.ProgressText = Lang.UpdatePrompt_Connecting;
+                ctx.DialogButtonText = Lang.Cancel;
+                ctx.DialogButtonEnabled = true;
                 var progress = new Progress<UpdateDownloadProgress>(value =>
                 {
                     if (!installing || ctx.State != EUpdateState.Download)
@@ -212,16 +226,17 @@ namespace LumiTracker.Services
                     }
                     ctx.State = state;
                     ctx.Indeterminate = state != EUpdateState.Download;
+                    ctx.DialogButtonEnabled = state is EUpdateState.ProcessMetadata or EUpdateState.Download;
                     ctx.ProgressText = state switch
                     {
                         EUpdateState.Download => Lang.UpdatePrompt_Downloading,
-                        EUpdateState.UnzipAndCopy or EUpdateState.UpdateLauncher => Lang.UpdatePrompt_Unpacking,
+                        EUpdateState.UnzipAndCopy or EUpdateState.UpdateLauncher or EUpdateState.ReadyToRestart => Lang.UpdatePrompt_Unpacking,
                         _ => Lang.UpdatePrompt_Connecting
                     };
                 });
                 // Run download, staging, and activation off the UI thread so shutdown can cancel and wait cleanly.
                 Task<UpdateInstallResult> installTask = Task.Run(
-                    () => _coordinator.InstallAsync(Configuration.AppVersion, release, Configuration.Ini, progress, stages, token));
+                    () => InstallAsync(release, progress, stages, token));
                 lock (_activeSync)
                 {
                     _activeInstall = installTask;
@@ -246,14 +261,30 @@ namespace LumiTracker.Services
                 ctx.Indeterminate = false;
                 ctx.Progress = 1;
                 ctx.ProgressText = Lang.UpdatePrompt_Complete;
+                ctx.DialogButtonEnabled = true;
                 ctx.ReadyToRestart = true;
                 Configuration.SetTemporal("updated_to", result.ActivatedDirectoryToken);
                 Configuration.SetTemporal("restart", true);
-                await ctx.ProgressDialogTask;
-                Application.Current.Shutdown();
+                await WaitForRestartAsync(ctx, _lifetime.Token);
+                if (!_lifetime.IsCancellationRequested)
+                {
+                    Application.Current.Shutdown();
+                }
+            }
+            catch (OperationCanceledException) when (userCancel.IsCancellationRequested && !_lifetime.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+            {
+                Configuration.Logger.LogInformation("[Update] Download cancelled by user; partial cache retained for resume.");
+                _dialogs.ClearUpdateDialog();
+                SetPrompt(ctx, "UpdatePrompt_UpdateAvailable", Colors.Orange, SymbolRegular.Alert24);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
+                _dialogs.ClearUpdateDialog();
+                SetPrompt(ctx, "UpdatePrompt_Failed", Colors.Red, SymbolRegular.Dismiss24);
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                Configuration.Logger.LogInformation("[Update] Elevation was cancelled; verified packages were retained.");
                 _dialogs.ClearUpdateDialog();
                 SetPrompt(ctx, "UpdatePrompt_Failed", Colors.Red, SymbolRegular.Dismiss24);
             }
@@ -267,6 +298,124 @@ namespace LumiTracker.Services
             {
                 installing = false;
                 ctx.State = EUpdateState.None;
+            }
+        }
+
+        private async Task WaitForRestartAsync(UpdateContext ctx, CancellationToken lifetimeToken)
+        {
+            const int restartCountdownSeconds = 3;
+            Task<ContentDialogResult>? dialogTask = ctx.ProgressDialogTask;
+            for (int remaining = restartCountdownSeconds; remaining > 0; remaining--)
+            {
+                ctx.DialogButtonText = FormattableString.Invariant($"{Lang.OK} ({remaining})");
+                if (dialogTask == null || dialogTask.IsCompleted || lifetimeToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(lifetimeToken);
+                Task delayTask = Task.Delay(TimeSpan.FromSeconds(1), delayCts.Token);
+                Task finished = await Task.WhenAny(dialogTask, delayTask);
+                if (finished == dialogTask || lifetimeToken.IsCancellationRequested)
+                {
+                    delayCts.Cancel();
+                    return;
+                }
+            }
+            _dialogs.ClearUpdateDialog();
+            if (dialogTask != null && !dialogTask.IsCompleted)
+            {
+                await dialogTask;
+            }
+        }
+
+        private async Task<UpdateInstallResult> InstallAsync(ReleaseMeta release,
+            IProgress<UpdateDownloadProgress> progress, IProgress<EUpdateState> stages, CancellationToken token)
+        {
+            var paths = Configuration.Current.Paths;
+            if (InstallRootAccess.CanWrite(paths.InstallRoot))
+            {
+                return await _coordinator.InstallAsync(Configuration.AppVersion, release, Configuration.Ini,
+                    progress, stages, token).ConfigureAwait(false);
+            }
+
+            string cacheDir = UpdateCoordinator.GetCacheDir(paths);
+            using var cacheLock = UpdateInstallLock.TryAcquire(cacheDir)
+                ?? throw new IOException("Another process is preparing an update.");
+            PreparedUpdate prepared = await _coordinator.PreparePackagesAsync(Configuration.AppVersion, release,
+                cacheDir, progress, stages, token).ConfigureAwait(false);
+            if (prepared.AlreadyInstalled is { } alreadyInstalled)
+            {
+                return alreadyInstalled;
+            }
+            PreparedUpdatePlan plan = prepared.Plan ?? throw new InvalidDataException("The prepared update plan is missing.");
+            string id = Guid.NewGuid().ToString("N");
+            string planPath = Path.Combine(cacheDir, $".update-plan-{id}.json");
+            string resultPath = Path.Combine(cacheDir, $".update-result-{id}.json");
+            Process? child = null;
+            bool succeeded = false;
+            try
+            {
+                byte[] bytes = Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(plan));
+                await File.WriteAllBytesAsync(planPath, bytes, token).ConfigureAwait(false);
+                string planSha256 = Convert.ToHexString(SHA256.HashData(bytes));
+                using var planLock = new FileStream(planPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var startInfo = new ProcessStartInfo
+                {
+                    FileName = Environment.ProcessPath ?? throw new InvalidOperationException("The executable path is unavailable."),
+                    Arguments = $"--apply-update \"{planPath}\" \"{resultPath}\" {planSha256}",
+                    Verb = "runas",
+                    UseShellExecute = true,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    WorkingDirectory = paths.AppDir
+                };
+                stages.Report(EUpdateState.UnzipAndCopy);
+                token.ThrowIfCancellationRequested();
+                child = Process.Start(startInfo) ?? throw new IOException("The elevated updater did not start.");
+                // Activation remains independent of parent cancellation after the child starts.
+                await child.WaitForExitAsync().ConfigureAwait(false);
+                if (!File.Exists(resultPath))
+                {
+                    throw new IOException($"Elevated update failed (exit {child.ExitCode}) without writing a result.");
+                }
+                ElevatedUpdateResult result = JsonConvert.DeserializeObject<ElevatedUpdateResult>(
+                    await File.ReadAllTextAsync(resultPath).ConfigureAwait(false))
+                    ?? throw new InvalidDataException("The elevated updater result is missing.");
+                if (child.ExitCode != 0 || !result.Success || result.Result == null)
+                {
+                    throw new IOException($"Elevated update failed (exit {child.ExitCode}): {result.Error}");
+                }
+                Configuration.Logger.LogInformation("[Update] Elevated updater activated {Version}.",
+                    result.Result.ActivatedDirectoryToken);
+                succeeded = true;
+                return result.Result;
+            }
+            finally
+            {
+                if (child == null || child.HasExited)
+                {
+                    DeleteOwnedUpdateFile(planPath);
+                    DeleteOwnedUpdateFile(resultPath);
+                    if (succeeded)
+                    {
+                        foreach (PreparedPackage package in plan.DownloadedPackages)
+                        {
+                            DeleteOwnedUpdateFile(Path.Combine(cacheDir, package.ZipName));
+                        }
+                    }
+                }
+                child?.Dispose();
+            }
+        }
+
+        private static void DeleteOwnedUpdateFile(string path)
+        {
+            try
+            {
+                File.Delete(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Configuration.Logger.LogDebug(ex, "[Update] Could not remove an owned update file.");
             }
         }
 

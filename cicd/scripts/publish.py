@@ -17,6 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from cicd.card_studio.credentials import resolve_all_credentials
+from cicd.scripts.ghproxy_sync import execute_ghproxy_sync, plan_ghproxy_sync
 
 CHANNEL_CONFIG = {
     "stable": {
@@ -408,6 +409,8 @@ def plan_release(
     check_remote_version=False,
     http_fn=_default_http,
     gitee_token="",
+    scan_ghproxy=False,
+    ghproxy_scan_fn=None,
 ):
     if channel not in CHANNEL_CONFIG:
         raise ValueError(f"Unsupported channel: {channel}")
@@ -511,6 +514,26 @@ def plan_release(
         if not remote_version_check.get("ok") and remote_version_check.get("error"):
             errors.append(remote_version_check["error"])
 
+    ghproxy_plan = None
+    if scan_ghproxy:
+        scan_fn = ghproxy_scan_fn or plan_ghproxy_sync
+        try:
+            ghproxy_plan = scan_fn()
+            warnings.extend(ghproxy_plan.get("warnings") or [])
+            if ghproxy_plan.get("changed") and not ghproxy_plan.get("skip_update"):
+                steps.append({
+                    "order": 5,
+                    "stage": "gitee_ghproxy_sync",
+                    "target": (
+                        f"gitee:{ghproxy_plan.get('target_repo')}@"
+                        f"{ghproxy_plan.get('target_branch')}:{ghproxy_plan.get('target_path')}"
+                    ),
+                    "selected_mirrors": list(ghproxy_plan.get("selected_mirrors") or []),
+                    "current_mirrors": list(ghproxy_plan.get("current_mirrors") or []),
+                })
+        except Exception as exc:
+            warnings.append(f"公共 GitHub 镜像探测失败（不影响本次发布）：{exc}")
+
     return {
         "ok": not errors,
         "channel": channel,
@@ -519,6 +542,7 @@ def plan_release(
         "artifacts": artifacts,
         "changelog_check": cl_check,
         "remote_version_check": remote_version_check,
+        "ghproxy_plan": ghproxy_plan,
         "warnings": warnings,
         "errors": errors,
         "ordered_steps": steps,
@@ -691,6 +715,9 @@ def execute_release(
     replace_full_assets=False,
     strict_download_test=False,
     sleep_fn=time.sleep,
+    sync_ghproxy=False,
+    ghproxy_scan_fn=None,
+    ghproxy_sync_fn=None,
 ):
     """Execute a validated release plan in strict GitHub Packages -> HEAD -> GitHub Tag -> Gitee order."""
     log = log_cb or (lambda msg: None)
@@ -799,7 +826,36 @@ def execute_release(
         executed.append({"stage": "gitee_metadata_release", "name": asset["name"], "uploaded": True, "skipped": False})
         log(f"  attached {asset['name']}")
 
-    return {"ok": True, "executed": executed, "warnings": runtime_warnings}
+    ghproxy_result = None
+    if sync_ghproxy:
+        log("[ghproxy] Scanning public GitHub mirrors and syncing Gitee ghproxy.txt...")
+        try:
+            gh_plan = plan.get("ghproxy_plan")
+            if gh_plan is None:
+                scan_fn = ghproxy_scan_fn or plan_ghproxy_sync
+                gh_plan = scan_fn()
+            runtime_warnings.extend(gh_plan.get("warnings") or [])
+            sync_fn = ghproxy_sync_fn or execute_ghproxy_sync
+            ghproxy_result = sync_fn(gh_plan, gt_token)
+            executed.append({"stage": "gitee_ghproxy_sync", **ghproxy_result})
+            if ghproxy_result.get("updated"):
+                log(
+                    f"  ghproxy.txt updated ({len(ghproxy_result.get('selected_mirrors') or [])} mirrors, "
+                    f"commit={str(ghproxy_result.get('commit_sha') or '')[:10]})"
+                )
+            else:
+                log(f"  ghproxy.txt skipped ({ghproxy_result.get('reason', 'unchanged')})")
+        except Exception as exc:
+            # Mirror refresh is non-fatal after the version release has already published.
+            safe_err = str(exc).replace(gt_token, "***") if gt_token else str(exc)
+            msg = f"同步 Gitee ghproxy.txt 失败（版本发布已完成）：{safe_err}"
+            runtime_warnings.append(msg)
+            log(f"  [WARN] {msg}")
+
+    out = {"ok": True, "executed": executed, "warnings": runtime_warnings}
+    if ghproxy_result is not None:
+        out["ghproxy_result"] = ghproxy_result
+    return out
 
 
 def main(argv=None):
@@ -814,6 +870,8 @@ def main(argv=None):
     parser.add_argument("--replace-full-assets", action="store_true", help="Replace mismatched .7z/Setup.exe on GitHub.")
     parser.add_argument("--strict-download-test", action="store_true", help="Fail if DownloadTest is unreachable.")
     parser.add_argument("--check-remote-version", action="store_true", help="Verify local AppVersion > latest remote Gitee release.")
+    parser.add_argument("--scan-ghproxy", action="store_true", help="Scan public GitHub mirrors during dry-run (read-only).")
+    parser.add_argument("--sync-ghproxy", action="store_true", help="Refresh Gitee ghproxy.txt after publishing.")
     parser.add_argument("--patch-only", action="store_true")
     parser.add_argument("--dry-run", action="store_true", default=True)
     parser.add_argument("--execute", action="store_true", help="Actually publish to GitHub and Gitee (requires tokens).")
@@ -839,6 +897,7 @@ def main(argv=None):
             patch_only=args.patch_only,
             check_remote_version=args.check_remote_version,
             gitee_token=tokens.get("gitee_token", ""),
+            scan_ghproxy=args.scan_ghproxy,
         )
         plan["dry_run"] = not args.execute
         plan["tokens_configured"] = {
@@ -859,7 +918,17 @@ def main(argv=None):
                     print(f"  [ERR]  {e}")
                 for s in plan["ordered_steps"]:
                     print(f"  Step {s['order']} [{s['stage']}]: {s.get('asset') or s.get('target')}")
-                print("Dry-run only: zero network requests sent.")
+                if plan.get("ghproxy_plan"):
+                    gp = plan["ghproxy_plan"]
+                    print(
+                        f"  [ghproxy] healthy={gp.get('healthy_count', 0)}/{gp.get('scanned_count', 0)} "
+                        f"selected={len(gp.get('selected_mirrors') or [])} changed={gp.get('changed')}"
+                    )
+                print(
+                    "Dry-run only: read-only checks complete, zero publish writes sent."
+                    if (args.check_remote_version or args.scan_ghproxy)
+                    else "Dry-run only: zero network requests sent."
+                )
             return 0 if plan["ok"] else 1
 
         if not args.yes:
@@ -876,6 +945,7 @@ def main(argv=None):
             target_commitish=args.target_commitish or None,
             replace_full_assets=args.replace_full_assets,
             strict_download_test=args.strict_download_test,
+            sync_ghproxy=args.sync_ghproxy,
         )
         if args.json:
             print(json.dumps({"ok": True, "plan": plan, "result": result}, ensure_ascii=False, indent=2))

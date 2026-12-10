@@ -243,6 +243,12 @@ async function ensurePropsReadyBeforeAction(opts = {}) {
         }
         state.meta = { ...(state.meta || {}), props: res.props };
         if (res.batch) mergeWorkflowResult(res.batch);
+        if (res.changed && res.batch && isAppOnlyMode()) {
+            mergeAppOnlyWorkflow(res.batch);
+            state.batch.manual_checklist = res.batch.manual_checklist || {};
+            state.batch.app_props_key = res.batch.app_props_key || "";
+            resetUndo();
+        }
         if (res.changed) state.s3ReleaseSummary = null;
         updateStudioMeta(state.meta);
         if (typeof syncPropsInputs === "function") syncPropsInputs(true);
@@ -261,22 +267,27 @@ async function ensurePropsReadyBeforeAction(opts = {}) {
 
 function renderStage3Local() {
     const wf = state.batch?.workflow_state || {};
+    const appOnly = isAppOnlyMode();
+    for (const id of ["btnDryRun", "btnApplyBuild", "btnGenTestCodes", "testCodesBox", "s3EagleCard"]) {
+        $(id).classList.toggle("hidden", appOnly);
+    }
+    $("s3LocalAcceptRow").style.gridTemplateColumns = appOnly ? "1fr" : "";
     const cardsBusy = isDomainBusy("cards_write");
     const buildBusy = isDomainBusy("build_pkg");
     const eagleBusy = isDomainBusy("eagle");
     const pendingTokens = getPendingTokenCandidates();
-    const blockedByPending = !wf.applied && pendingTokens.length > 0;
+    const blockedByPending = !appOnly && !wf.applied && pendingTokens.length > 0;
     const pendingMsg = blockedByPending ? formatPendingTokensBlockMessage(pendingTokens) : "";
-    const s2Missing = !wf.applied && typeof getMissingStage2Checklist === "function"
+    const s2Missing = !appOnly && !wf.applied && typeof getMissingStage2Checklist === "function"
         ? getMissingStage2Checklist()
         : [];
     const blockedByS2 = !blockedByPending && s2Missing.length > 0;
     const s2GateMsg = blockedByS2
         ? `需先在阶段 2 顶部核对清单完成确认：${s2Missing.map(i => i.label).join("、")}`
         : "";
-    const localDone = !!wf.applied && !!wf.db_built && !!wf.built && !!wf.fast_verified;
-    const partial = !!wf.applied && !localDone;
-    const pipelineDomainBusy = (wf.applied && wf.db_built) ? buildBusy : cardsBusy;
+    const localDone = (appOnly || (!!wf.applied && !!wf.db_built)) && !!wf.built && !!wf.fast_verified;
+    const partial = (appOnly ? !!wf.built : !!wf.applied) && !localDone;
+    const pipelineDomainBusy = appOnly || (wf.applied && wf.db_built) ? buildBusy : cardsBusy;
 
     for (const id of ["propVersionInput", "propBetaInput", "propPatchInput"]) {
         const inp = $(id);
@@ -302,12 +313,12 @@ function renderStage3Local() {
             hero.title = s2GateMsg;
         } else if (localDone) {
             hero.innerHTML = `${svgIcon("check", 15)}<span>本地构建已通过</span>`;
-            hero.title = "本地构建已全部通过，点击可刷新测试码";
+            hero.title = appOnly ? "本地构建已全部通过" : "本地构建已全部通过，点击可刷新测试码";
         } else if (partial) {
             hero.innerHTML = `${svgIcon("play", 15)}<span>继续执行剩余流程</span>`;
             hero.title = "";
         } else {
-            hero.innerHTML = `${svgIcon("play", 15)}<span>一键执行全部流程</span>`;
+            hero.innerHTML = `${svgIcon("play", 15)}<span>${appOnly ? "一键编译与回归" : "一键执行全部流程"}</span>`;
             hero.title = "";
         }
     }
@@ -332,7 +343,7 @@ function renderStage3Local() {
         ["btnDryRun", "dry_run", "预检 Dry-Run", !!wf.dry_run_ok || !!wf.applied, "cards_write", blockedByPending ? pendingMsg : ""],
         ["btnApplyBuild", "apply_db", "写入并重建 DB", !!wf.applied && !!wf.db_built, "cards_write", blockedByPending ? pendingMsg : s2GateMsg],
         ["btnOpsBuild", "build", "编译 Release x64", !!wf.built, "build_pkg", ""],
-        ["btnOpsVerifyFast", "verify", "冒烟与快速回归", !!wf.fast_verified, "build_pkg", ""],
+        ["btnOpsVerifyFast", "verify", appOnly ? "冒烟与单测回归" : "冒烟与快速回归", !!wf.fast_verified, "build_pkg", ""],
     ];
     for (const [id, stepId, label, done, domain, blockReason] of stepButtonStates) {
         const el = $(id);
@@ -345,6 +356,7 @@ function renderStage3Local() {
         const isDone = !isRunning && !isError && (done || liveSt === "done" || liveSt === "skipped");
         const domBusy = domain === "cards_write" ? cardsBusy : buildBusy;
         el.disabled = domBusy || !!blockReason || (!state.version && id !== "btnOpsBuild" && id !== "btnOpsVerifyFast");
+        if (appOnly && id === "btnOpsVerifyFast" && !wf.built && !state.meta?.release_ready) el.disabled = true;
         el.title = blockReason || "";
         el.classList.toggle("is-done", isDone);
         el.classList.toggle("is-running", isRunning);
@@ -376,7 +388,7 @@ function renderStage3Local() {
     const canRollback = !!state.rollbackInfo?.available;
     const rbBtn = $("btnRollback");
     if (rbBtn) {
-        rbBtn.classList.toggle("hidden", !canRollback);
+        rbBtn.classList.toggle("hidden", appOnly || !canRollback);
         if (!isButtonTaskActive("btnRollback")) {
             rbBtn.disabled = !canRollback || cardsBusy;
             rbBtn.innerHTML = `${svgIcon("rollback", 12)}<span>撤销写入</span>`;
@@ -427,11 +439,12 @@ $("btnGenTestCodes").addEventListener("click", runEncodeTest);
 
 $("btnRunAllPipeline").addEventListener("click", async () => {
     const wf = state.batch?.workflow_state || {};
-    const initialDomain = (wf.applied && wf.db_built) ? "build_pkg" : "cards_write";
+    const appOnly = isAppOnlyMode();
+    const initialDomain = appOnly || (wf.applied && wf.db_built) ? "build_pkg" : "cards_write";
     if (isDomainBusy(initialDomain)) return;
     if (!state.version) return toast(NO_BATCH_MSG, "err");
-    if (!checkNoPendingTokens()) return;
-    if (!wf.applied && typeof getMissingStage2Checklist === "function") {
+    if (!appOnly && !checkNoPendingTokens()) return;
+    if (!appOnly && !wf.applied && typeof getMissingStage2Checklist === "function") {
         const missing = getMissingStage2Checklist();
         if (missing.length) {
             return toast(`需先在阶段 2 顶部核对清单完成确认：${missing.map(i => i.label).join("、")}`, "err");
@@ -441,7 +454,8 @@ $("btnRunAllPipeline").addEventListener("click", async () => {
     const needBuild = !wf.built || parsePropsDraftFromInputs().dirty;
     if (!(await ensurePropsReadyBeforeAction({ checkRemote: needBuild }))) return;
     beginDomainBusy(initialDomain);
-    state.pipelineProgress = S3_STEPS.map(s => ({ id: s.id, label: s.label, status: "pending" }));
+    state.pipelineProgress = (appOnly ? S3_STEPS.filter(s => ["build", "verify"].includes(s.id)) : S3_STEPS)
+        .map(s => ({ id: s.id, label: appOnly && s.id === "verify" ? "冒烟与单测回归" : s.label, status: "pending" }));
     state.s3Summary = null;
     renderStage3();
     const ver = state.version;
@@ -638,14 +652,16 @@ $("btnOpsVerifyFast").addEventListener("click", async () => {
     if (res.ok && res.job_id) {
         const finish = ok => async job => {
             state.s3Summary = ok
-                ? { kind: "ok", text: `冒烟与快速回归通过（${job.result?.fast_cases ?? 0} 项回归用例全部达标）。` }
+                ? { kind: "ok", text: ver === APP_ONLY_VERSION
+                    ? `冒烟与 C# 单测通过（${job.result?.passed_tests ?? "未知"} 项）`
+                    : `冒烟与快速回归通过（${job.result?.fast_cases ?? 0} 项回归用例全部达标）。` }
                 : { kind: "err", text: `冒烟/快速回归失败：${job.error || "详见下方日志"}` };
             if (ver && state.version === ver) await loadBatchByVersion(ver, false, true);
             renderStage3();
         };
         startJobPolling(res.job_id, finish(true), finish(false), {
             domain: "build_pkg",
-            label: "冒烟与快速回归",
+            label: ver === APP_ONLY_VERSION ? "冒烟与单测回归" : "冒烟与快速回归",
             btnId: "btnOpsVerifyFast",
             busyText: "验证中...",
             pct: 10,
@@ -770,7 +786,7 @@ function renderEagleOnlineStatus() {
 }
 
 async function refreshEagleOnlineStatus(quiet = true, force = false) {
-    if (!state.online || eaglePollInFlight) return null;
+    if (isAppOnlyMode() || !state.online || eaglePollInFlight) return null;
     const now = Date.now();
     if (quiet && !force && now - lastEaglePollAt < 15000) return state.eagleStatus;
     eaglePollInFlight = true;

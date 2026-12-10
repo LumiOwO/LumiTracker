@@ -31,7 +31,7 @@ namespace LumiTracker.OB
         // https://docs.microsoft.com/dotnet/core/extensions/dependency-injection
         // https://docs.microsoft.com/dotnet/core/extensions/configuration
         // https://docs.microsoft.com/dotnet/core/extensions/logging
-        private static readonly IHost _host = Host
+        private static readonly Lazy<IHost> _host = new(() => Host
             .CreateDefaultBuilder()
             .ConfigureAppConfiguration(c => { c.SetBasePath(Path.GetDirectoryName(Assembly.GetEntryAssembly()!.Location)!); })
             .ConfigureServices((context, services) =>
@@ -68,14 +68,18 @@ namespace LumiTracker.OB
                 services.AddSingleton<SettingsPage>();
                 services.AddSingleton<SettingsViewModel>();
 
-            }).Build();
+            }).Build());
 
         private readonly bool _smokeResources = Environment.GetCommandLineArgs().Contains("--smoke-resources");
+        private readonly bool _applyUpdate = Environment.GetCommandLineArgs().Contains("--apply-update");
         private string? _ephemeralSmokeDataRoot;
 
         public App()
         {
-            if (_smokeResources) return;
+            if (_smokeResources || _applyUpdate)
+            {
+                return;
+            }
             SystemEvents.SessionSwitch += SystemEvents_SessionSwitch;
         }
 
@@ -87,16 +91,21 @@ namespace LumiTracker.OB
         public static T? GetService<T>()
             where T : class
         {
-            return _host.Services.GetService(typeof(T)) as T;
+            return _host.Value.Services.GetService(typeof(T)) as T;
         }
 
-        private AppSingleInstanceGuard SingleInstanceGuard = new();
+        private AppSingleInstanceGuard? SingleInstanceGuard;
 
         /// <summary>
         /// Occurs when the application is loading.
         /// </summary>
-        private void OnStartup(object sender, StartupEventArgs e)
+        private async void OnStartup(object sender, StartupEventArgs e)
         {
+            if (_applyUpdate)
+            {
+                Shutdown(await ElevatedUpdateRunner.RunAsync(e.Args, new AppPaths(EAppFlavor.OB)));
+                return;
+            }
             if (_smokeResources)
             {
                 string? dataRoot = Environment.GetEnvironmentVariable(AppPaths.DataRootEnvVar);
@@ -110,6 +119,7 @@ namespace LumiTracker.OB
                 return;
             }
 
+            SingleInstanceGuard = new AppSingleInstanceGuard();
             SingleInstanceGuard.Init(this);
             if (!SingleInstanceGuard.IsAppRunning)
             {
@@ -123,7 +133,7 @@ namespace LumiTracker.OB
             }
             ApplicationThemeService.ChangeThemeTo(Configuration.Get<ApplicationTheme>("theme"));
 
-            _host.Start();
+            _host.Value.Start();
         }
 
         /// <summary>
@@ -131,9 +141,16 @@ namespace LumiTracker.OB
         /// </summary>
         private void OnExit(object sender, ExitEventArgs e)
         {
+            if (_applyUpdate)
+            {
+                return;
+            }
             if (_smokeResources)
             {
-                _host.Dispose();
+                if (_host.IsValueCreated)
+                {
+                    _host.Value.Dispose();
+                }
                 Configuration.Current.Dispose();
                 if (!string.IsNullOrEmpty(_ephemeralSmokeDataRoot) && Directory.Exists(_ephemeralSmokeDataRoot))
                 {
@@ -148,7 +165,7 @@ namespace LumiTracker.OB
                 return;
             }
 
-            if (!SingleInstanceGuard.IsAppRunning)
+            if (SingleInstanceGuard == null || !SingleInstanceGuard.IsAppRunning)
             {
                 return;
             }
@@ -158,13 +175,13 @@ namespace LumiTracker.OB
             try
             {
                 using var stopCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                Task.Run(() => _host.StopAsync(stopCts.Token)).Wait(TimeSpan.FromSeconds(5));
+                Task.Run(() => _host.Value.StopAsync(stopCts.Token)).Wait(TimeSpan.FromSeconds(5));
             }
             catch (Exception ex)
             {
                 Configuration.Logger.LogError(ex, "[App] Failed while stopping host during exit.");
             }
-            _host.Dispose();
+            _host.Value.Dispose();
 
             // Release the single-instance mutex before spawning the replacement OB process.
             SingleInstanceGuard.Release();
@@ -194,6 +211,12 @@ namespace LumiTracker.OB
         /// </summary>
         private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
         {
+            if (_applyUpdate)
+            {
+                e.Handled = true;
+                Shutdown(1);
+                return;
+            }
             // For more info see https://docs.microsoft.com/en-us/dotnet/api/system.windows.application.dispatcherunhandledexception?view=windowsdesktop-6.0
             Configuration.Logger.LogError($"[App] {e.Exception.ToString()}");
             MessageBox.Show($"App error occurred: {e.Exception.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);

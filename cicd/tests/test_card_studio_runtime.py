@@ -53,6 +53,96 @@ class StudioRuntimeTests(unittest.TestCase):
         self.assertEqual(ctx.instance_file, self.root / "temp/card_studio/instance.json")
         ctx.close()
 
+    def test_app_only_batch_model_and_no_csv_mirrors(self):
+        batch = batch_mod.make_app_only_batch("1.3.15|1|2")
+        other = batch_mod.make_app_only_batch()
+        batch["workflow_state"]["built"] = True
+        self.assertFalse(other["workflow_state"]["built"])
+        self.assertTrue(batch_mod.is_app_only_batch(batch))
+        self.assertTrue(batch_mod.is_app_only_batch({"version": batch_mod.APP_ONLY_VERSION}))
+        self.assertFalse(batch_mod.is_app_only_batch(None))
+        self.assertEqual(batch["schema_version"], 2)
+        batch_mod.save_batch(self.root, batch)
+        self.assertEqual({p.name for p in self.root.iterdir()}, {"batch.json"})
+        self.assertEqual(batch_mod.load_batch(self.root)["app_props_key"], "1.3.15|1|2")
+        batch_mod.save_json_atomic(self.root / "batch.json", {"version": batch_mod.APP_ONLY_VERSION})
+        loaded = batch_mod.load_batch(self.root)
+        self.assertEqual(loaded["mode"], "app_only")
+        self.assertEqual(loaded["app_props_key"], "")
+        self.assertFalse(loaded["workflow_state"]["qq_sync_pending"])
+        batch_mod.save_json_atomic(self.root / "batch.json", {"version": "v7.2"})
+        self.assertEqual(batch_mod.load_batch(self.root)["mode"], "cards")
+
+    def test_app_only_exact_release_smoke_and_csharp_tests(self):
+        from cicd.card_studio.web import ops
+        (self.root / "Directory.Build.props").write_text(
+            "<Project><VersionNumber>1.3.15</VersionNumber><BetaNumber>1</BetaNumber>"
+            "<PatchNumber>0</PatchNumber></Project>", encoding="utf-8",
+        )
+        stale = self.root / "bin/x64/Release/LumiTrackerApp-1.3.14"
+        stale.mkdir(parents=True)
+        (stale / "LumiTrackerApp.exe").write_bytes(b"fixture")
+        self.assertEqual(ops.find_app_dir(self.root, "Release"), stale)
+        self.assertIsNone(ops.find_app_dir(self.root, "Release", exact_version=True))
+        ctx = server.StudioContext(repo_root=self.root)
+        with self.assertRaisesRegex(RuntimeError, "Release"):
+            ops.run_release_smoke(ctx, lambda line: None, exact_version=True)
+        current = stale.parent / "LumiTrackerApp-1.3.15-beta1"
+        current.mkdir()
+        for name in ("LumiTrackerApp.exe", "LumiTrackerOB.exe"):
+            (current / name).write_bytes(b"fixture")
+        progress = []
+        log = mock.Mock()
+        log.set_progress = progress.append
+        with mock.patch.object(ctx, "run_subprocess_logged", side_effect=[
+            (0, ""), (0, ""), (0, "Passed! - Failed: 0, Passed: 258, Skipped: 0, Total: 258"),
+        ]) as runner:
+            result = ctx.run_app_only_smoke_and_tests(log)
+        self.assertEqual(result, {"mode": "app_only", "smoke_ok": True, "xunit_ok": True, "passed_tests": 258})
+        self.assertEqual([p["pct"] for p in progress], [0, 45, 100])
+        for call in runner.call_args_list[:2]:
+            self.assertEqual(Path(call.args[0][0]).parent, current)
+            self.assertEqual(call.args[0][1], "--smoke-resources")
+            self.assertTrue(Path(call.kwargs["env"]["LUMITRACKER_DATA_ROOT"]).is_relative_to(self.root / "agent/temp"))
+        self.assertEqual(runner.call_args.args[0], [
+            "dotnet", "test", "tests/LumiTracker.Tests/LumiTracker.Tests.csproj",
+            "-p:Configuration=Debug", "-p:Platform=x64", "-p:LumiTestBuild=true", "--verbosity", "minimal",
+        ])
+        with mock.patch.object(ctx, "run_subprocess_logged", return_value=(1, "Failed")):
+            with self.assertRaises(RuntimeError):
+                ops.run_csharp_xunit_tests(ctx, log)
+        with mock.patch.object(ctx, "run_subprocess_logged", return_value=(0, "已通过: 258")):
+            self.assertEqual(ops.run_csharp_xunit_tests(ctx, log), 258)
+        with mock.patch.object(ctx, "run_subprocess_logged", return_value=(0, "unknown summary")):
+            self.assertIsNone(ops.run_csharp_xunit_tests(ctx, log))
+
+    def test_app_only_cycle_and_localization_gate(self):
+        batch = batch_mod.make_app_only_batch("old")
+        batch.update(changelog_draft="notes", patch_notes_draft="patch", manual_checklist={"git_review_commit": True})
+        batch["workflow_state"].update({key: True for key in (
+            "built", "fast_verified", "packaged", "release_dry_run_ok", "release_published", "workbook_verified", "qq_sync_pending",
+        )})
+        batch["workflow_state"]["packaged_mode"] = "full"
+        self.assertTrue(server._sync_app_only_cycle(batch, "new"))
+        self.assertFalse(server._sync_app_only_cycle(batch, "new"))
+        self.assertEqual(batch["changelog_draft"], "notes")
+        self.assertEqual(batch["patch_notes_draft"], "patch")
+        self.assertEqual(batch["manual_checklist"], {})
+        self.assertTrue(batch["workflow_state"]["qq_sync_pending"])
+        for key in ("built", "fast_verified", "packaged", "release_dry_run_ok", "release_published", "workbook_verified", "packaged_mode"):
+            self.assertFalse(batch["workflow_state"][key])
+        for drift, blocked in [
+            ({"available": False}, False),
+            ({"available": True, "csv_only": ["Historical"]}, False),
+            ({"available": True, "missing_in_csv": ["New"]}, True),
+            ({"available": True, "value_diffs": ["Changed"]}, True),
+            ({"available": True, "error": "missing language.csv"}, True),
+        ]:
+            with self.subTest(drift=drift), mock.patch.object(server, "check_language_resx_drift", return_value=drift):
+                self.assertEqual(server._evaluate_resx_drift_gate(self.root, self.root)["blocked"], blocked)
+        with mock.patch.object(server, "check_language_resx_drift", return_value={"available": True}):
+            self.assertTrue(server._evaluate_resx_drift_gate(self.root, self.root, batch)["blocked"])
+
     def test_rotation_collision_pruning_and_thread_safe_flush(self):
         logs = self.root / "logs"
         logger = StudioLogger(logs)

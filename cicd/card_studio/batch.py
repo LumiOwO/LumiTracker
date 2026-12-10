@@ -27,6 +27,8 @@ from .sources import cardsquare, miyoushe, obc, token_enrich, yatta
 from .sources.http_utils import download_png, fetch_json
 from .yatta_mapping import ELEMENT_TAGS
 
+APP_ONLY_VERSION = "_app_release"
+
 DEFAULT_WORKFLOW_STATE = {
     "fetched": False,
     "share_ids_reviewed": False,
@@ -39,6 +41,7 @@ DEFAULT_WORKFLOW_STATE = {
     "db_built": False,
     "fast_verified": False,
     "workbook_verified": False,
+    "qq_sync_pending": False,
     "eagle_synced": False,
     "built": False,
     "packaged": False,
@@ -46,6 +49,20 @@ DEFAULT_WORKFLOW_STATE = {
     "release_dry_run_ok": False,
     "release_published": False,
 }
+
+
+def is_app_only_batch(batch):
+    return isinstance(batch, dict) and (batch.get("mode") == "app_only" or batch.get("version") == APP_ONLY_VERSION)
+
+
+def make_app_only_batch(app_props_key=""):
+    return {
+        "schema_version": 2, "mode": "app_only", "version": APP_ONLY_VERSION,
+        "game_version": "", "app_props_key": str(app_props_key or ""),
+        "characters": [], "actions": [], "tokens": [], "token_candidates": [],
+        "patches": [], "test_decks": [], "changelog_draft": "", "patch_notes_draft": "",
+        "manual_checklist": {}, "workflow_state": dict(DEFAULT_WORKFLOW_STATE),
+    }
 
 
 def utc_now_iso():
@@ -121,6 +138,8 @@ def load_batch(updates_dir):
     if not batch_path.is_file():
         return None
     data = json.loads(batch_path.read_text(encoding="utf-8"))
+    data.setdefault("mode", "app_only" if data.get("version") == APP_ONLY_VERSION else "cards")
+    data.setdefault("app_props_key", "")
     state = dict(DEFAULT_WORKFLOW_STATE)
     state.update(data.get("workflow_state") or {})
     data["workflow_state"] = state
@@ -137,7 +156,8 @@ def save_batch(updates_dir, batch, allow_shared_write=False):
         row["snapshot_default"] = recommend_snapshot_top(row.get("type"), row.get("zh-HANS"))[0]
     batch["updated_at"] = utc_now_iso()
     save_json_atomic(updates_dir / "batch.json", batch)
-    _write_batch_csv_mirrors(updates_dir, batch)
+    if not is_app_only_batch(batch):
+        _write_batch_csv_mirrors(updates_dir, batch)
     return updates_dir / "batch.json"
 
 

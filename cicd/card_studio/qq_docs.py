@@ -969,6 +969,7 @@ def sync_qq_docs(
     progress_cb=None,
     sleep_fn=time.sleep,
     verify_fn=verify_workbook,
+    on_before_resx_sync=None,
 ):
     """Full QQ Docs sync entrypoint: dry-run diff by default; explicit execute writes + verifies 6/6."""
     log = log_cb or (lambda msg: None)
@@ -1033,6 +1034,8 @@ def sync_qq_docs(
 
     lang_plan = diff_res["sheets"].get("language") or {}
     if lang_plan.get("resx_sync_needed"):
+        if callable(on_before_resx_sync):
+            on_before_resx_sync()
         emit(35, "同步 Lang*.resx 到 language.csv")
         resx_res = sync_resx_to_language_csv(repo_root, cards_dir, allow_shared_write=allow_shared_write)
         log(f"Synced Lang*.resx -> cards/generated/language.csv (added={resx_res['added']}, updated={resx_res['updated']}).")

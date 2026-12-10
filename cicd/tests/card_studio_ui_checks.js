@@ -418,6 +418,7 @@ async function checks() {
     await architectureChecks();
     tokenOrderChecks();
     await rehearsalPolishChecks();
+    await appOnlyChecks();
     console.log("Frontend state checks passed: logs, autosave, undo, fluid crop, four stages, recommendations and reconnect.");
 }
 
@@ -1002,7 +1003,7 @@ async function architectureChecks() {
     }
 
     run("state.batches = [{version:'v7.2', characters:1, actions:7}]; renderBatchSelect()");
-    assert.equal(element("batchSelect").innerHTML, '<option value="v7.2">v7.2</option>');
+    assert.equal(element("batchSelect").innerHTML, '<option value="_app_release">仅程序发布（无卡牌变更）</option><option value="v7.2">v7.2</option>');
     for (const [value, label, hidden] of [["7.2", "重新拉取", false], ["7.3", "拉取新版本 v7.3", true], ["", "拉取数据", true]]) {
         element("fetchVersion").value = value;
         run("renderFetchButton()");
@@ -1010,7 +1011,7 @@ async function architectureChecks() {
         assert.equal(element("draftActions").classList.contains("hidden"), hidden);
     }
     run("state.batches = []; renderBatchSelect()");
-    assert.equal(element("batchSelect").classList.contains("hidden"), true);
+    assert.equal(element("batchSelect").classList.contains("hidden"), false);
     for (const [wf, stage] of [[{}, 1], [{fetched:true}, 2], [{fetched:true,applied:true}, 3],
         [{fetched:true,applied:true,db_built:true,built:true,fast_verified:true}, 3],
         [{fetched:true,applied:true,workbook_verified:true,release_dry_run_ok:true}, 3]]) {
@@ -1680,6 +1681,7 @@ function tokenOrderChecks() {
 
 async function rehearsalPolishChecks() {
     const response = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
+    run("state.meta.credentials ||= {};");
 
     // 1. AI review compatibility with default-included (decision_auto=true) tokens.
     run(`state.batch = {
@@ -1978,4 +1980,217 @@ async function rehearsalPolishChecks() {
     assert.match(element("s2CenterActions").innerHTML, /id="btnMoveActionUp"[^>]*disabled/);
     assert.match(element("s2CenterActions").innerHTML, /id="btnMoveActionDown"[^>]*disabled/);
 }
+async function appOnlyChecks() {
+    const response = data => ({ ok: true, status: 200, json: async () => data });
+    const props = { version_number: "1.3.15", beta_number: "1", patch_number: "0", informational_version: "1.3.15-beta1", tag: "v1.3.15-beta1" };
+    let authoritative = {
+        mode: "app_only", version: "_app_release", app_props_key: "1.3.15|1|0", workflow_state: {},
+        characters: [], actions: [], tokens: [], token_candidates: [], patches: [],
+        changelog_draft: "notes", patch_notes_draft: "patch", manual_checklist: {},
+    };
+    const calls = [];
+    let drift = { available: true, missing_in_csv: [], value_diffs: [], csv_only: ["Historical"] };
+    sandbox.fetch = async (url, opts) => {
+        calls.push({ url, body: opts?.body ? JSON.parse(opts.body) : null });
+        if (url === "/api/state") return response({ ok: true, props, language_resx_drift: drift, credentials: { qq_docs_configured: true } });
+        if (url === "/api/batch/_app_release") return response({ ok: true, batch: JSON.parse(JSON.stringify(authoritative)) });
+        if (url === "/api/batch/_app_release/save") return response({ ok: true, batch: JSON.parse(JSON.stringify(authoritative)) });
+        return response({ ok: true, lines: [], next_seq: 0 });
+    };
+    run(`state.version = ''; state.batch = null; state.batches = []; state.pendingSave = false; state.dirty = false;
+        state.online = true; state.busyDomains.clear(); state.activeJobs.clear(); state.uiTasks.clear();
+        updateStudioMeta = realUpdateStudioMeta; scheduleAutoSave = () => {}; flushAutoSave = async () => true;
+        renderBatchSelect();`);
+    assert.equal(element("batchSelect").classList.contains("hidden"), false);
+    assert.match(element("batchSelect").innerHTML, /^<option value="" disabled selected>/);
+    assert.equal(element("batchSelect").value, "");
+    element("fetchVersion").value = "7.3";
+    await element("batchSelect").events.change({ target: { value: "_app_release" } });
+    assert.equal(run("state.stage"), 3);
+    assert.ok(calls.some(c => c.url === "/api/state"));
+    assert.equal(element("fetchVersion").value, "7.3");
+    run("updateTopStageBadges(); renderStage1(); renderStage3();");
+    assert.equal(element('[data-stage="2"]').disabled, true);
+    assert.equal(element("s1Badge").innerHTML, "1");
+    assert.equal(element("s2Badge").innerHTML, "2");
+    for (const id of ["btnDryRun", "btnApplyBuild", "btnRollback", "btnGenTestCodes", "testCodesBox", "s3EagleCard", "s3QqDocsCard", "btnLoadQqPaste"]) {
+        assert.equal(element(id).classList.contains("hidden"), true, id);
+    }
+    assert.equal(element("s3LocalAcceptRow").style.gridTemplateColumns, "1fr");
+    assert.match(element("btnRunAllPipeline").innerHTML, /一键编译与回归/);
+    assert.match(element("btnOpsVerifyFast").innerHTML, /冒烟与单测回归/);
+    assert.equal(run("getActiveChecklistItems().length"), 6);
+    assert.equal(run("getActiveChecklistItems().filter(i => i.prereq).length"), 3);
+    assert.equal(run("getActiveChecklistItems().filter(i => i.check).every(i => i.kind === 'auto')"), true);
+    assert.match(element("s3ManualChecklist").innerHTML, /auto[\s\S]*disabled/);
+    run("state.batch.manual_checklist.local_pipeline = true;");
+    assert.equal(run("isChecklistItemChecked(getActiveChecklistItems()[0], {}, state.batch.manual_checklist)"), false);
+    run("switchStage(1); renderStage1();");
+    assert.equal(run("state.stage"), 1);
+    assert.equal(element("btnToggleAnn").disabled, true);
+    assert.equal(element("draftActions").classList.contains("hidden"), true);
+    assert.doesNotMatch(element("s1KpiStrip").innerHTML, /onclick=/);
+    run("switchStage(2);");
+    assert.equal(run("state.stage"), 1);
+    run("autoPickStageAndSelection(); state.batch.token_candidates = [{decision:'pending'}]; renderStage3Local();");
+    assert.equal(element("btnRunAllPipeline").disabled, false);
+    run("state.batch.workflow_state = {built:true}; renderStage3Local();");
+    assert.match(element("btnRunAllPipeline").innerHTML, /继续执行剩余流程/);
+    run("state.batch.workflow_state = {built:true,fast_verified:true,packaged:true,release_dry_run_ok:true}; state.batch.manual_checklist.git_review_commit = true; renderStage3(); updateTopStageBadges();");
+    assert.match(element("btnRunAllPipeline").innerHTML, /本地构建已通过/);
+    assert.equal(element("btnReleaseDryRun").disabled, false);
+    assert.match(element("s3Badge").innerHTML, /svg/);
+    for (const value of [
+        { available: true, missing_in_csv: ["A", "B"], value_diffs: ["C"] },
+        { available: true, error: "missing language.csv" },
+    ]) {
+        run(`state.meta.language_resx_drift = ${JSON.stringify(value)}; renderStage3(); updateTopStageBadges();`);
+        assert.equal(run("getActiveChecklistItems().length"), 7);
+        assert.equal(element("s3QqDocsCard").classList.contains("hidden"), false);
+        assert.equal(element("s3ResxDriftPill").classList.contains("hidden"), false);
+        assert.equal(element("btnReleaseDryRun").disabled, true);
+        assert.equal(element("s3Badge").innerHTML, "3");
+    }
+    run(`state.meta.language_resx_drift = {available:true}; state.batch.workflow_state.qq_sync_pending = true; renderStage3();`);
+    assert.equal(run("getActiveChecklistItems().length"), 7);
+    assert.equal(element("s3ResxDriftPill").textContent, "待完成 QQ 同步");
+    run("state.batch.workflow_state.qq_sync_pending = false; state.batch.workflow_state.workbook_verified = true; renderStage3();");
+    assert.equal(run("getActiveChecklistItems().length"), 7);
+    assert.equal(element("s3ResxDriftPill").classList.contains("hidden"), true);
+    assert.equal(element("btnReleaseDryRun").disabled, false);
+
+    run("resetUndo(); pushUndoSnapshot(); state.batch.changelog_draft = 'edited'; state.batch.workflow_state.release_dry_run_ok = true; undoDraftEdit();");
+    assert.equal(run("state.batch.workflow_state.release_dry_run_ok"), false);
+    run("pushUndoSnapshot(); state.batch.patch_notes_draft = 'edited patch'; state.batch.workflow_state.release_dry_run_ok = true; undoDraftEdit();");
+    assert.equal(run("state.batch.workflow_state.release_dry_run_ok"), false);
+    authoritative = { ...authoritative, app_props_key: "1.3.15|1|1", workflow_state: { qq_sync_pending: true } };
+    run("pushUndoSnapshot(); state.batch.changelog_draft = 'unsaved local notes'; state.pendingSave = true;");
+    await run("refreshQqWorkflow('_app_release')");
+    assert.equal(run("state.batch.changelog_draft"), "unsaved local notes");
+    assert.equal(run("state.batch.app_props_key"), "1.3.15|1|1");
+    assert.equal(run("state.undoStack.length"), 0);
+    assert.equal(run("Object.keys(state.batch.manual_checklist).length"), 0);
+    assert.equal(run("state.batch.workflow_state.qq_sync_pending"), true);
+    run("renderStage3();");
+    assert.equal(element("s3QqDocsCard").classList.contains("hidden"), false);
+
+    const jobCallbacks = [];
+    sandbox.captureAppJob = (...args) => jobCallbacks.push(args);
+    run("const savedAppPolling = startJobPolling; startJobPolling = (...args) => captureAppJob(...args); state.pendingSave = false; state.dirty = false;");
+    sandbox.fetch = async url => {
+        if (url === "/api/qq-docs/sync" || url === "/api/qq-docs/diff") return response({ ok: true, job_id: "qq-job" });
+        if (url === "/api/state") return response({ ok: true, props, language_resx_drift: drift, credentials: { qq_docs_configured: true } });
+        if (url === "/api/batch/_app_release") return response({ ok: true, batch: JSON.parse(JSON.stringify(authoritative)) });
+        return response({ ok: true, lines: [] });
+    };
+    sandbox.confirm = () => true;
+    for (const id of ["btnQqRemoteSync", "btnQqRemoteDiff"]) {
+        await element(id).events.click();
+        const callbacks = jobCallbacks.pop();
+        assert.ok(callbacks, id);
+        run("state.batch.changelog_draft = 'still editing'; state.pendingSave = true; state.batch.workflow_state.qq_sync_pending = false;");
+        await callbacks[2]({ error: "partial failure" });
+        assert.equal(run("state.batch.workflow_state.qq_sync_pending"), true);
+        assert.equal(run("state.batch.changelog_draft"), "still editing");
+        assert.equal(element("s3QqDocsCard").classList.contains("hidden"), false);
+        run("state.pendingSave = false;");
+    }
+    sandbox.fetch = async (url, opts) => {
+        if (url === "/api/batch/_app_release/run-stage3-pipeline") return response({ ok: true, job_id: "build-job" });
+        if (url === "/api/props") {
+            authoritative = { ...authoritative, app_props_key: "1.3.15|1|2", manual_checklist: {}, workflow_state: {} };
+            return response({ ok: true, changed: true, props: { ...props, patch_number: "2" }, batch: authoritative });
+        }
+        if (url === "/api/batch/_app_release/save") {
+            const body = JSON.parse(opts.body);
+            calls.push({ url, body });
+            authoritative = { ...authoritative, changelog_draft: body.changelog_draft, patch_notes_draft: body.patch_notes_draft };
+            return response({ ok: true, batch: authoritative });
+        }
+        return response({ ok: true, lines: [] });
+    };
+    run("state.batch.workflow_state = {}; state.pipelineProgress = null; syncPropsInputs(true);");
+    await element("btnRunAllPipeline").events.click();
+    const pipeline = jobCallbacks.pop();
+    assert.equal(pipeline[3].domain, "build_pkg");
+    assert.equal(run("state.pipelineProgress.map(s => s.id).join(',')"), "build,verify");
+    run("state.batch.manual_checklist.git_review_commit = true; pushUndoSnapshot();");
+    element("propPatchInput").value = "2";
+    assert.equal(await run("ensurePropsReadyBeforeAction()"), true);
+    assert.equal(run("state.batch.app_props_key"), "1.3.15|1|2");
+    assert.equal(run("Object.keys(state.batch.manual_checklist).length"), 0);
+    assert.equal(run("state.undoStack.length"), 0);
+    run("state.pendingSave = true; state.dirty = true; saveQueued = false; saveInFlight = null;");
+    await run("realFlushAutoSave()");
+    const saved = calls.filter(c => c.url === "/api/batch/_app_release/save").pop();
+    assert.equal(saved.body.app_props_key, "1.3.15|1|2");
+    assert.equal(run("state.pendingSave"), false);
+    run("startJobPolling = savedAppPolling;");
+
+    // Newly introduced Lang*.resx drift discovered via Dry-Run or Execute rejection refreshes metadata/workflow,
+    // reveals the QQ Docs recovery card and checklist item, and preserves unsaved draft notes.
+    const rejectCalls = [];
+    let nextDrift = { available: true, missing_in_csv: ["LateEditedKey"], value_diffs: [] };
+    let nextAuth = {
+        mode: "app_only", version: "_app_release", app_props_key: "1.3.15|1|2",
+        workflow_state: { built: true, fast_verified: true, packaged: true, packaged_mode: "patch", qq_sync_pending: true, workbook_verified: false, release_dry_run_ok: false },
+        changelog_draft: "saved notes", patch_notes_draft: "saved patch", manual_checklist: { git_review_commit: true },
+    };
+    sandbox.fetch = async (url) => {
+        rejectCalls.push(url);
+        if (url === "/api/ops/release-dry-run" || url === "/api/ops/release-execute") {
+            return { ok: false, status: 400, json: async () => ({ ok: false, error: "Lang*.resx 尚未完成 QQ 文档同步与六表校验，请先完成同步。" }) };
+        }
+        if (url === "/api/state") return response({ ok: true, props: { ...props, patch_number: "2" }, language_resx_drift: nextDrift, credentials: { qq_docs_configured: true, release_configured: true } });
+        if (url === "/api/batch/_app_release") return response({ ok: true, batch: JSON.parse(JSON.stringify(nextAuth)) });
+        return response({ ok: true, lines: [] });
+    };
+    run(`state.version = '_app_release';
+        state.meta = { props: ${JSON.stringify({ ...props, patch_number: "2" })}, language_resx_drift: { available: true, missing_in_csv: [], value_diffs: [] }, credentials: { qq_docs_configured: true, release_configured: true } };
+        state.batch = { mode: 'app_only', version: '_app_release', app_props_key: '1.3.15|1|2',
+            workflow_state: { built: true, fast_verified: true, packaged: true, packaged_mode: 'patch', release_dry_run_ok: true },
+            changelog_draft: 'unsaved dry-run notes', patch_notes_draft: 'unsaved dry-run patch', manual_checklist: { git_review_commit: true } };
+        state.pendingSave = false; state.dirty = false; renderStage3();`);
+    element("changelogInput").value = "unsaved dry-run notes";
+    element("patchNotesInput").value = "unsaved dry-run patch";
+    assert.equal(element("s3QqDocsCard").classList.contains("hidden"), true);
+    await element("btnReleaseDryRun").events.click();
+    assert.ok(rejectCalls.includes("/api/state"), "Dry-Run rejection must refresh /api/state");
+    assert.ok(rejectCalls.includes("/api/batch/_app_release"), "Dry-Run rejection must refresh /api/batch/_app_release");
+    assert.equal(element("s3QqDocsCard").classList.contains("hidden"), false);
+    assert.equal(element("s3ResxDriftPill").classList.contains("hidden"), false);
+    assert.equal(run("getActiveChecklistItems().length"), 7);
+    assert.equal(element("btnReleaseDryRun").disabled, true);
+    assert.equal(run("state.batch.changelog_draft"), "unsaved dry-run notes");
+    assert.equal(run("state.batch.patch_notes_draft"), "unsaved dry-run patch");
+    assert.equal(run("state.s3ReleaseSummary.kind"), "err");
+
+    // Repeat for Execute 400 rejection starting from a clean snapshot.
+    rejectCalls.length = 0;
+    run(`state.meta.language_resx_drift = { available: true, missing_in_csv: [], value_diffs: [] };
+        state.batch.workflow_state = { built: true, fast_verified: true, packaged: true, packaged_mode: 'patch', release_dry_run_ok: true };
+        state.batch.changelog_draft = 'unsaved execute notes'; state.batch.patch_notes_draft = 'unsaved execute patch';
+        renderStage3();`);
+    element("releaseConfirmTagInput").value = "v1.3.15-beta1";
+    element("changelogInput").value = "unsaved execute notes";
+    element("patchNotesInput").value = "unsaved execute patch";
+    assert.equal(element("s3QqDocsCard").classList.contains("hidden"), true);
+    await element("btnConfirmReleaseExecute").events.click();
+    assert.ok(rejectCalls.includes("/api/state"), "Execute rejection must refresh /api/state");
+    assert.ok(rejectCalls.includes("/api/batch/_app_release"), "Execute rejection must refresh /api/batch/_app_release");
+    assert.equal(element("s3QqDocsCard").classList.contains("hidden"), false);
+    assert.equal(element("s3ResxDriftPill").classList.contains("hidden"), false);
+    assert.equal(run("state.batch.changelog_draft"), "unsaved execute notes");
+    assert.equal(run("state.batch.patch_notes_draft"), "unsaved execute patch");
+    assert.equal(run("state.s3ReleaseSummary.kind"), "err");
+
+    run("state.version = 'v7.2'; state.batch = {workflow_state:{},characters:[],actions:[],token_candidates:[],patches:[]}; renderStage3(); updateTopStageBadges();");
+    assert.equal(run("getActiveChecklistItems().length"), 8);
+    assert.equal(element('[data-stage="2"]').disabled, false);
+    assert.equal(element("s3LocalAcceptRow").style.gridTemplateColumns, "");
+    for (const id of ["btnDryRun", "btnApplyBuild", "btnGenTestCodes", "testCodesBox", "s3EagleCard", "s3QqDocsCard", "btnLoadQqPaste"]) {
+        assert.equal(element(id).classList.contains("hidden"), false, id);
+    }
+}
+
 checks().catch(error => { console.error(error); process.exitCode = 1; });

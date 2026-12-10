@@ -37,7 +37,10 @@ from ..apply import (
     rollback_last_apply, save_rollback_snapshot, write_qq_sync_artifacts,
 )
 from ..batch import (
+    APP_ONLY_VERSION,
     DEFAULT_WORKFLOW_STATE,
+    is_app_only_batch,
+    make_app_only_batch,
     fetch_batch,
     load_batch,
     load_json_file,
@@ -89,15 +92,59 @@ def _safe_segment(value, label="segment"):
     return value
 
 
+def _normalize_version(value):
+    raw = str(value or "")
+    ver = raw.strip()
+    if not ver:
+        return ""
+    if ver.rstrip(". ").casefold() == APP_ONLY_VERSION.casefold():
+        if raw != APP_ONLY_VERSION:
+            raise ValueError(f"保留工作区名称必须严格使用 {APP_ONLY_VERSION}：{raw!r}")
+        return APP_ONLY_VERSION
+    return ver
+
+
+def _current_app_props_key(repo_root):
+    props = read_build_props(repo_root)
+    return f"{props['version_number']}|{props['beta_number']}|{props['patch_number']}"
+
+
+def _sync_app_only_cycle(batch, props_key):
+    if not is_app_only_batch(batch) or batch.get("app_props_key") == props_key:
+        return False
+    set_workflow_flags(batch, {
+        "built": False, "fast_verified": False, "packaged": False, "packaged_mode": "",
+        "release_dry_run_ok": False, "release_published": False, "workbook_verified": False,
+    })
+    batch["manual_checklist"] = {}
+    batch["app_props_key"] = props_key
+    return True
+
+
+def _evaluate_resx_drift_gate(repo_root, cards_dir, batch=None):
+    drift = check_language_resx_drift(repo_root, cards_dir)
+    has_drift = bool(drift.get("missing_in_csv") or drift.get("value_diffs"))
+    has_error = bool(drift.get("available") and drift.get("error"))
+    wf = (batch or {}).get("workflow_state") or {}
+    pending = bool(wf.get("qq_sync_pending"))
+    verified = bool(wf.get("workbook_verified"))
+    return {
+        "has_drift": has_drift, "has_error": has_error, "pending": pending,
+        "verified": verified, "blocked": has_error or has_drift or (pending and not verified),
+    }
+
+
 DOMAIN_CONFLICTS = {
-    "cards_write": frozenset({"cards_write", "build_pkg", "eagle", "qq_docs", "fetch"}),
-    "build_pkg": frozenset({"cards_write", "build_pkg"}),
+    "cards_write": frozenset({"cards_write", "build_pkg", "eagle", "qq_docs", "fetch", "props_write"}),
+    "build_pkg": frozenset({"cards_write", "build_pkg", "props_write"}),
     "eagle": frozenset({"cards_write", "eagle"}),
-    "qq_docs": frozenset({"cards_write", "qq_docs"}),
+    "qq_docs": frozenset({"cards_write", "qq_docs", "props_write"}),
+    "props_write": frozenset({"props_write", "cards_write", "build_pkg", "qq_docs"}),
     "fetch": frozenset({"cards_write", "fetch"}),
 }
 
 DOMAIN_CONFLICT_MESSAGES = {
+    "props_write": "已有构建、写入或 QQ 文档任务正在运行，请等待完成后再修改版本号。",
     "cards_write": "当前正在写入或还原 cards/ 数据集，请等待完成后再执行此操作。",
     "build_pkg": "已有编译、回归、打包或发布任务正在运行，请等待当前构建类任务完成。",
     "eagle": "已有 Eagle 图库同步任务正在运行，请等待完成。",
@@ -151,7 +198,7 @@ class DomainLockManager:
         if "cards_write" in blocking:
             return DOMAIN_CONFLICT_MESSAGES["cards_write"]
         if domain == "cards_write" and blocking:
-            return "已有构建、Eagle 或 QQ 文档任务正在运行，请等待完成后再写入或还原 cards/。"
+            return "已有构建、Eagle、QQ 文档或版本号写入任务正在运行，请等待完成后再写入或还原 cards/。"
         return DOMAIN_CONFLICT_MESSAGES.get(domain, "已有冲突任务正在运行，请等待当前任务完成。")
 
 
@@ -263,7 +310,7 @@ class StudioContext:
         }
 
     def batch_dir(self, version):
-        safe_ver = _safe_segment(version, "version")
+        safe_ver = _safe_segment(_normalize_version(version), "version")
         return self.updates_root / safe_ver
 
     def _hydrate_batch_share_decks(self, batch):
@@ -311,7 +358,50 @@ class StudioContext:
         qq_paste["artifacts_insertions"] = compute_artifact_insertions(entries, new_ids)
         return qq_paste
 
+    def load_or_init_app_only_batch(self):
+        udir = self.batch_dir(APP_ONLY_VERSION)
+        batch = load_batch(udir)
+        props_key = _current_app_props_key(self.repo_root)
+        changed = batch is None
+        if batch is None:
+            batch = make_app_only_batch(props_key)
+        changed = _sync_app_only_cycle(batch, props_key) or changed
+        if _evaluate_resx_drift_gate(self.repo_root, self.cards_dir, batch)["has_drift"]:
+            changed = set_workflow_flags(batch, {"qq_sync_pending": True, "workbook_verified": False}) or changed
+        if changed:
+            save_batch(udir, batch, allow_shared_write=self.allow_shared_write)
+        return batch
+
+    def start_app_only_cycle(self):
+        with self._batch_lock:
+            return self.load_or_init_app_only_batch()["app_props_key"]
+
+    def complete_app_only_work(self, started_key, flags, require_built=False, drafts=None):
+        with self._batch_lock:
+            batch = self.load_or_init_app_only_batch()
+            if batch.get("app_props_key") != started_key or _current_app_props_key(self.repo_root) != started_key:
+                return False
+            if require_built and not batch["workflow_state"].get("built"):
+                return False
+            if drafts is not None and drafts != (batch.get("changelog_draft", ""), batch.get("patch_notes_draft", "")):
+                return False
+            set_workflow_flags(batch, flags)
+            save_batch(self.batch_dir(APP_ONLY_VERSION), batch, allow_shared_write=self.allow_shared_write)
+            return True
+
+    def _latch_app_only_qq_pending(self):
+        with self._batch_lock:
+            batch = self.load_or_init_app_only_batch()
+            set_workflow_flags(batch, {"qq_sync_pending": True, "workbook_verified": False})
+            save_batch(self.batch_dir(APP_ONLY_VERSION), batch, allow_shared_write=self.allow_shared_write)
+            return batch["app_props_key"]
+
     def load_batch_bundle(self, version):
+        version = _normalize_version(version)
+        if version == APP_ONLY_VERSION:
+            with self._batch_lock:
+                batch = self.load_or_init_app_only_batch()
+            return {"batch": batch, "review_hints": None, "qq_paste": None, "rollback_info": {"available": False}}
         udir = self.batch_dir(version)
         batch = load_batch(udir)
         if batch is None:
@@ -332,8 +422,8 @@ class StudioContext:
             cmd, log_fn, cwd=cwd or self.repo_root, env=env, timeout=timeout, on_line=on_line
         )
 
-    def find_app_dir(self, configuration="Auto"):
-        return _ops.find_app_dir(self.repo_root, configuration=configuration)
+    def find_app_dir(self, configuration="Auto", exact_version=False):
+        return _ops.find_app_dir(self.repo_root, configuration=configuration, exact_version=exact_version)
 
     def run_db_build(self, log_fn, build_images=True):
         return _ops.run_db_build(self, log_fn, build_images=build_images)
@@ -349,6 +439,9 @@ class StudioContext:
 
     def run_release_smoke_and_fast_verify(self, log_fn):
         return _ops.run_release_smoke_and_fast_verify(self, log_fn)
+
+    def run_app_only_smoke_and_tests(self, log_fn):
+        return _ops.run_app_only_smoke_and_tests(self, log_fn)
 
 
 class StudioHTTPServer(ThreadingHTTPServer):
@@ -488,13 +581,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             if path == "/api/eagle/status":
                 query = urllib.parse.parse_qs(parsed.query)
                 quiet = query.get("quiet", ["0"])[0] in ("1", "true", "yes")
-                ver = str(query.get("version", [""])[0] or "").strip()
+                ver = _normalize_version(query.get("version", [""])[0])
                 res = plan_and_sync_eagle(self.ctx.cards_dir, execute=False, lightweight=quiet)
                 reachable = not bool(res.get("skipped"))
                 changed = self.ctx._last_eagle_reachable is not None and self.ctx._last_eagle_reachable != reachable
                 self.ctx._last_eagle_reachable = reachable
                 batch = None
-                if not quiet and ver and res.get("ok") and reachable and int(res.get("total_to_add") or 0) == 0:
+                if not quiet and ver and ver != APP_ONLY_VERSION and res.get("ok") and reachable and int(res.get("total_to_add") or 0) == 0:
                     udir = self.ctx.batch_dir(ver)
                     with self.ctx._batch_lock:
                         loaded = load_batch(udir)
@@ -537,7 +630,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
             m_qq = re.match(r"^/api/batch/([^/]+)/qq-paste$", path)
             if m_qq:
-                udir = self.ctx.batch_dir(m_qq.group(1))
+                qq_ver = _normalize_version(m_qq.group(1))
+                if qq_ver == APP_ONLY_VERSION:
+                    raise ValueError("纯程序发布模式不支持卡牌操作。")
+                udir = self.ctx.batch_dir(qq_ver)
                 batch = load_batch(udir)
                 if batch is not None and batch["workflow_state"].get("applied"):
                     cached = load_json_file(udir / "qq_doc_paste.json", default=None)
@@ -647,7 +743,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
             m_act = re.match(r"^/api/batch/([^/]+)/([a-z0-9-]+)$", path)
             if m_act:
-                ver, action = m_act.group(1), m_act.group(2)
+                ver, action = _normalize_version(m_act.group(1)), m_act.group(2)
+                if ver == APP_ONLY_VERSION and action in {
+                    "fetch", "rescan-obc", "enrich-tokens", "announcement", "decode-share-codes",
+                    "insert-placeholder", "encode-test-codes", "upload-image", "switch-image-source",
+                    "dry-run", "apply-and-build", "rollback", "reset-draft", "eagle-sync",
+                }:
+                    raise ValueError("纯程序发布模式不支持卡牌操作。")
                 if action == "save":
                     return self._handle_batch_save(ver, body)
                 if action == "fetch":
@@ -786,10 +888,10 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         batches = []
         if self.ctx.updates_root.is_dir():
             for child in sorted(self.ctx.updates_root.iterdir(), reverse=True):
-                if not child.is_dir():
+                if not child.is_dir() or child.name.rstrip(". ").casefold() == APP_ONLY_VERSION.casefold():
                     continue
                 b = load_batch(child)
-                if b is None:
+                if b is None or is_app_only_batch(b):
                     continue
                 batches.append(
                     {
@@ -807,6 +909,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_batch_save(self, version, body):
         udir = self.ctx.batch_dir(version)
+        if version == APP_ONLY_VERSION:
+            with self.ctx._batch_lock:
+                batch = self.ctx.load_or_init_app_only_batch()
+                for key in ("changelog_draft", "patch_notes_draft"):
+                    if key in body and body[key] != batch.get(key):
+                        batch[key] = body[key]
+                        set_workflow_flags(batch, {"release_dry_run_ok": False})
+                if body.get("app_props_key") == batch.get("app_props_key") and "manual_checklist" in body:
+                    batch["manual_checklist"] = body["manual_checklist"]
+                save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
+            return self._send_json(HTTPStatus.OK, {"ok": True, "batch": batch})
         editable_keys = (
             "game_version",
             "characters",
@@ -1418,6 +1531,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
     def _handle_run_stage3_pipeline(self, version, body):
+        if version == APP_ONLY_VERSION:
+            return self._handle_app_only_pipeline(body)
         udir = self.ctx.batch_dir(version)
         if load_batch(udir) is None:
             return self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Batch not found"})
@@ -1593,6 +1708,76 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": err_msg})
         return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
+    def _handle_app_only_pipeline(self, body):
+        def _work(log_fn):
+            started_key = self.ctx.start_app_only_cycle()
+            steps = [
+                {"id": "build", "label": "编译 Release x64", "status": "pending"},
+                {"id": "verify", "label": "冒烟与单测回归", "status": "pending"},
+            ]
+            set_prog = getattr(log_fn, "set_progress", lambda data: None)
+            verify_res = None
+            for index, step in enumerate(steps):
+                with self.ctx._batch_lock:
+                    batch = self.ctx.load_or_init_app_only_batch()
+                    if batch["app_props_key"] != started_key:
+                        raise RuntimeError("版本号已改变，请重新执行当前版本的构建。")
+                    wf = batch["workflow_state"]
+                flag = "built" if step["id"] == "build" else "fast_verified"
+                step["status"] = "skipped" if wf.get(flag) else "running"
+
+                def report(data):
+                    set_prog({
+                        "current": step["id"], "pct": index * 50 + float(data.get("pct", 0)) / 2,
+                        "detail": data.get("detail", step["label"]), "steps": [dict(s) for s in steps],
+                    })
+
+                def scoped_log(message):
+                    log_fn(message)
+
+                scoped_log.set_progress = report
+                report({"pct": 0})
+                if step["status"] == "skipped":
+                    report({"pct": 100})
+                    continue
+                try:
+                    if step["id"] == "build":
+                        self.ctx.run_msbuild(scoped_log, configuration="Release")
+                        flags = {
+                            "built": True, "fast_verified": False, "packaged": False,
+                            "packaged_mode": "", "release_dry_run_ok": False,
+                        }
+                    else:
+                        verify_res = self.ctx.run_app_only_smoke_and_tests(scoped_log)
+                        flags = {"fast_verified": True}
+                    if not self.ctx.complete_app_only_work(started_key, flags, require_built=step["id"] == "verify"):
+                        raise RuntimeError("版本号已改变，请重新执行当前版本的构建。")
+                    step["status"] = "done"
+                    report({"pct": 100})
+                except Exception:
+                    step["status"] = "error"
+                    report({"pct": 0})
+                    raise
+            return {"mode": "app_only", "verify": verify_res, "steps": steps}
+
+        if body.get("sync"):
+            ok, blocking = self.ctx._domain_locks.try_acquire("build_pkg")
+            if not ok:
+                return self._send_json(HTTPStatus.CONFLICT, {
+                    "ok": False, "error": self.ctx._domain_locks.conflict_message("build_pkg", blocking),
+                })
+            try:
+                result = _work(lambda m: None)
+            finally:
+                self.ctx._domain_locks.release("build_pkg")
+            return self._send_json(HTTPStatus.OK, {
+                "ok": True, "result": result, **self.ctx.load_batch_bundle(APP_ONLY_VERSION),
+            })
+        job_id, error = self.ctx.start_domain_job("build_pkg", "stage3-pipeline app_only", _work)
+        if job_id is None:
+            return self._send_json(HTTPStatus.CONFLICT, {"ok": False, "error": error})
+        return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
+
     def _handle_rollback(self, version, body):
         udir = self.ctx.batch_dir(version)
         rebuild_db = bool(body.get("rebuild_db", True))
@@ -1651,6 +1836,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 {"ok": False, "error": self.ctx._domain_locks.conflict_message("qq_docs", blocking)},
             )
         try:
+            started_key = self.ctx.start_app_only_cycle() if version == APP_ONLY_VERSION else None
             udir = self.ctx.batch_dir(version)
             wb_path_raw = str(body.get("workbook_path") or "").strip()
             if body.get("data_base64"):
@@ -1682,16 +1868,37 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 f"=== [Workbook Verify {version}] ok={result.get('ok')} saved_local={result.get('saved_local_copy', False)} ===\n"
                 f"{table_lines}"
             )
-            with self.ctx._batch_lock:
-                batch = load_batch(udir)
-                if batch is not None:
-                    batch["workflow_state"]["workbook_verified"] = bool(result.get("ok"))
-                    save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
+            if version == APP_ONLY_VERSION:
+                gate = _evaluate_resx_drift_gate(self.ctx.repo_root, self.ctx.cards_dir)
+                verified = bool(result.get("ok")) and not gate["has_drift"] and not gate["has_error"]
+                flags = {"workbook_verified": verified}
+                if verified:
+                    flags["qq_sync_pending"] = False
+                self.ctx.complete_app_only_work(started_key, flags)
+                batch = self.ctx.load_batch_bundle(version)["batch"]
+            else:
+                with self.ctx._batch_lock:
+                    batch = load_batch(udir)
+                    if batch is not None:
+                        batch["workflow_state"]["workbook_verified"] = bool(result.get("ok"))
+                        save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
             return self._send_json(HTTPStatus.OK, {"ok": result.get("ok", False), "result": result, "batch": batch})
         finally:
             self.ctx._domain_locks.release("qq_docs")
 
     def _handle_update_props(self, body):
+        version = _normalize_version(body.get("version"))
+        ok, blocking = self.ctx._domain_locks.try_acquire("props_write")
+        if not ok:
+            return self._send_json(HTTPStatus.CONFLICT, {
+                "ok": False, "error": self.ctx._domain_locks.conflict_message("props_write", blocking),
+            })
+        try:
+            return self._update_props_locked(body, version)
+        finally:
+            self.ctx._domain_locks.release("props_write")
+
+    def _update_props_locked(self, body, version=""):
         props, changed = write_build_props(
             self.ctx.repo_root,
             body.get("version_number", ""),
@@ -1700,8 +1907,7 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             allow_shared_write=self.ctx.allow_shared_write,
         )
         batch = None
-        version = str(body.get("version") or "").strip()
-        if changed and version:
+        if changed and version and version != APP_ONLY_VERSION:
             udir = self.ctx.batch_dir(version)
             with self.ctx._batch_lock:
                 loaded = load_batch(udir)
@@ -1716,6 +1922,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                     })
                     save_batch(udir, loaded, allow_shared_write=self.ctx.allow_shared_write)
                     batch = loaded
+        if version == APP_ONLY_VERSION or (changed and (self.ctx.batch_dir(APP_ONLY_VERSION) / "batch.json").is_file()):
+            with self.ctx._batch_lock:
+                app_batch = self.ctx.load_or_init_app_only_batch()
+                if version == APP_ONLY_VERSION:
+                    batch = app_batch
         self.ctx.log(
             f"[Build Props] updated={changed} version={props.get('informational_version')} "
             f"patch={props.get('patch_number')}"
@@ -1813,6 +2024,8 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 {"ok": False, "error": self.ctx._domain_locks.conflict_message("cards_write", blocking)},
             )
         try:
+            if _evaluate_resx_drift_gate(self.ctx.repo_root, self.ctx.cards_dir)["has_drift"]:
+                self.ctx._latch_app_only_qq_pending()
             res = sync_resx_to_language_csv(
                 self.ctx.repo_root, self.ctx.cards_dir, allow_shared_write=self.ctx.allow_shared_write
             )
@@ -1855,11 +2068,16 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 HTTPStatus.BAD_REQUEST,
                 {"ok": False, "error": "同步到在线 QQ 文档需要明确确认（confirm=true）。"},
             )
-        version = str(body.get("version") or "").strip()
+        version = _normalize_version(body.get("version"))
         update_local_xlsx = bool(body.get("update_local_xlsx", True))
         expected_mod = body.get("expected_modify_time")
 
         def _work(log_fn):
+            started_key = _current_app_props_key(self.ctx.repo_root)
+            if version == APP_ONLY_VERSION:
+                started_key = self.ctx.start_app_only_cycle()
+            if execute and _evaluate_resx_drift_gate(self.ctx.repo_root, self.ctx.cards_dir)["has_drift"]:
+                self.ctx._latch_app_only_qq_pending()
             set_prog = getattr(log_fn, "set_progress", lambda data: None)
             dl_dir = (self.ctx.batch_dir(version) if version else (self.ctx.updates_root / "_qq_docs"))
             res = sync_qq_docs(
@@ -1873,16 +2091,25 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 expected_modify_time=expected_mod,
                 log_cb=log_fn,
                 progress_cb=lambda pct, detail: set_prog({"pct": pct, "detail": detail}),
+                on_before_resx_sync=self.ctx._latch_app_only_qq_pending,
             )
             self._log_qq_docs_summary(version, execute, res)
             auto_verified = (not execute) and res.get("ok") and not res.get("has_conflicts") and not res.get("has_changes")
-            if version and res.get("ok") and (execute or auto_verified):
+            if version and version != APP_ONLY_VERSION and res.get("ok") and (execute or auto_verified):
                 udir = self.ctx.batch_dir(version)
                 with self.ctx._batch_lock:
                     batch = load_batch(udir)
                     if batch is not None:
                         batch["workflow_state"]["workbook_verified"] = True
                         save_batch(udir, batch, allow_shared_write=self.ctx.allow_shared_write)
+            if version == APP_ONLY_VERSION or (execute and (self.ctx.batch_dir(APP_ONLY_VERSION) / "batch.json").is_file()):
+                with self.ctx._batch_lock:
+                    app_batch = self.ctx.load_or_init_app_only_batch()
+                    gate = _evaluate_resx_drift_gate(self.ctx.repo_root, self.ctx.cards_dir, app_batch)
+                clean_sync = execute and res.get("ok") and not res.get("has_conflicts") and (res.get("verify") or {}).get("ok")
+                clean_preview = auto_verified and not gate["pending"]
+                if (clean_sync or clean_preview) and not gate["has_drift"] and not gate["has_error"]:
+                    self.ctx.complete_app_only_work(started_key, {"workbook_verified": True, "qq_sync_pending": False})
             if execute and not res.get("ok"):
                 raise RuntimeError(res.get("error") or "QQ 文档同步或 6 表校验未通过。")
             return res
@@ -1938,10 +2165,19 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_ops_build(self, body):
         config = "Debug" if str(body.get("configuration") or "").lower() == "debug" else "Release"
-        version = str(body.get("version") or "").strip()
+        version = _normalize_version(body.get("version"))
 
         def _work(log_fn):
+            started_key = self.ctx.start_app_only_cycle() if version == APP_ONLY_VERSION else None
+            if version == APP_ONLY_VERSION and config == "Release":
+                self.ctx.complete_app_only_work(started_key, {
+                    "built": False, "fast_verified": False, "packaged": False,
+                    "packaged_mode": "", "release_dry_run_ok": False,
+                })
             self.ctx.run_msbuild(log_fn, configuration=config)
+            if version == APP_ONLY_VERSION and config == "Release":
+                self.ctx.complete_app_only_work(started_key, {"built": True})
+                return {"configuration": config}
             if version and config == "Release":
                 udir = self.ctx.batch_dir(version)
                 with self.ctx._batch_lock:
@@ -1959,9 +2195,17 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         return self._send_json(HTTPStatus.ACCEPTED, {"ok": True, "job_id": job_id})
 
     def _handle_ops_verify_fast(self, body):
-        version = str(body.get("version") or "").strip()
+        version = _normalize_version(body.get("version"))
 
         def _work(log_fn):
+            if version == APP_ONLY_VERSION:
+                started_key = self.ctx.start_app_only_cycle()
+                self.ctx.complete_app_only_work(started_key, {
+                    "fast_verified": False, "release_dry_run_ok": False,
+                })
+                res = self.ctx.run_app_only_smoke_and_tests(log_fn)
+                self.ctx.complete_app_only_work(started_key, {"fast_verified": True}, require_built=True)
+                return res
             res = self.ctx.run_release_smoke_and_fast_verify(log_fn)
             if version:
                 udir = self.ctx.batch_dir(version)
@@ -2045,11 +2289,21 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
 
     def _handle_ops_package(self, body):
         mode = "full" if str(body.get("mode") or "patch").lower() == "full" else "patch"
-        version = str(body.get("version") or "").strip()
+        version = _normalize_version(body.get("version"))
         publish_dir = Path(body.get("publish_dir") or (self.ctx.repo_root / "publish")).resolve()
 
         def _work(log_fn):
+            started_key = self.ctx.start_app_only_cycle() if version == APP_ONLY_VERSION else None
+            if version == APP_ONLY_VERSION:
+                self.ctx.complete_app_only_work(started_key, {
+                    "packaged": False, "packaged_mode": "", "release_dry_run_ok": False,
+                })
             self.ctx.run_publish_and_package(log_fn, mode=mode, publish_dir=publish_dir)
+            if version == APP_ONLY_VERSION:
+                self.ctx.complete_app_only_work(started_key, {
+                    "built": True, "packaged": True, "packaged_mode": mode, "release_dry_run_ok": False,
+                })
+                return {"mode": mode}
             if version:
                 udir = self.ctx.batch_dir(version)
                 with self.ctx._batch_lock:
@@ -2077,16 +2331,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         else:
             channel = "beta" if str(props.get("beta_number") or "").strip() else "stable"
         changelog = str(body.get("changelog") or "")
-        patch_notes = str(body.get("patch_notes") or "")
-        version = str(body.get("version") or "").strip()
+        version = _normalize_version(body.get("version"))
         publish_dir = Path(body.get("publish_dir") or (self.ctx.repo_root / "publish")).resolve()
         target_dir = self.ctx.batch_dir(version) if version else (self.ctx.updates_root / "_release")
-
-        patch_num = int(props.get("patch_number") or "0")
-        if patch_num > 0 and patch_notes.strip():
-            patch_md = check_write(publish_dir / f"Patch{patch_num}.md", self.ctx.allow_shared_write)
-            patch_md.parent.mkdir(parents=True, exist_ok=True)
-            patch_md.write_text(patch_notes, encoding="utf-8")
 
         cmd = [
             sys.executable, "-B", "-m", "cicd.scripts.publish",
@@ -2097,16 +2344,47 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
         ]
         if execute:
             cmd.extend(["--execute", "--yes"])
+            if body.get("sync_ghproxy", True):
+                cmd.append("--sync-ghproxy")
         else:
             cmd.extend(["--dry-run", "--json"])
-            if body.get("check_remote_version", True):
+            check_remote = body.get("check_remote_version", True)
+            if check_remote:
                 cmd.append("--check-remote-version")
+            if body.get("scan_ghproxy", check_remote):
+                cmd.append("--scan-ghproxy")
+        if changelog.strip():
+            cmd.extend(["--changelog-file", str(target_dir / "changelog_draft.md")])
+        return channel, version, target_dir, props, cmd
+
+    def _write_release_files(self, body, target_dir, props):
+        publish_dir = Path(body.get("publish_dir") or (self.ctx.repo_root / "publish")).resolve()
+        patch_num = int(props.get("patch_number") or "0")
+        patch_notes = str(body.get("patch_notes") or "")
+        if patch_num > 0 and patch_notes.strip():
+            patch_md = check_write(publish_dir / f"Patch{patch_num}.md", self.ctx.allow_shared_write)
+            patch_md.parent.mkdir(parents=True, exist_ok=True)
+            patch_md.write_text(patch_notes, encoding="utf-8")
+        changelog = str(body.get("changelog") or "")
         if changelog.strip():
             cl_file = check_write(target_dir / "changelog_draft.md", self.ctx.allow_shared_write)
             cl_file.parent.mkdir(parents=True, exist_ok=True)
             cl_file.write_text(changelog, encoding="utf-8")
-            cmd.extend(["--changelog-file", str(cl_file)])
-        return channel, version, target_dir, props, cmd
+
+    def _validate_release_request(self, body, props, execute=False):
+        if execute:
+            expected_tag = str(props.get("tag") or "").strip()
+            if not expected_tag or str(body.get("confirm_tag") or "").strip() != expected_tag:
+                raise ValueError(f"请准确输入待发布 Tag「{expected_tag}」以确认正式上传发布。")
+            cl_check = validate_trilingual_changelog(body.get("changelog", ""))
+            if not cl_check.get("ok"):
+                raise ValueError("；".join(cl_check.get("errors") or ["更新日志格式无效"]))
+        if _normalize_version(body.get("version")) == APP_ONLY_VERSION:
+            with self.ctx._batch_lock:
+                batch = self.ctx.load_or_init_app_only_batch()
+                gate = _evaluate_resx_drift_gate(self.ctx.repo_root, self.ctx.cards_dir, batch)
+            if gate["blocked"]:
+                raise ValueError("Lang*.resx 尚未完成 QQ 文档同步与六表校验，请先完成同步。")
 
     def _handle_ops_release_dry_run(self, body):
         ok, blocking = self.ctx._domain_locks.try_acquire("build_pkg")
@@ -2116,7 +2394,11 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 {"ok": False, "error": self.ctx._domain_locks.conflict_message("build_pkg", blocking)},
             )
         try:
-            channel, version, target_dir, _, cmd = self._prepare_release_command(body, execute=False)
+            channel, version, target_dir, props, cmd = self._prepare_release_command(body, execute=False)
+            started_key = self.ctx.start_app_only_cycle() if version == APP_ONLY_VERSION else None
+            drafts = (str(body.get("changelog") or ""), str(body.get("patch_notes") or ""))
+            self._validate_release_request(body, props)
+            self._write_release_files(body, target_dir, props)
             proc = subprocess.run(cmd, cwd=str(self.ctx.repo_root), capture_output=True, text=True, encoding="utf-8", errors="replace")
             try:
                 payload = json.loads(proc.stdout)
@@ -2139,8 +2421,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 summary_lines.append(f"  [ERR] {err}")
             for warn in warnings:
                 summary_lines.append(f"  [WARN] {warn}")
+            gp = payload.get("ghproxy_plan") or {}
+            if gp:
+                sel = gp.get("selected_mirrors") or []
+                summary_lines.append(
+                    f"  [ghproxy] healthy={gp.get('healthy_count', 0)}/{gp.get('scanned_count', 0)} "
+                    f"selected={len(sel)} changed={gp.get('changed', False)} "
+                    f"mirrors={', '.join(sel) if sel else '-'}"
+                )
             self.ctx.log("\n".join(summary_lines))
-            if version:
+            if version == APP_ONLY_VERSION:
+                self.ctx.complete_app_only_work(started_key, {"release_dry_run_ok": bool(payload.get("ok"))}, drafts=drafts)
+            elif version:
                 with self.ctx._batch_lock:
                     batch = load_batch(target_dir)
                     if batch is not None:
@@ -2151,22 +2443,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             self.ctx._domain_locks.release("build_pkg")
 
     def _handle_ops_release_execute(self, body):
-        channel, version, target_dir, props, cmd = self._prepare_release_command(body, execute=True)
-        confirm_tag = str(body.get("confirm_tag") or "").strip()
+        channel, _, _, props, _ = self._prepare_release_command(body, execute=True)
+        self._validate_release_request(body, props, execute=True)
         expected_tag = str(props.get("tag") or "").strip()
-        if not expected_tag or confirm_tag != expected_tag:
-            return self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"ok": False, "error": f"请准确输入待发布 Tag「{expected_tag}」以确认正式上传发布。"},
-            )
-        cl_check = validate_trilingual_changelog(body.get("changelog", ""))
-        if not cl_check.get("ok"):
-            return self._send_json(
-                HTTPStatus.BAD_REQUEST,
-                {"ok": False, "error": "；".join(cl_check.get("errors") or ["更新日志格式无效"])},
-            )
+        confirmed_key = f"{props['version_number']}|{props['beta_number']}|{props['patch_number']}"
 
         def _work(log_fn):
+            channel, version, target_dir, props, cmd = self._prepare_release_command(body, execute=True)
+            started_key = self.ctx.start_app_only_cycle() if version == APP_ONLY_VERSION else _current_app_props_key(self.ctx.repo_root)
+            self._validate_release_request(body, props, execute=True)
+            if started_key != confirmed_key:
+                raise ValueError("版本号已改变，请重新确认待发布版本。")
+            self._write_release_files(body, target_dir, props)
             set_prog = getattr(log_fn, "set_progress", lambda data: None)
             set_prog({"pct": 5, "detail": f"准备推送 {expected_tag}"})
             log_fn(f"=== [Release Execute channel={channel} tag={expected_tag}] ===")
@@ -2179,13 +2467,20 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 elif "[3/4]" in line:
                     set_prog({"pct": 75, "detail": f"发布 GitHub {expected_tag}"})
                 elif "[4/4]" in line:
-                    set_prog({"pct": 92, "detail": f"发布 Gitee {expected_tag}"})
+                    set_prog({"pct": 90, "detail": f"发布 Gitee {expected_tag}"})
+                elif "[ghproxy]" in line:
+                    set_prog({"pct": 96, "detail": "同步 Gitee 镜像列表 ghproxy.txt"})
 
             rc, _ = self.ctx.run_subprocess_logged(cmd, log_fn, on_line=_track_release)
             if rc != 0:
                 raise RuntimeError(f"正式上传发布失败（publish.py 退出码 {rc}），请查看实时日志。")
             set_prog({"pct": 100, "detail": f"已发布 {expected_tag}"})
-            if version:
+            if version == APP_ONLY_VERSION:
+                self.ctx.complete_app_only_work(
+                    started_key, {"release_dry_run_ok": True, "release_published": True},
+                    drafts=(str(body.get("changelog") or ""), str(body.get("patch_notes") or "")),
+                )
+            elif version:
                 with self.ctx._batch_lock:
                     batch = load_batch(target_dir)
                     if batch is not None:

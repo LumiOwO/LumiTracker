@@ -28,7 +28,7 @@ function renderFetchButton() {
             rescanBtn.textContent = "增量补图";
         }
     }
-    $("draftActions").classList.toggle("hidden", !state.batch || ver !== state.version);
+    $("draftActions").classList.toggle("hidden", isAppOnlyMode() || !state.batch || ver !== state.version);
 }
 
 window.jumpStage2Group = function(kind) {
@@ -43,7 +43,7 @@ window.jumpStage2Group = function(kind) {
 };
 
 function renderStage1() {
-    const b = state.batch;
+    const b = isAppOnlyMode() ? null : state.batch;
     $("draftActions").classList.toggle("hidden", !b);
     $("btnResetDraft").classList.toggle("hidden", !b || !!b.workflow_state?.applied);
     $("btnResetDraft").disabled = !b || !!b.workflow_state?.applied || state.stage1Busy !== "";

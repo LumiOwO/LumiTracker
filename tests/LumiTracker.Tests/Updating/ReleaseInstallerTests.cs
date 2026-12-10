@@ -192,46 +192,35 @@ public sealed class ReleaseInstallerTests
     }
 
     [Theory]
-    [InlineData("empty-patch")]
-    [InlineData("nested-patch")]
-    [InlineData("empty-python")]
-    public async Task InvalidLayoutFailsBeforeTouchingLiveFilesInStageAndActivate(string layout)
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DestructiveIniSwapFailureRestoresOriginalIniAndPriorBackup(bool priorBackup)
     {
         using var workspace = new UpdateWorkspace();
-        Dictionary<string, string> entries = layout switch
+        if (priorBackup)
         {
-            "empty-patch" => [],
-            "nested-patch" => new() { ["nested/FutureTracker.exe"] = "new-app" },
-            "empty-python" => new() { ["FutureTracker.exe"] = "new-app" },
-            _ => throw new ArgumentOutOfRangeException(nameof(layout))
-        };
-        List<AttachMeta> packages = [workspace.Package(entries: entries)];
-        if (layout == "empty-python")
-        {
-            packages.Add(workspace.Package(EPackageType.Python, []));
+            File.WriteAllText(workspace.Paths.IniFilePath + ".bak", "prior backup");
         }
+        var package = workspace.Package();
         var before = UpdateWorkspace.Snapshot(workspace.Root);
-        var installer = new ReleaseInstaller(workspace.Paths);
+        var installer = new ReleaseInstaller(workspace.Paths, beforeStep: step =>
+        {
+            if (step == "BeforeIniSwap")
+            {
+                // Simulate a destructive replacement failure after deleting the destination.
+                File.Delete(workspace.Paths.IniFilePath);
+                File.Delete(workspace.Paths.IniFilePath + ".tmp");
+            }
+        });
         var current = AppVersion.Parse("1.3.14");
         var version = AppVersion.Parse("1.3.15");
-        await Assert.ThrowsAsync<InvalidDataException>(() => installer.StageAsync(current, version, packages));
-        Assert.Equal(before.OrderBy(pair => pair.Key), UpdateWorkspace.Snapshot(workspace.Root).OrderBy(pair => pair.Key));
-        AssertNoAbortedFiles(workspace);
+        string staging = await installer.StageAsync(current, version, [package]);
 
-        string staging = Path.Combine(workspace.Root, ".staging-invalid");
-        Directory.CreateDirectory(staging);
-        foreach (var (name, contents) in entries)
-        {
-            UpdateWorkspace.Write(Path.Combine(staging, name), contents);
-        }
-        Directory.CreateDirectory(Path.Combine(staging, "python"));
-        if (layout != "empty-python")
-        {
-            UpdateWorkspace.Write(Path.Combine(staging, "python", "python.exe"), "old-python");
-        }
-        Assert.Throws<InvalidDataException>(() => installer.Activate(staging, current, version, workspace.Ids));
+        Assert.Throws<FileNotFoundException>(() => installer.Activate(staging, current, version, workspace.Ids));
+
         Assert.Equal(before.OrderBy(pair => pair.Key), UpdateWorkspace.Snapshot(workspace.Root).OrderBy(pair => pair.Key));
-        AssertNoAbortedFiles(workspace);
+        Assert.Empty(Directory.GetDirectories(workspace.Root, "*.replaced-*"));
+        AssertNoAbortedFiles(workspace, retainIniBackup: priorBackup);
     }
 
     [Fact]

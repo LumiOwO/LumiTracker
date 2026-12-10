@@ -490,6 +490,525 @@ class CardStudioHttpTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read()
 
+    def _app_props(self, patch="0", beta="1", version="1.3.15"):
+        (self.server.studio_ctx.repo_root / "Directory.Build.props").write_text(
+            f"<Project><VersionNumber>{version}</VersionNumber><BetaNumber>{beta}</BetaNumber>"
+            f"<PatchNumber>{patch}</PatchNumber></Project>", encoding="utf-8",
+        )
+
+    def _app_batch(self):
+        status, raw = self._req("GET", "/api/batch/_app_release")
+        self.assertEqual(status, 200, raw)
+        return json.loads(raw)["batch"]
+
+    def _app_flags(self, **flags):
+        batch = self._app_batch()
+        batch["workflow_state"].update(flags)
+        batch_mod.save_batch(self.updates / "_app_release", batch)
+        return batch
+
+    def _wait_job(self, raw):
+        import time
+        job_id = json.loads(raw)["job_id"]
+        for _ in range(200):
+            _, response = self._req("GET", f"/api/jobs/{job_id}")
+            job = json.loads(response)["job"]
+            if job["status"] != "running":
+                return job
+            time.sleep(0.01)
+        self.fail("Background job did not complete")
+
+    def test_app_only_lazy_init_listing_route_guards_and_restricted_save(self):
+        self._app_props()
+        before = {str(p.relative_to(self.cards)): p.read_bytes() for p in self.cards.rglob("*") if p.is_file()}
+        with mock.patch("cicd.card_studio.web.server.refresh_batch_image_health", side_effect=AssertionError("card hydration")):
+            batch = self._app_batch()
+            self.assertEqual(batch["mode"], "app_only")
+            self.assertEqual(batch["app_props_key"], "1.3.15|1|0")
+            status, raw = self._req("POST", "/api/batch/_app_release/save", {
+                "changelog_draft": "notes", "patch_notes_draft": "patch", "manual_checklist": {"git_review_commit": True},
+                "app_props_key": batch["app_props_key"], "workflow_state": {"built": True},
+                "mode": "cards", "version": "v9", "actions": [{"injected": True}],
+            })
+            self.assertEqual(status, 200, raw)
+            saved = json.loads(raw)["batch"]
+            self.assertEqual(saved["actions"], [])
+            self.assertEqual(saved["mode"], "app_only")
+            self.assertEqual(saved["version"], "_app_release")
+            self.assertFalse(saved["workflow_state"]["built"])
+            self.assertTrue(saved["manual_checklist"]["git_review_commit"])
+        self.assertEqual({p.name for p in (self.updates / "_app_release").iterdir()}, {"batch.json"})
+        status, raw = self._req("GET", "/api/batch/_app_release")
+        bundle = json.loads(raw)
+        self.assertIsNone(bundle["review_hints"])
+        self.assertIsNone(bundle["qq_paste"])
+        self.assertEqual(bundle["rollback_info"], {"available": False})
+        alias = batch_mod.make_app_only_batch()
+        alias["version"] = "alias"
+        batch_mod.save_batch(self.updates / "alias", alias)
+        self.assertEqual([b["version"] for b in json.loads(self._req("GET", "/api/batches")[1])["batches"]], ["v7.9"])
+        for action in (
+            "fetch", "rescan-obc", "enrich-tokens", "announcement", "decode-share-codes", "insert-placeholder",
+            "encode-test-codes", "upload-image", "switch-image-source", "dry-run", "apply-and-build", "rollback", "reset-draft", "eagle-sync",
+        ):
+            with self.subTest(action=action):
+                self.assertEqual(self._req("POST", f"/api/batch/_app_release/{action}", {})[0], 400)
+        self.assertEqual(self._req("GET", "/api/batch/_app_release/qq-paste")[0], 400)
+        # Windows case/trailing-dot/whitespace aliases must be rejected uniformly without touching _app_release.
+        for alias, url_alias in (("_APP_RELEASE", "_APP_RELEASE"), ("_app_release.", "_app_release."), (" _app_release ", "%20_app_release%20")):
+            with self.subTest(alias=alias):
+                self.assertEqual(self._req("GET", f"/api/batch/{url_alias}")[0], 400)
+                self.assertEqual(self._req("GET", f"/api/batch/{url_alias}/qq-paste")[0], 400)
+                self.assertEqual(self._req("GET", f"/api/eagle/status?version={url_alias}")[0], 400)
+                self.assertEqual(self._req("POST", f"/api/batch/{url_alias}/save", {
+                    "actions": [{"injected": True}], "workflow_state": {"built": True},
+                })[0], 400)
+                self.assertEqual(self._req("POST", f"/api/batch/{url_alias}/fetch", {})[0], 400)
+                self.assertEqual(self._req("POST", f"/api/batch/{url_alias}/run-stage3-pipeline", {"sync": True})[0], 400)
+                self.assertEqual(self._req("POST", "/api/ops/build", {"version": alias})[0], 400)
+                self.assertEqual(self._req("POST", "/api/ops/verify-fast", {"version": alias, "sync": True})[0], 400)
+                self.assertEqual(self._req("POST", "/api/ops/package", {"version": alias, "mode": "patch"})[0], 400)
+                self.assertEqual(self._req("POST", "/api/props", {"version": alias, "version_number": "1.9.9"})[0], 400)
+                self.assertEqual(self._req("POST", "/api/qq-docs/diff", {"version": alias, "sync": True})[0], 400)
+                self.assertEqual(self._req("POST", "/api/ops/release-dry-run", {"version": alias, "changelog": "x"})[0], 400)
+                self.assertEqual(self._req("POST", "/api/ops/release-execute", {
+                    "version": alias, "confirm_tag": "v1.3.15-beta1", "changelog": "zh\n----------\nen\n----------\nja",
+                })[0], 400)
+        still_clean = self._app_batch()
+        self.assertEqual(still_clean["actions"], [])
+        self.assertFalse(still_clean["workflow_state"]["built"])
+        self.assertEqual(still_clean["app_props_key"], "1.3.15|1|0")
+        self.assertEqual(before, {str(p.relative_to(self.cards)): p.read_bytes() for p in self.cards.rglob("*") if p.is_file()})
+        self.assertFalse((self.updates / "_app_release/.rollback").exists())
+
+    def test_app_only_props_cycle_reset_from_disk_and_card_api_and_stale_save(self):
+        self._app_props()
+        batch = self._app_flags(built=True, fast_verified=True, packaged=True, workbook_verified=True, qq_sync_pending=True)
+        batch.update(changelog_draft="keep", patch_notes_draft="patch", manual_checklist={"git_review_commit": True})
+        batch_mod.save_batch(self.updates / "_app_release", batch)
+        self._app_props(patch="1")
+        fresh = self._app_batch()
+        self.assertEqual(fresh["manual_checklist"], {})
+        self.assertEqual(fresh["changelog_draft"], "keep")
+        self.assertEqual(fresh["patch_notes_draft"], "patch")
+        self.assertTrue(fresh["workflow_state"]["qq_sync_pending"])
+        self.assertFalse(fresh["workflow_state"]["built"])
+        self._req("POST", "/api/batch/_app_release/save", {
+            "app_props_key": batch["app_props_key"], "manual_checklist": {"git_review_commit": True},
+        })
+        self.assertEqual(self._app_batch()["manual_checklist"], {})
+        for version, patch in (("v7.9", "2"), ("_app_release", "3")):
+            self._app_flags(built=True)
+            status, raw = self._req("POST", "/api/props", {
+                "version": version, "version_number": "1.3.15", "beta_number": "1", "patch_number": patch,
+            })
+            self.assertEqual(status, 200, raw)
+            self.assertFalse(self._app_batch()["workflow_state"]["built"])
+            self.assertEqual(self._app_batch()["app_props_key"], f"1.3.15|1|{patch}")
+
+    def test_app_only_props_lock_conflicts_are_symmetric_and_atomic(self):
+        self._app_props()
+        ctx = self.server.studio_ctx
+        for domain in ("cards_write", "build_pkg", "qq_docs", "props_write"):
+            with self.subTest(domain=domain):
+                self.assertTrue(ctx._domain_locks.try_acquire(domain)[0])
+                try:
+                    status, raw = self._req("POST", "/api/props", {"version_number": "1.4.0"})
+                    self.assertEqual(status, 409, raw)
+                finally:
+                    ctx._domain_locks.release(domain)
+        self.assertEqual(self._app_batch()["app_props_key"], "1.3.15|1|0")
+        # Card pipeline transition cards_write -> build_pkg never overlaps props_write.
+        self.assertTrue(ctx._domain_locks.try_acquire("cards_write")[0])
+        try:
+            self.assertFalse(ctx._domain_locks.try_acquire("props_write")[0])
+            ctx._domain_locks.downgrade("cards_write", "build_pkg")
+            self.assertEqual(ctx._domain_locks.active_domains(), ["build_pkg"])
+            self.assertFalse(ctx._domain_locks.try_acquire("props_write")[0])
+        finally:
+            ctx._domain_locks.release("build_pkg")
+        # Synchronous card Stage 3 pipeline holds cards_write across compile/verify and blocks /api/props with 409.
+        bdir = self.updates / "v7.9"
+        card_batch = batch_mod.load_batch(bdir)
+        card_batch["workflow_state"].update({"dry_run_ok": True, "applied": True, "db_built": True, "built": False, "fast_verified": False})
+        batch_mod.save_batch(bdir, card_batch)
+        props_statuses = []
+
+        def check_props_blocked_during_sync_build(log_fn, configuration="Release"):
+            props_statuses.append(self._req("POST", "/api/props", {"version_number": "1.4.0"})[0])
+
+        with mock.patch.object(ctx, "run_msbuild", side_effect=check_props_blocked_during_sync_build), \
+                mock.patch.object(ctx, "run_release_smoke_and_fast_verify", return_value={"fast_cases": 1}):
+            st_pipe, raw_pipe = self._req("POST", "/api/batch/v7.9/run-stage3-pipeline", {"sync": True})
+            self.assertEqual(st_pipe, 200, raw_pipe)
+        self.assertEqual(props_statuses, [409])
+        self.assertEqual(self._app_batch()["app_props_key"], "1.3.15|1|0")
+        entered, release = threading.Event(), threading.Event()
+        from cicd.card_studio.web import server as server_mod
+        real_write = server_mod.write_build_props
+
+        def paused_write(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return real_write(*args, **kwargs)
+
+        responses = []
+        with mock.patch.object(server_mod, "write_build_props", side_effect=paused_write):
+            thread = threading.Thread(target=lambda: responses.append(self._req("POST", "/api/props", {"version_number": "1.4.0"})))
+            thread.start()
+            try:
+                self.assertTrue(entered.wait(5))
+                self.assertFalse(ctx._domain_locks.try_acquire("cards_write")[0])
+                self.assertFalse(ctx._domain_locks.try_acquire("build_pkg")[0])
+                self.assertFalse(ctx._domain_locks.try_acquire("qq_docs")[0])
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertEqual(responses[0][0], 200)
+        self.assertEqual(ctx._domain_locks.active_domains(), [])
+
+    def test_app_only_pipeline_resume_build_verify_and_package_flags(self):
+        self._app_props()
+        ctx = self.server.studio_ctx
+        seen = []
+
+        def build(log, configuration):
+            self.assertEqual(configuration, "Release")
+            seen.append(("build", ctx._domain_locks.active_domains()))
+
+        def verify(log):
+            seen.append(("verify", ctx._domain_locks.active_domains()))
+            return {"passed_tests": 258}
+
+        with mock.patch.object(ctx, "run_msbuild", side_effect=build) as build_mock, \
+                mock.patch.object(ctx, "run_app_only_smoke_and_tests", side_effect=verify) as verify_mock, \
+                mock.patch.object(ctx, "run_db_build", side_effect=AssertionError("DB")), \
+                mock.patch.object(ctx, "run_release_smoke_and_fast_verify", side_effect=AssertionError("recognition")):
+            status, raw = self._req("POST", "/api/batch/_app_release/run-stage3-pipeline", {"sync": True})
+            self.assertEqual(status, 200, raw)
+            self.assertEqual([s["id"] for s in json.loads(raw)["result"]["steps"]], ["build", "verify"])
+            self.assertEqual(seen, [("build", ["build_pkg"]), ("verify", ["build_pkg"])])
+            status, raw = self._req("POST", "/api/batch/_app_release/run-stage3-pipeline", {"sync": True})
+            self.assertEqual([s["status"] for s in json.loads(raw)["result"]["steps"]], ["skipped", "skipped"])
+            build_mock.assert_called_once()
+            verify_mock.assert_called_once()
+            self._app_flags(packaged=True, packaged_mode="full", release_dry_run_ok=True)
+            status, raw = self._req("POST", "/api/ops/build", {"version": "_app_release"})
+            self.assertEqual(status, 202, raw)
+            self.assertEqual(self._wait_job(raw)["status"], "done")
+            wf = self._app_batch()["workflow_state"]
+            for key in ("fast_verified", "packaged", "packaged_mode", "release_dry_run_ok"):
+                self.assertFalse(wf[key])
+            self._req("POST", "/api/ops/verify-fast", {"version": "_app_release", "sync": True})
+            self.assertTrue(self._app_batch()["workflow_state"]["fast_verified"])
+            self._app_flags(built=False, fast_verified=False)
+            self._req("POST", "/api/ops/verify-fast", {"version": "_app_release", "sync": True})
+            self.assertFalse(self._app_batch()["workflow_state"]["fast_verified"])
+            self._app_flags(built=True, fast_verified=True)
+            with mock.patch.object(ctx, "run_publish_and_package"):
+                status, raw = self._req("POST", "/api/ops/package", {"version": "_app_release", "mode": "patch"})
+                self.assertEqual(self._wait_job(raw)["status"], "done")
+            wf = self._app_batch()["workflow_state"]
+            self.assertTrue(wf["fast_verified"])
+            self.assertTrue(wf["packaged"])
+            self.assertEqual(wf["packaged_mode"], "patch")
+
+        # Failed explicit verify-fast rerun clears fast_verified & release_dry_run_ok while preserving built,
+        # so the one-click pipeline skips build and re-runs verify.
+        self._app_flags(built=True, fast_verified=True, packaged=True, packaged_mode="patch", release_dry_run_ok=True)
+        with mock.patch.object(ctx, "run_app_only_smoke_and_tests", side_effect=RuntimeError("Main smoke failed")):
+            st_vf_fail, raw_vf_fail = self._req("POST", "/api/ops/verify-fast", {"version": "_app_release"})
+            self.assertEqual(st_vf_fail, 202, raw_vf_fail)
+            self.assertEqual(self._wait_job(raw_vf_fail)["status"], "error")
+        wf_after_vf_fail = self._app_batch()["workflow_state"]
+        self.assertTrue(wf_after_vf_fail["built"])
+        self.assertFalse(wf_after_vf_fail["fast_verified"])
+        self.assertFalse(wf_after_vf_fail["release_dry_run_ok"])
+        with mock.patch.object(ctx, "run_msbuild", side_effect=AssertionError("build should be skipped")), \
+                mock.patch.object(ctx, "run_app_only_smoke_and_tests", return_value={"passed_tests": 258}) as verify_rerun:
+            st_res, raw_res = self._req("POST", "/api/batch/_app_release/run-stage3-pipeline", {"sync": True})
+            self.assertEqual(st_res, 200, raw_res)
+            self.assertEqual([s["status"] for s in json.loads(raw_res)["result"]["steps"]], ["skipped", "done"])
+            verify_rerun.assert_called_once()
+
+        # Failed explicit Release rebuild clears built, fast_verified, packaged, and release_dry_run_ok;
+        # Debug rebuild leaves Release flags intact.
+        self._app_flags(built=True, fast_verified=True, packaged=True, packaged_mode="full", release_dry_run_ok=True)
+        with mock.patch.object(ctx, "run_msbuild", side_effect=RuntimeError("Debug compile failed")):
+            st_dbg, raw_dbg = self._req("POST", "/api/ops/build", {"version": "_app_release", "configuration": "Debug"})
+            self.assertEqual(st_dbg, 202, raw_dbg)
+            self.assertEqual(self._wait_job(raw_dbg)["status"], "error")
+        wf_after_dbg = self._app_batch()["workflow_state"]
+        self.assertTrue(wf_after_dbg["built"] and wf_after_dbg["fast_verified"] and wf_after_dbg["release_dry_run_ok"])
+        with mock.patch.object(ctx, "run_msbuild", side_effect=RuntimeError("Release compile failed")):
+            st_rel, raw_rel = self._req("POST", "/api/ops/build", {"version": "_app_release", "configuration": "Release"})
+            self.assertEqual(st_rel, 202, raw_rel)
+            self.assertEqual(self._wait_job(raw_rel)["status"], "error")
+        wf_after_rel_fail = self._app_batch()["workflow_state"]
+        for key in ("built", "fast_verified", "packaged", "packaged_mode", "release_dry_run_ok"):
+            self.assertFalse(wf_after_rel_fail[key], key)
+
+        # Failed explicit package rerun clears packaged/release_dry_run_ok while preserving built and fast_verified.
+        self._app_flags(built=True, fast_verified=True, packaged=True, packaged_mode="patch", release_dry_run_ok=True)
+        with mock.patch.object(ctx, "run_publish_and_package", side_effect=RuntimeError("ISCC failed")):
+            st_pkg_fail, raw_pkg_fail = self._req("POST", "/api/ops/package", {"version": "_app_release", "mode": "full"})
+            self.assertEqual(st_pkg_fail, 202, raw_pkg_fail)
+            self.assertEqual(self._wait_job(raw_pkg_fail)["status"], "error")
+        wf_after_pkg_fail = self._app_batch()["workflow_state"]
+        self.assertTrue(wf_after_pkg_fail["built"])
+        self.assertTrue(wf_after_pkg_fail["fast_verified"])
+        self.assertFalse(wf_after_pkg_fail["packaged"])
+        self.assertEqual(wf_after_pkg_fail["packaged_mode"], "")
+        self.assertFalse(wf_after_pkg_fail["release_dry_run_ok"])
+
+    def test_app_only_stale_background_completions_do_not_credit_new_cycle(self):
+        ctx = self.server.studio_ctx
+        for endpoint, runner in (("build", "run_msbuild"), ("verify-fast", "run_app_only_smoke_and_tests"), ("package", "run_publish_and_package")):
+            with self.subTest(endpoint=endpoint):
+                self._app_props(patch="0")
+                self._app_flags(built=True)
+
+                def change_props(*args, **kwargs):
+                    self._app_props(patch="1")
+                    return {"passed_tests": 258}
+
+                with mock.patch.object(ctx, runner, side_effect=change_props):
+                    status, raw = self._req("POST", f"/api/ops/{endpoint}", {"version": "_app_release"})
+                    self.assertEqual(status, 202, raw)
+                    self.assertEqual(self._wait_job(raw)["status"], "done")
+                wf = self._app_batch()["workflow_state"]
+                self.assertFalse(wf["built"])
+                self.assertFalse(wf["fast_verified"])
+                self.assertFalse(wf["packaged"])
+
+    def test_app_only_localization_gate_partial_failure_and_global_latch(self):
+        from cicd.card_studio.web import server as server_mod
+        self._app_props()
+        ctx = self.server.studio_ctx
+        drift = {"available": True, "missing_in_csv": ["NewKey"]}
+        good = {"ok": True, "has_conflicts": False, "has_changes": False, "verify": {"ok": True}}
+        body = {"version": "_app_release", "changelog": "zh\n----------\nen\n----------\nja", "confirm_tag": "v1.3.15-beta1"}
+        with mock.patch.object(server_mod, "check_language_resx_drift", side_effect=lambda *args: dict(drift)):
+            for gate in ({"missing_in_csv": ["NewKey"]}, {"value_diffs": ["Changed"]}, {"error": "missing language.csv"}):
+                drift.clear()
+                drift.update(available=True, **gate)
+                for route in ("release-dry-run", "release-execute"):
+                    self.assertEqual(self._req("POST", f"/api/ops/{route}", body)[0], 400)
+            drift.clear()
+            drift.update(available=True, missing_in_csv=["NewKey"])
+
+            def partial_sync(**kwargs):
+                self.assertTrue(batch_mod.load_batch(self.updates / "_app_release")["workflow_state"]["qq_sync_pending"])
+                drift.clear()
+                drift.update(available=True, csv_only=["HistoricalKey"])
+                raise RuntimeError("Remote write failed after CSV sync")
+
+            with mock.patch.object(server_mod, "sync_qq_docs", side_effect=partial_sync):
+                status, _ = self._req("POST", "/api/qq-docs/sync", {"version": "_app_release", "confirm": True, "sync": True})
+                self.assertEqual(status, 500)
+            self.assertTrue(self._app_batch()["workflow_state"]["qq_sync_pending"])
+            with mock.patch.object(server_mod, "sync_qq_docs", return_value=good):
+                self._req("POST", "/api/qq-docs/diff", {"version": "_app_release", "sync": True})
+                self.assertFalse(self._app_batch()["workflow_state"]["workbook_verified"])
+                self.assertEqual(self._req("POST", "/api/ops/release-dry-run", body)[0], 400)
+                self._req("POST", "/api/qq-docs/sync", {"version": "_app_release", "confirm": True, "sync": True})
+            self.assertFalse(self._app_batch()["workflow_state"]["qq_sync_pending"])
+            self.assertTrue(self._app_batch()["workflow_state"]["workbook_verified"])
+            self._app_flags(workbook_verified=False)
+            with mock.patch.object(server_mod.subprocess, "run", return_value=mock.Mock(stdout='{"ok":true}', stderr="", returncode=0)):
+                self.assertEqual(self._req("POST", "/api/ops/release-dry-run", body)[0], 200)
+            drift["value_diffs"] = ["Changed"]
+
+            def sync_csv(*args, **kwargs):
+                self.assertTrue(batch_mod.load_batch(self.updates / "_app_release")["workflow_state"]["qq_sync_pending"])
+                drift.pop("value_diffs")
+                return {"added": 0, "updated": 1}
+
+            with mock.patch.object(server_mod, "sync_resx_to_language_csv", side_effect=sync_csv):
+                self.assertEqual(self._req("POST", "/api/language/sync-resx", {})[0], 200)
+            self.assertTrue(self._app_batch()["workflow_state"]["qq_sync_pending"])
+            with mock.patch.object(server_mod, "sync_qq_docs", return_value=good):
+                self._req("POST", "/api/qq-docs/sync", {"version": "v7.9", "confirm": True, "sync": True})
+            self.assertFalse(self._app_batch()["workflow_state"]["qq_sync_pending"])
+            drift["missing_in_csv"] = ["NewerKey"]
+            with mock.patch.object(server_mod, "sync_qq_docs", side_effect=partial_sync):
+                self._req("POST", "/api/qq-docs/sync", {"version": "v7.9", "confirm": True, "sync": True})
+            self.assertTrue(self._app_batch()["workflow_state"]["qq_sync_pending"])
+
+            # RESX edit appearing after pre-check (during remote inspection) still latches before CSV mutation.
+            self._app_flags(qq_sync_pending=False, workbook_verified=False)
+            drift.clear()
+            drift.update(available=True)
+            from cicd.card_studio import qq_docs as qq_docs_mod
+            fake_diff = {
+                "ok": True, "has_conflicts": False, "has_changes": True,
+                "file_info": {},
+                "sheets": {
+                    "language": {"resx_sync_needed": True, "appends": [], "cell_updates": [{"key": "LateKey"}], "row_insertions": [], "conflicts": []},
+                    "characters": {"appends": [], "cell_updates": [], "row_insertions": [], "conflicts": []},
+                    "actions": {"appends": [], "cell_updates": [], "row_insertions": [], "conflicts": []},
+                    "tokens": {"appends": [], "cell_updates": [], "row_insertions": [], "conflicts": []},
+                    "artifacts": {"appends": [], "cell_updates": [], "row_insertions": [], "conflicts": []},
+                },
+            }
+
+            def fake_resx_mutation(*args, **kwargs):
+                self.assertTrue(batch_mod.load_batch(self.updates / "_app_release")["workflow_state"]["qq_sync_pending"])
+                return {"added": 1, "updated": 0}
+
+            with mock.patch.object(qq_docs_mod, "resolve_all_credentials", return_value={
+                    "TENCENT_DOCS_TOKEN": {"value": "tok"}, "TENCENT_DOCS_FILE_ID": {"value": "fid"},
+                }), \
+                mock.patch.object(qq_docs_mod, "diff_remote_workbook", return_value=fake_diff), \
+                mock.patch.object(qq_docs_mod, "sync_resx_to_language_csv", side_effect=fake_resx_mutation) as mut, \
+                mock.patch.object(qq_docs_mod, "check_language_resx_drift", return_value={"available": True}), \
+                mock.patch.object(qq_docs_mod, "_apply_sheet_plan", side_effect=RuntimeError("remote write failed")):
+                st_late, _ = self._req("POST", "/api/qq-docs/sync", {"version": "_app_release", "confirm": True, "sync": True})
+                self.assertEqual(st_late, 500)
+                mut.assert_called_once()
+            self.assertTrue(self._app_batch()["workflow_state"]["qq_sync_pending"])
+            self.assertEqual(self._req("POST", "/api/ops/release-dry-run", body)[0], 400)
+
+    def test_app_only_workbook_and_qq_stale_completions(self):
+        from cicd.card_studio.web import server as server_mod
+        ctx = self.server.studio_ctx
+        self._app_props()
+        self._app_flags(qq_sync_pending=True)
+        payload = {"workbook_path": str(ctx.repo_root / "fixture.xlsx"), "save_local_copy": False}
+        with mock.patch.object(server_mod, "verify_workbook", return_value={"ok": True}), \
+                mock.patch.object(server_mod, "check_language_resx_drift", return_value={"available": True, "error": "CSV missing"}):
+            self._req("POST", "/api/batch/_app_release/verify-workbook", payload)
+        self.assertTrue(self._app_batch()["workflow_state"]["qq_sync_pending"])
+
+        def stale_verify(*args, **kwargs):
+            self._app_props(patch="1")
+            return {"ok": True, "verify": {"ok": True}, "has_conflicts": False}
+
+        for endpoint, target, request in (
+            ("/api/batch/_app_release/verify-workbook", "verify_workbook", payload),
+            ("/api/qq-docs/sync", "sync_qq_docs", {"version": "_app_release", "confirm": True, "sync": True}),
+        ):
+            with self.subTest(endpoint=endpoint):
+                self._app_props(patch="0")
+                self._app_flags(qq_sync_pending=True)
+                with mock.patch.object(server_mod, target, side_effect=stale_verify):
+                    self._req("POST", endpoint, request)
+                wf = self._app_batch()["workflow_state"]
+                self.assertTrue(wf["qq_sync_pending"])
+                self.assertFalse(wf["workbook_verified"])
+        with mock.patch.object(server_mod, "verify_workbook", return_value={"ok": True}):
+            self._req("POST", "/api/batch/_app_release/verify-workbook", payload)
+        self.assertFalse(self._app_batch()["workflow_state"]["qq_sync_pending"])
+        self.assertTrue(self._app_batch()["workflow_state"]["workbook_verified"])
+
+    def test_release_execute_rejections_never_clobber_notes_and_revalidate_after_lock(self):
+        from cicd.card_studio.web import server as server_mod
+        self._app_props(patch="2")
+        ctx = self.server.studio_ctx
+        self._app_batch()
+        patch_file = ctx.repo_root / "publish/Patch2.md"
+        patch_file.parent.mkdir()
+        notes_file = self.updates / "_app_release/changelog_draft.md"
+        patch_file.write_text("original patch", encoding="utf-8")
+        notes_file.write_text("original notes", encoding="utf-8")
+        body = {"version": "_app_release", "confirm_tag": "v1.3.15-beta1", "changelog": "zh\n----------\nen\n----------\nja", "patch_notes": "new patch"}
+        for invalid in ({"confirm_tag": "wrong"}, {"changelog": "invalid"}):
+            self.assertEqual(self._req("POST", "/api/ops/release-execute", {**body, **invalid})[0], 400)
+        self.assertTrue(ctx._domain_locks.try_acquire("build_pkg")[0])
+        try:
+            self.assertEqual(self._req("POST", "/api/ops/release-execute", body)[0], 409)
+        finally:
+            ctx._domain_locks.release("build_pkg")
+        original_start = ctx.start_domain_job
+
+        def change_before_lock(domain, name, target):
+            self._app_props(patch="3")
+            return original_start(domain, name, target)
+
+        with mock.patch.object(ctx, "start_domain_job", side_effect=change_before_lock), \
+                mock.patch.object(ctx, "run_subprocess_logged") as publish:
+            status, raw = self._req("POST", "/api/ops/release-execute", body)
+            self.assertEqual(status, 202, raw)
+            self.assertEqual(self._wait_job(raw)["status"], "error")
+            publish.assert_not_called()
+        self._app_props(patch="2")
+        drift = {"available": True}
+
+        def drift_before_lock(domain, name, target):
+            drift["error"] = "language.csv missing"
+            return original_start(domain, name, target)
+
+        with mock.patch.object(ctx, "start_domain_job", side_effect=drift_before_lock), \
+                mock.patch.object(server_mod, "check_language_resx_drift", side_effect=lambda *args: dict(drift)), \
+                mock.patch.object(ctx, "run_subprocess_logged") as publish:
+            status, raw = self._req("POST", "/api/ops/release-execute", body)
+            self.assertEqual(self._wait_job(raw)["status"], "error")
+            publish.assert_not_called()
+        self.assertEqual(patch_file.read_text(encoding="utf-8"), "original patch")
+        self.assertEqual(notes_file.read_text(encoding="utf-8"), "original notes")
+        self.assertFalse((patch_file.parent / "Patch3.md").exists())
+
+    def test_app_only_release_completion_checks_cycle_and_saved_notes(self):
+        from cicd.card_studio.web import server as server_mod
+        ctx = self.server.studio_ctx
+        self._app_props()
+        body = {"version": "_app_release", "confirm_tag": "v1.3.15-beta1", "changelog": "zh\n----------\nen\n----------\nja", "patch_notes": "patch"}
+        self._req("POST", "/api/batch/_app_release/save", {"changelog_draft": body["changelog"], "patch_notes_draft": "patch"})
+
+        def preview(*args, **kwargs):
+            self.assertEqual(ctx._domain_locks.active_domains(), ["build_pkg"])
+            return mock.Mock(stdout='{"ok":true}', stderr="", returncode=0)
+
+        with mock.patch.object(server_mod.subprocess, "run", side_effect=preview):
+            self.assertEqual(self._req("POST", "/api/ops/release-dry-run", body)[0], 200)
+        self.assertTrue(self._app_batch()["workflow_state"]["release_dry_run_ok"])
+        for key in ("changelog_draft", "patch_notes_draft"):
+            def edited_preview(*args, **kwargs):
+                batch = batch_mod.load_batch(self.updates / "_app_release")
+                batch[key] = "edited"
+                batch["workflow_state"]["release_dry_run_ok"] = False
+                batch_mod.save_batch(self.updates / "_app_release", batch)
+                return preview()
+
+            with mock.patch.object(server_mod.subprocess, "run", side_effect=edited_preview):
+                self._req("POST", "/api/ops/release-dry-run", body)
+            self.assertFalse(self._app_batch()["workflow_state"]["release_dry_run_ok"])
+
+        def stale_preview(*args, **kwargs):
+            self._app_props(patch="1")
+            return preview()
+
+        with mock.patch.object(server_mod.subprocess, "run", side_effect=stale_preview):
+            self._req("POST", "/api/ops/release-dry-run", body)
+        self.assertFalse(self._app_batch()["workflow_state"]["release_dry_run_ok"])
+        self._req("POST", "/api/batch/_app_release/save", {
+            "changelog_draft": body["changelog"], "patch_notes_draft": body["patch_notes"],
+        })
+        with mock.patch.object(ctx, "run_subprocess_logged", return_value=(0, "published")):
+            status, raw = self._req("POST", "/api/ops/release-execute", body)
+            self.assertEqual(self._wait_job(raw)["status"], "done")
+        self.assertTrue(self._app_batch()["workflow_state"]["release_published"])
+        self._app_flags(release_published=False)
+
+        def edited_publish(*args, **kwargs):
+            self._req("POST", "/api/batch/_app_release/save", {"patch_notes_draft": "new notes"})
+            return 0, "published"
+
+        with mock.patch.object(ctx, "run_subprocess_logged", side_effect=edited_publish):
+            status, raw = self._req("POST", "/api/ops/release-execute", body)
+            self.assertEqual(self._wait_job(raw)["status"], "done")
+        self.assertFalse(self._app_batch()["workflow_state"]["release_published"])
+        self.assertFalse(self._app_batch()["workflow_state"]["release_dry_run_ok"])
+
+        def stale_publish(*args, **kwargs):
+            self._app_props(patch="2")
+            return 0, "published"
+
+        with mock.patch.object(ctx, "run_subprocess_logged", side_effect=stale_publish):
+            status, raw = self._req("POST", "/api/ops/release-execute", body)
+            self.assertEqual(self._wait_job(raw)["status"], "done")
+        self.assertFalse(self._app_batch()["workflow_state"]["release_published"])
+
     def test_studio_api_end_to_end(self):
         st, html = self._req("GET", "/")
         self.assertEqual(st, 200)

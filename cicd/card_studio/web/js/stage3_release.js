@@ -11,6 +11,49 @@ const CHECKLIST_ITEMS = [
     { key: "bilibili_post", label: "B 站更新动态", kind: "manual", prereq: false },
 ];
 
+function getResxDriftSummary() {
+    const d = state.meta?.language_resx_drift;
+    const available = Boolean(d?.available);
+    const hasError = Boolean(available && d?.error);
+    const added = Array.isArray(d?.missing_in_csv) ? d.missing_in_csv.length : 0;
+    const updated = Array.isArray(d?.value_diffs) ? d.value_diffs.length : 0;
+    const hasDrift = available && (added > 0 || updated > 0);
+    const pending = Boolean(state.batch?.workflow_state?.qq_sync_pending);
+    const needsSync = hasError || hasDrift || (pending && !state.batch?.workflow_state?.workbook_verified);
+    return { available, hasError, added, updated, hasDrift, pending, needsSync };
+}
+
+function shouldShowQqDocsInAppOnly() {
+    return getResxDriftSummary().needsSync || Boolean(state.batch?.workflow_state?.workbook_verified);
+}
+
+function isAppOnlyQqBlocked() {
+    return isAppOnlyMode() && getResxDriftSummary().needsSync;
+}
+
+function getActiveChecklistItems() {
+    if (!isAppOnlyMode()) return CHECKLIST_ITEMS;
+    return [
+        { key: "local_pipeline", label: "编译与单测", kind: "auto", prereq: true, check: wf => !!(wf.built && wf.fast_verified) },
+        CHECKLIST_ITEMS[1],
+        ...(shouldShowQqDocsInAppOnly() ? [{
+            key: "qq_workbook", label: "QQ 文档 & 六表校验", kind: "auto", prereq: true,
+            check: wf => !!wf.workbook_verified && !getResxDriftSummary().needsSync,
+        }] : []),
+        ...CHECKLIST_ITEMS.slice(4),
+    ];
+}
+
+async function refreshQqWorkflow(ver) {
+    await refreshMetaState();
+    if (ver !== APP_ONLY_VERSION || state.version !== ver) return;
+    const res = await api(`/api/batch/${APP_ONLY_VERSION}`);
+    if (res.ok && state.version === ver) {
+        mergeAppOnlyWorkflow(res.batch);
+        updateTopStageBadges();
+    }
+}
+
 function isChecklistItemChecked(item, wf, checks) {
     return item.kind === "auto" ? !!item.check(wf) : !!checks[item.key];
 }
@@ -19,7 +62,7 @@ function getMissingPreReleaseChecklist() {
     const wf = state.batch?.workflow_state || {};
     const checks = state.batch?.manual_checklist || {};
     const missing = [];
-    for (const item of CHECKLIST_ITEMS) {
+    for (const item of getActiveChecklistItems()) {
         if (item.prereq && !isChecklistItemChecked(item, wf, checks)) {
             missing.push(item.label);
         }
@@ -141,9 +184,10 @@ function renderManualChecklist() {
     if (!box) return;
     const wf = state.batch?.workflow_state || {};
     const checks = state.batch?.manual_checklist || {};
-    box.innerHTML = CHECKLIST_ITEMS.map((item, idx) => {
+    const items = getActiveChecklistItems();
+    box.innerHTML = items.map((item, idx) => {
         const checked = isChecklistItemChecked(item, wf, checks);
-        const isLast = idx === CHECKLIST_ITEMS.length - 1;
+        const isLast = idx === items.length - 1;
         const arrow = isLast
             ? ""
             : `<svg class="s3-check-arrow ${checked ? "done" : ""}" width="14" height="10" viewBox="0 0 14 10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="1" y1="5" x2="9" y2="5" stroke-dasharray="2.5 2"/><path d="M8.5 2L12 5L8.5 8"/></svg>`;
@@ -179,6 +223,14 @@ function renderStage3Release() {
     const creds = state.meta?.credentials || {};
     const buildBusy = isDomainBusy("build_pkg");
     const qqBusy = isDomainBusy("qq_docs");
+    const appOnly = isAppOnlyMode();
+    const drift = getResxDriftSummary();
+    $("s3QqDocsCard").classList.toggle("hidden", appOnly && !shouldShowQqDocsInAppOnly());
+    $("btnLoadQqPaste")?.classList.toggle("hidden", appOnly);
+    const driftPill = $("s3ResxDriftPill");
+    driftPill.classList.toggle("hidden", !appOnly || !(drift.hasDrift || drift.hasError || (drift.pending && !wf.workbook_verified)));
+    driftPill.textContent = drift.hasError ? "Lang*.resx 检查失败"
+        : drift.hasDrift ? `Lang*.resx +${drift.added}/~${drift.updated}` : "待完成 QQ 同步";
 
     const pkgPatchBtn = $("btnOpsPkgPatch");
     const pkgFullBtn = $("btnOpsPkgFull");
@@ -293,6 +345,7 @@ function renderStage3Release() {
 window.syncResxLanguage = async function() {
     if (isDomainBusy("cards_write")) return;
     const res = await api("/api/language/sync-resx", { method: "POST", body: "{}" });
+    await refreshQqWorkflow(state.version);
     if (!res.ok) {
         openLogBar();
         return toast(res.error || "同步 language.csv 失败", "err");
@@ -325,6 +378,7 @@ $("btnQqRemoteDiff")?.addEventListener("click", async () => {
             res.job_id,
             async job => {
                 state.qqRemoteDiff = job.result || null;
+                await refreshQqWorkflow(ver);
                 if (ver && state.version === ver && job.result?.ok && !job.result?.has_conflicts && !job.result?.has_changes) {
                     await loadBatchByVersion(ver, false, true);
                 }
@@ -332,12 +386,14 @@ $("btnQqRemoteDiff")?.addEventListener("click", async () => {
             },
             async job => {
                 state.qqRemoteDiff = { ok: false, configured: true, error: job.error || "远程预检失败", sheets: {} };
+                await refreshQqWorkflow(ver);
                 renderStage3();
             },
             { domain: "qq_docs", label: "QQ 远程 Diff 预检", btnId: "btnQqRemoteDiff", busyText: "预检中...", pct: 5 }
         );
         renderStage3();
     } else {
+        await refreshQqWorkflow(ver);
         openLogBar();
         renderStage3();
         toast(res.error || "远程 Diff 启动失败", "err");
@@ -372,17 +428,20 @@ $("btnQqRemoteSync")?.addEventListener("click", async () => {
             async job => {
                 state.qqRemoteResult = job.result || null;
                 state.qqRemoteDiff = null;
+                await refreshQqWorkflow(ver);
                 if (ver && state.version === ver) await loadBatchByVersion(ver, false, true);
                 renderStage3();
             },
             async job => {
                 state.qqRemoteResult = { ok: false, configured: true, dry_run: false, error: job.error || "在线同步失败", sheets: {} };
+                await refreshQqWorkflow(ver);
                 renderStage3();
             },
             { domain: "qq_docs", label: "QQ 文档同步与校验", btnId: "btnQqRemoteSync", busyText: "同步中...", pct: 5 }
         );
         renderStage3();
     } else {
+        await refreshQqWorkflow(ver);
         openLogBar();
         renderStage3();
         toast(res.error || "在线同步启动失败", "err");
@@ -478,6 +537,7 @@ async function submitWorkbookVerify(payload) {
         );
     } finally {
         endDomainBusy("qq_docs");
+        await refreshQqWorkflow(ver);
     }
     if (state.batch !== batch || state.version !== ver) { renderStage3(); return; }
     const r = res.result || {};
@@ -492,7 +552,7 @@ async function submitWorkbookVerify(payload) {
         `${tables}${errLine}`
     );
     if (!res.ok) openLogBar();
-    if (res.batch) { mergeWorkflowResult(res.batch); updateTopStageBadges(); }
+    if (res.batch && !isAppOnlyMode()) { mergeWorkflowResult(res.batch); updateTopStageBadges(); }
     renderStage3();
 }
 $("btnVerifyWorkbook").addEventListener("click", () => submitWorkbookVerify({}));
@@ -609,15 +669,23 @@ $("btnReleaseDryRun").addEventListener("click", async () => {
     if (res.ok) {
         const remoteLatest = res.remote_version_check?.remote_latest;
         const remoteNote = remoteLatest ? `（远端最新 ${remoteLatest}）` : "";
+        const gp = res.ghproxy_plan;
+        const mirrorNote = gp
+            ? `，镜像 ${gp.healthy_count || 0}/${gp.scanned_count || 0} 可用${gp.changed ? "（发布时将刷新 ghproxy.txt）" : ""}`
+            : "";
         const warnNote = warns.length ? `，含 ${warns.length} 条提醒` : "";
         state.s3ReleaseSummary = {
             kind: "info",
-            text: `发布预演 Dry-Run 通过（${channel === "beta" ? "内测版" : "正式版"}）${remoteNote}${warnNote}`,
+            text: `发布预演 Dry-Run 通过（${channel === "beta" ? "内测版" : "正式版"}）${remoteNote}${mirrorNote}${warnNote}`,
             warnings: warns,
         };
         if (ver) await loadBatchByVersion(ver, false, true);
         toast("发布预演 Dry-Run 通过", "info");
     } else {
+        if (ver === APP_ONLY_VERSION) {
+            await refreshQqWorkflow(ver);
+            if (state.batch !== batch || state.version !== ver) { renderStage3(); return; }
+        }
         if (state.batch?.workflow_state) {
             state.batch.workflow_state.release_dry_run_ok = false;
             updateTopStageBadges();
@@ -681,6 +749,7 @@ $("btnConfirmReleaseExecute")?.addEventListener("click", async () => {
     const channel = derivedReleaseChannel();
     const changelog = $("changelogInput").value;
     const patchNotes = $("patchNotesInput")?.value || "";
+    const batch = state.batch;
     const ver = state.version;
     closeReleaseConfirmModal();
     beginDomainBusy("build_pkg");
@@ -708,6 +777,10 @@ $("btnConfirmReleaseExecute")?.addEventListener("click", async () => {
                 renderStage3();
             },
             async job => {
+                if (ver === APP_ONLY_VERSION && state.version === ver) {
+                    await refreshQqWorkflow(ver);
+                }
+                if (state.batch !== batch || state.version !== ver) { renderStage3(); return; }
                 state.s3ReleaseSummary = {
                     kind: "err",
                     text: `正式发布中断：${job.error || "详见日志，修复后可重跑断点续传"}`,
@@ -718,6 +791,11 @@ $("btnConfirmReleaseExecute")?.addEventListener("click", async () => {
         );
         renderStage3();
     } else {
+        if (state.batch !== batch || state.version !== ver) { renderStage3(); return; }
+        if (ver === APP_ONLY_VERSION) {
+            await refreshQqWorkflow(ver);
+            if (state.batch !== batch || state.version !== ver) { renderStage3(); return; }
+        }
         state.s3ReleaseSummary = { kind: "err", text: res.error || "启动正式发布失败" };
         openLogBar();
         renderStage3();

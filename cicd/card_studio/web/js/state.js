@@ -1,5 +1,24 @@
 // Studio-internal Chinese lookup labels (internal maintainer tool; no multi-locale layer)
 const NO_BATCH_MSG = "请先选择或拉取一个更新批次";
+const APP_ONLY_VERSION = "_app_release";
+function isAppOnlyMode() {
+    return state.version === APP_ONLY_VERSION || state.batch?.mode === "app_only";
+}
+
+function mergeAppOnlyWorkflow(batch) {
+    if (!isAppOnlyMode() || !state.batch || !batch) return;
+    if (state.batch.app_props_key !== batch.app_props_key) {
+        state.batch.manual_checklist = batch.manual_checklist || {};
+        state.batch.app_props_key = batch.app_props_key || "";
+        state.pipelineProgress = null;
+        state.s3ReleaseSummary = null;
+        resetUndo();
+    }
+    state.batch.workflow_state = { ...batch.workflow_state };
+    if (state.batch.changelog_draft !== batch.changelog_draft || state.batch.patch_notes_draft !== batch.patch_notes_draft) {
+        state.batch.workflow_state.release_dry_run_ok = false;
+    }
+}
 const SOURCE_NAMES = {
     yatta: "Yatta 三语库",
     cardsquare: "卡牌广场",
@@ -180,7 +199,10 @@ function undoDraftEdit() {
     undoCoalesce = { key: "", at: 0 };
     $("changelogInput").value = state.batch.changelog_draft || "";
     if ($("patchNotesInput")) $("patchNotesInput").value = state.batch.patch_notes_draft || "";
-    setDirty(true, true);
+    const notesChanged = current.changelog_draft !== state.batch.changelog_draft
+        || current.patch_notes_draft !== state.batch.patch_notes_draft;
+    if (notesChanged) setDirty(true, false, "changelog");
+    else setDirty(true, true);
     renderAll();
     toast("已撤销上一步修改", "ok");
 }
@@ -210,6 +232,7 @@ async function flushAutoSave() {
             const version = state.version;
             const payload = {
                 ...state.batch,
+                ...(isAppOnlyMode() ? { app_props_key: state.batch.app_props_key || "" } : {}),
                 share_codes: state.batch.share_codes ?? { input_codes: [], analysis: null },
                 changelog_draft: state.batch.changelog_draft ?? "",
                 patch_notes_draft: state.batch.patch_notes_draft ?? "",
@@ -228,6 +251,7 @@ async function flushAutoSave() {
                 renderSaveStatus();
                 return false;
             }
+            if (version === APP_ONLY_VERSION && version === state.version) mergeAppOnlyWorkflow(res.batch);
             // Responses acknowledge snapshots; they never replace a newer draft.
             if (revision === state.editRevision && version === state.version) { saveQueued = false; setDirty(false); }
             else saveQueued = true;
@@ -698,6 +722,7 @@ function costDisplay(cost) {
 // Stage Switching & Auto-Resume (3 stages: 1 Fetch, 2 Review, 3 Apply & Release)
 function switchStage(num) {
     const n = Number(num);
+    if (n === 2 && isAppOnlyMode()) return;
     state.stage = n >= 3 ? 3 : (n <= 1 ? 1 : 2);
     maybeOpenAiOverview();
     document.querySelectorAll(".stage-btn").forEach(b => b.classList.toggle("active", Number(b.dataset.stage) === state.stage));
@@ -714,6 +739,7 @@ function switchStage(num) {
 }
 
 function autoPickStageAndSelection() {
+    if (isAppOnlyMode()) { switchStage(3); return; }
     const b = state.batch;
     if (!b) { switchStage(1); return; }
     const wf = b.workflow_state || {};
@@ -1172,11 +1198,13 @@ async function boot() {
 
 function renderBatchSelect() {
     const sel = $("batchSelect");
-    sel.classList.toggle("hidden", !state.batches.length);
-    sel.innerHTML = state.batches.map(b =>
+    sel.classList.remove("hidden");
+    sel.innerHTML = (!state.version ? '<option value="" disabled selected>选择发布模式或批次...</option>' : "")
+        + `<option value="${APP_ONLY_VERSION}">仅程序发布（无卡牌变更）</option>`
+        + state.batches.map(b =>
         `<option value="${esc(b.version)}">${esc(b.version)}</option>`
     ).join("");
-    if (state.version) sel.value = state.version;
+    sel.value = state.version || "";
 }
 async function refreshBatchList() {
     const res = await api("/api/batches");
@@ -1193,6 +1221,11 @@ async function loadBatchByVersion(ver, autoJump = false, preserveDirty = false) 
     const res = await api(`/api/batch/${encodeURIComponent(ver)}`);
     if (loadSeq !== batchLoadSeq || revision !== state.editRevision || state.pendingSave || (preserveDirty && state.dirty)) return;
     if (!res.ok) { toast(`批次 ${ver} 尚未拉取`, "info"); return; }
+    if (ver === APP_ONLY_VERSION && state.batch?.app_props_key !== res.batch?.app_props_key) {
+        resetUndo();
+        state.pipelineProgress = null;
+        state.s3ReleaseSummary = null;
+    }
     if (state.version !== ver) {
         resetUndo();
         state.s2SeenSnapshots = new Set();
@@ -1217,7 +1250,8 @@ async function loadBatchByVersion(ver, autoJump = false, preserveDirty = false) 
     state.selected = null;
     setDirty(false);
     $("batchSelect").value = ver;
-    $("fetchVersion").value = state.batch.game_version || normalizeVersion(ver).game_version;
+    if (ver === APP_ONLY_VERSION) await refreshMetaState();
+    else $("fetchVersion").value = state.batch.game_version || normalizeVersion(ver).game_version;
     $("annPickerWrap").classList.add("hidden");
     state.shareDecodeErrors = [];
     $("changelogInput").value = state.batch.changelog_draft || "";
@@ -1257,6 +1291,20 @@ function updateTopStageBadges() {
     const b2 = document.querySelector('[data-stage="2"]');
     const b3 = document.querySelector('[data-stage="3"]');
     const checkSvg = svgIcon("check", 12);
+    const appOnly = isAppOnlyMode();
+    b2.disabled = appOnly;
+    b2.title = appOnly ? "纯程序发布模式无卡牌可核对" : "";
+    if (appOnly) {
+        b1.classList.remove("done");
+        b2.classList.remove("done");
+        $("s1Badge").innerHTML = "1";
+        $("s2Badge").innerHTML = "2";
+        $("s2Label").textContent = "核对与微调";
+        const done = !!(wf.built && wf.fast_verified && (wf.release_dry_run_ok || wf.release_published)) && !isAppOnlyQqBlocked();
+        b3.classList.toggle("done", done);
+        $("s3Badge").innerHTML = done ? checkSvg : "3";
+        return;
+    }
     b1.classList.toggle("done", !!wf.fetched);
     $("s1Badge").innerHTML = wf.fetched ? checkSvg : "1";
     const pending = countPendingReview();

@@ -74,7 +74,7 @@ public sealed class UpdateLifecycleTests
     [Theory]
     [InlineData("no-exe")]
     [InlineData("empty-python")]
-    public async Task IncompleteCommittedInstallationCannotBeReportedAsAlreadyInstalled(string defect)
+    public async Task NonEmptyCommittedInstallationWithoutLegacyLayoutIsAlreadyInstalled(string defect)
     {
         using var workspace = new UpdateWorkspace();
         string live = workspace.AddInstallation("1.3.15-Patch1");
@@ -94,8 +94,9 @@ public sealed class UpdateLifecycleTests
         var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
             new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client),
             new ReleaseInstaller(workspace.Paths), workspace.Paths);
-        await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.InstallAsync(AppVersion.Parse("1.3.14"),
-            new ReleaseMeta { version = AppVersion.Parse("1.3.15-Patch1"), assets = [] }, workspace.Ids));
+        var result = await coordinator.InstallAsync(AppVersion.Parse("1.3.14"),
+            new ReleaseMeta { version = AppVersion.Parse("1.3.15-Patch1"), assets = [] }, workspace.Ids);
+        Assert.True(result.AlreadyInstalledByAnotherProcess);
     }
 
     [Theory]
@@ -129,31 +130,6 @@ public sealed class UpdateLifecycleTests
             new ReleaseMeta { version = AppVersion.Parse("1.4.0"), assets = [] }, workspace.Ids);
         Assert.True(result.AlreadyInstalledByAnotherProcess);
         Assert.Equal("1.4.0", result.ActivatedDirectoryToken);
-    }
-
-    [Fact]
-    public async Task UpgradeReusingMissingResourceDirectoryFailsBeforeDownload()
-    {
-        using var workspace = new UpdateWorkspace("1.3.14");
-        string live = workspace.AddInstallation("1.4.0");
-        Directory.Delete(Path.Combine(live, "python"), recursive: true);
-        File.WriteAllText(workspace.Paths.IniFilePath,
-            "[Application]\nVersion = 1.4.0\nPatch = p14\nAssets = assets\nPython = python\n");
-        using var client = new HttpClient(new MockUpdateHttp((_, _) => throw new InvalidOperationException("Unexpected download.")));
-        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
-            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client),
-            new ReleaseInstaller(workspace.Paths), workspace.Paths);
-        var release = new ReleaseMeta
-        {
-            version = AppVersion.Parse("1.4.1"),
-            assets =
-            [
-                new AttachMeta { name = "Package-Patch-p141-1-00000000000000000000000000000000.txt" },
-                new AttachMeta { name = "Package-Assets-assets-1-00000000000000000000000000000000.txt" },
-                new AttachMeta { name = "Package-Python-python-1-00000000000000000000000000000000.txt" },
-            ]
-        };
-        await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids));
     }
 
     [Fact]
@@ -206,25 +182,7 @@ public sealed class UpdateLifecycleTests
     }
 
     [Fact]
-    public async Task MissingLiveInstallationCannotReuseIdsFromTheRunningAppSnapshot()
-    {
-        using var workspace = new UpdateWorkspace();
-        File.WriteAllText(workspace.Paths.IniFilePath, "[Application]\nVersion = 1.3.15\nAssets = assets\nPython = python\n");
-        using var client = new HttpClient(new MockUpdateHttp((_, _) => throw new InvalidOperationException("Unexpected download.")));
-        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
-            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client),
-            new ReleaseInstaller(workspace.Paths), workspace.Paths);
-        var release = new ReleaseMeta
-        {
-            version = AppVersion.Parse("1.3.16"),
-            assets = [new AttachMeta { name = "Package-Patch-p16-1-00000000000000000000000000000000.txt" }]
-        };
-        await Assert.ThrowsAsync<InvalidDataException>(() => coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids));
-        Assert.False(Directory.Exists(Path.Combine(workspace.Root, "LumiTrackerApp-1.3.16")));
-    }
-
-    [Fact]
-    public void CleanupRetainsCurrentAndIniPredecessorEvenWhenAnotherVersionIsNewer()
+    public void CleanupRemovesAllInactiveVersionsIniBackupAndSharedCache()
     {
         using var workspace = new UpdateWorkspace("1.3.15-Patch1");
         string previous = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.15");
@@ -235,6 +193,9 @@ public sealed class UpdateLifecycleTests
         Directory.SetLastWriteTimeUtc(obsolete, new DateTime(2021, 1, 1));
         File.WriteAllText(workspace.Paths.IniFilePath + ".bak", "[Application]\nVersion = 1.3.15\n");
         UpdateWorkspace.Write(Path.Combine(workspace.Paths.CacheDir, "cached.zip"), "cache");
+        string sharedCache = UpdateCoordinator.GetCacheDir(workspace.Paths);
+        string stalePart = Path.Combine(sharedCache, "Package-Patch-old.zip.part");
+        UpdateWorkspace.Write(stalePart, "partial");
         string staging = Path.Combine(workspace.Root, ".staging-leftover");
         UpdateWorkspace.Write(Path.Combine(staging, "partial"), "staging");
         var installer = new ReleaseInstaller(workspace.Paths);
@@ -245,17 +206,25 @@ public sealed class UpdateLifecycleTests
             installer.CleanupObsoleteVersions();
             // The held lock is intentionally excluded from the file snapshot.
             Assert.Equal(before.OrderBy(pair => pair.Key), SnapshotWithoutLock(workspace.Root).OrderBy(pair => pair.Key));
+            Assert.True(File.Exists(stalePart));
+        }
+        using (var heldCache = UpdateInstallLock.TryAcquire(sharedCache))
+        {
+            Assert.NotNull(heldCache);
+            installer.CleanupObsoleteVersions();
+            Assert.True(File.Exists(stalePart));
         }
         installer.CleanupObsoleteVersions();
         Assert.True(Directory.Exists(workspace.Paths.AppDir));
         Assert.True(File.Exists(Path.Combine(workspace.Paths.AppDir, "LumiTrackerApp.exe")));
-        Assert.True(Directory.Exists(previous));
+        Assert.False(Directory.Exists(previous));
         Assert.False(Directory.Exists(obsolete));
         Assert.False(Directory.Exists(staging));
         Assert.False(Directory.Exists(workspace.Paths.CacheDir));
-        Assert.Equal("[Application]\nVersion = 1.3.15\n", File.ReadAllText(workspace.Paths.IniFilePath + ".bak"));
+        Assert.False(File.Exists(workspace.Paths.IniFilePath + ".bak"));
+        Assert.False(File.Exists(stalePart));
         installer.CleanupObsoleteVersions();
-        Assert.True(Directory.Exists(previous));
+        Assert.True(Directory.Exists(workspace.Paths.AppDir));
     }
 
     [Theory]
@@ -264,7 +233,7 @@ public sealed class UpdateLifecycleTests
     [InlineData("[Application]\nVersion = ../../outside\n")]
     [InlineData("[Application]\nVersion = 1.3.15\n")]
     [InlineData("[OtherSection]\nVersion = 1.3.13\n")]
-    public void CleanupFallsBackToMostRecentOtherVersion(string? backup)
+    public void CleanupRemovesAllOlderVersionsRegardlessOfIniBackup(string? backup)
     {
         using var workspace = new UpdateWorkspace("1.3.15");
         string previous = Path.Combine(workspace.Root, "LumiTrackerApp-1.3.14");
@@ -279,12 +248,9 @@ public sealed class UpdateLifecycleTests
         }
         new ReleaseInstaller(workspace.Paths).CleanupObsoleteVersions();
         Assert.True(Directory.Exists(workspace.Paths.AppDir));
-        Assert.True(Directory.Exists(previous));
+        Assert.False(Directory.Exists(previous));
         Assert.False(Directory.Exists(obsolete));
-        if (backup != null)
-        {
-            Assert.Equal(backup, File.ReadAllText(workspace.Paths.IniFilePath + ".bak"));
-        }
+        Assert.False(File.Exists(workspace.Paths.IniFilePath + ".bak"));
     }
 
     [Fact]
@@ -328,7 +294,9 @@ public sealed class UpdateLifecycleTests
         var states = new List<EUpdateState>();
         var current = AppVersion.Parse("1.3.14");
         var pending = coordinator.InstallAsync(current, release, workspace.Ids, stages: new InlineProgress<EUpdateState>(states.Add));
+        string sharedCache = UpdateCoordinator.GetCacheDir(workspace.Paths);
         await beganDownload.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Null(UpdateInstallLock.TryAcquire(sharedCache));
         Assert.Null(UpdateInstallLock.TryAcquire(workspace.Root));
         await Assert.ThrowsAsync<IOException>(() => coordinator.InstallAsync(current, release, workspace.Ids));
         installer.CleanupObsoleteVersions();
@@ -339,22 +307,28 @@ public sealed class UpdateLifecycleTests
         Assert.Equal(new[] { EUpdateState.ProcessMetadata, EUpdateState.Download, EUpdateState.UnzipAndCopy, EUpdateState.UpdateLauncher, EUpdateState.ReadyToRestart }, states);
         Assert.True(Directory.Exists(oldVersion));
         Assert.True(Directory.Exists(leftover));
-        Assert.True(Directory.Exists(workspace.Paths.CacheDir));
+        Assert.False(Directory.Exists(workspace.Paths.CacheDir));
+        Assert.True(Directory.Exists(sharedCache));
+        Assert.Empty(Directory.GetFiles(sharedCache, "*.zip"));
         Assert.True(Directory.Exists(workspace.Paths.AppDir));
+        using var releasedCache = UpdateInstallLock.TryAcquire(sharedCache);
+        Assert.NotNull(releasedCache);
         using var released = UpdateInstallLock.TryAcquire(workspace.Root);
         Assert.NotNull(released);
     }
 
     [Fact]
-    public async Task CoordinatorCancellationReleasesLockAndDoesNotActivate()
+    public async Task CoordinatorCancellationReleasesLockPreservesPartAndDoesNotActivate()
     {
         using var workspace = new UpdateWorkspace();
         var stream = new BlockingReadStream();
+        var content = new StreamContent(stream);
+        content.Headers.ContentLength = 2;
         using var cancellation = new CancellationTokenSource();
         using var client = new HttpClient(new MockUpdateHttp((request, _) => Task.FromResult(
             request.RequestUri!.AbsolutePath == "/proxies" ? MockUpdateHttp.Text("")
             : request.RequestUri.AbsolutePath.EndsWith("DownloadTest", StringComparison.Ordinal) ? MockUpdateHttp.Text("verified")
-            : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream) })));
+            : new HttpResponseMessage(HttpStatusCode.OK) { Content = content })));
         var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
             new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client), new ReleaseInstaller(workspace.Paths), workspace.Paths);
         byte[] ini = File.ReadAllBytes(workspace.Paths.IniFilePath);
@@ -369,9 +343,75 @@ public sealed class UpdateLifecycleTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
         Assert.Equal(ini, File.ReadAllBytes(workspace.Paths.IniFilePath));
         Assert.Empty(Directory.GetDirectories(workspace.Root, ".staging-*"));
-        Assert.Empty(Directory.GetFiles(workspace.Paths.CacheDir, "*.part"));
+        Assert.False(Directory.Exists(workspace.Paths.CacheDir));
+        string sharedCache = UpdateCoordinator.GetCacheDir(workspace.Paths);
+        Assert.Single(Directory.GetFiles(sharedCache, "*.part"));
+        using var releasedCache = UpdateInstallLock.TryAcquire(sharedCache);
+        Assert.NotNull(releasedCache);
         using var released = UpdateInstallLock.TryAcquire(workspace.Root);
         Assert.NotNull(released);
+    }
+
+    [Fact]
+    public async Task CoordinatorCancelThenRetrySameVersionResumesViaRangeAndCleansOwnedZip()
+    {
+        using var workspace = new UpdateWorkspace();
+        var patch = workspace.Package();
+        byte[] zip = File.ReadAllBytes(patch.ZipPath);
+        int split = Math.Min(16, zip.Length / 2);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ranges = new List<string?>();
+        using var client = new HttpClient(new MockUpdateHttp((request, _) =>
+        {
+            string path = request.RequestUri!.AbsolutePath;
+            if (path == "/proxies") return Task.FromResult(MockUpdateHttp.Text(""));
+            if (path.EndsWith("DownloadTest", StringComparison.Ordinal)) return Task.FromResult(MockUpdateHttp.Text("verified"));
+            ranges.Add(request.Headers.Range?.ToString());
+            if (ranges.Count == 1)
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(new SplitBlockingStream(zip[..split], blocked))
+                };
+                response.Content.Headers.ContentLength = zip.Length;
+                return Task.FromResult(response);
+            }
+            var partial = new HttpResponseMessage(HttpStatusCode.PartialContent)
+            {
+                Content = new ByteArrayContent(zip[split..])
+            };
+            partial.Content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(split, zip.Length - 1, zip.Length);
+            return Task.FromResult(partial);
+        }));
+        var coordinator = new UpdateCoordinator(new GiteeGitHubLegacyFeedProvider(client, MockUpdateHttp.Feeds),
+            new HttpMirrorSelector(client, MockUpdateHttp.Feeds), new PackageDownloader(client), new ReleaseInstaller(workspace.Paths), workspace.Paths);
+        var release = new ReleaseMeta
+        {
+            version = AppVersion.Parse("1.3.15"),
+            assets =
+            [
+                new AttachMeta { name = FormattableString.Invariant($"Package-Patch-resume-{zip.Length}-{patch.Checksum}.txt") },
+                new AttachMeta { name = "Package-Assets-assets-1-00000000000000000000000000000000.txt" },
+                new AttachMeta { name = "Package-Python-python-1-00000000000000000000000000000000.txt" },
+            ]
+        };
+
+        using var cancel = new CancellationTokenSource();
+        var first = coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids, cancellationToken: cancel.Token);
+        await blocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+
+        string sharedCache = UpdateCoordinator.GetCacheDir(workspace.Paths);
+        string partFile = Path.Combine(sharedCache, "Package-Patch-resume.zip.part");
+        Assert.True(File.Exists(partFile));
+        Assert.Equal(split, new FileInfo(partFile).Length);
+
+        var result = await coordinator.InstallAsync(AppVersion.Parse("1.3.14"), release, workspace.Ids);
+        Assert.Equal("1.3.15", result.ActivatedDirectoryToken);
+        Assert.Equal(new[] { null, FormattableString.Invariant($"bytes={split}-") }, ranges);
+        Assert.False(File.Exists(partFile));
+        Assert.Empty(Directory.GetFiles(sharedCache, "*.zip"));
     }
 
     [Fact]
@@ -413,6 +453,34 @@ public sealed class UpdateLifecycleTests
         Assert.Equal("1.3.16", result.ActivatedDirectoryToken);
         Assert.Equal(0, httpCalls);
         Assert.Contains("Version = 1.3.14", File.ReadAllText(workspace.Paths.IniFilePath + ".bak"));
+    }
+
+    private sealed class SplitBlockingStream(byte[] prefix, TaskCompletionSource blocked) : Stream
+    {
+        private bool _sent;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_sent)
+            {
+                _sent = true;
+                prefix.AsMemory().CopyTo(buffer);
+                return prefix.Length;
+            }
+            blocked.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
     }
 
     private static Dictionary<string, string> SnapshotWithoutLock(string root) => Directory.GetFiles(root, "*", SearchOption.AllDirectories)

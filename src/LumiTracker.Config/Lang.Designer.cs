@@ -1479,6 +1479,15 @@ namespace LumiTracker.Config {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Confirm Cancel.
+        /// </summary>
+        public static string UpdatePrompt_ConfirmCancel {
+            get {
+                return ResourceManager.GetString("UpdatePrompt_ConfirmCancel", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   Looks up a localized string similar to Connecting....
         /// </summary>
         public static string UpdatePrompt_Connecting {

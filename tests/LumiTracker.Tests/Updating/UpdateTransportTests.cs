@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Text;
 using LumiTracker.Core.Updating;
 using Xunit;
 
@@ -125,7 +126,7 @@ public sealed class UpdateTransportTests
     [InlineData("http")]
     [InlineData("checksum")]
     [InlineData("stream")]
-    public async Task PackageFailoverDiscardsPartAndPreservesVerifiedOutput(string failure)
+    public async Task PackageFailoverResumesTransientPartAndPreservesVerifiedOutput(string failure)
     {
         using var workspace = new UpdateWorkspace();
         string path = Path.Combine(workspace.Root, "download.zip");
@@ -142,11 +143,12 @@ public sealed class UpdateTransportTests
                 return Task.FromResult(failure switch
                 {
                     "http" => MockUpdateHttp.Text("failure", HttpStatusCode.InternalServerError),
-                    "stream" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(new FailingStream()) },
-                    _ => MockUpdateHttp.Text("corrupt bytes")
+                    "stream" => StreamResponse(new FailingStream(), 8),
+                    _ => MockUpdateHttp.Text("corrupt!")
                 });
             }
-            Assert.False(File.Exists(path + ".part"));
+            Assert.Equal(failure == "stream", File.Exists(path + ".part"));
+            Assert.Equal(failure == "stream" ? "bytes=3-" : null, request.Headers.Range?.ToString());
             return Task.FromResult(MockUpdateHttp.Text("verified"));
         }));
         var package = new AttachMeta { Package = EPackageType.Patch, PackageId = "id", Size = 8, ZipPath = path, Checksum = MockUpdateHttp.Md5("verified").ToUpperInvariant() };
@@ -159,7 +161,7 @@ public sealed class UpdateTransportTests
     }
 
     [Fact]
-    public async Task CancellingInFlightStreamRemovesPartialFileAndDoesNotFailOver()
+    public async Task CancellingInFlightStreamPreservesPartialFileForResumeAndDoesNotFailOver()
     {
         using var workspace = new UpdateWorkspace();
         var stream = new BlockingReadStream();
@@ -167,7 +169,7 @@ public sealed class UpdateTransportTests
         using var client = new HttpClient(new MockUpdateHttp((_, _) =>
         {
             requests++;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream) });
+            return Task.FromResult(StreamResponse(stream, 2));
         }));
         using var cancellation = new CancellationTokenSource();
         string path = Path.Combine(workspace.Root, "cancelled.zip");
@@ -179,8 +181,48 @@ public sealed class UpdateTransportTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
         Assert.True(stream.ReadToken.IsCancellationRequested);
         Assert.Equal(1, requests);
-        Assert.False(File.Exists(path + ".part"));
+        Assert.True(File.Exists(path + ".part"));
         Assert.False(File.Exists(path));
+    }
+
+    [Fact]
+    public async Task CancelledDownloadResumesSamePackageViaRangeAndCompletes()
+    {
+        using var workspace = new UpdateWorkspace();
+        const string payload = "resumable-payload";
+        var stream = new PrefixThenBlockStream(Encoding.UTF8.GetBytes(payload[..5]));
+        var ranges = new List<string?>();
+        using var client = new HttpClient(new MockUpdateHttp((request, _) =>
+        {
+            ranges.Add(request.Headers.Range?.ToString());
+            if (ranges.Count == 1)
+            {
+                return Task.FromResult(StreamResponse(stream, payload.Length));
+            }
+            var response = MockUpdateHttp.Text(payload[5..], HttpStatusCode.PartialContent);
+            response.Content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(5, payload.Length - 1, payload.Length);
+            return Task.FromResult(response);
+        }));
+        string path = Path.Combine(workspace.Root, "resume-after-cancel.zip");
+        var package = new AttachMeta
+        {
+            Package = EPackageType.Patch,
+            PackageId = "resume-id",
+            ZipPath = path,
+            Size = payload.Length,
+            Checksum = MockUpdateHttp.Md5(payload),
+        };
+        using var cancel = new CancellationTokenSource();
+        var first = new PackageDownloader(client).DownloadAsync([package], ["https://one.test"], cancellationToken: cancel.Token);
+        await stream.Blocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cancel.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        Assert.Equal(payload[..5], File.ReadAllText(path + ".part"));
+
+        await new PackageDownloader(client).DownloadAsync([package], ["https://one.test"]);
+        Assert.Equal(new[] { null, "bytes=5-" }, ranges);
+        Assert.Equal(payload, File.ReadAllText(path));
+        Assert.False(File.Exists(path + ".part"));
     }
 
     [Fact]
@@ -193,7 +235,7 @@ public sealed class UpdateTransportTests
         {
             hosts.Add(request.RequestUri!.Host);
             return Task.FromResult(request.RequestUri.Host == "stalled.test"
-                ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stalled) }
+                ? StreamResponse(stalled, 8)
                 : MockUpdateHttp.Text("verified"));
         }));
         string path = Path.Combine(workspace.Root, "stalled-failover.zip");
@@ -305,8 +347,54 @@ public sealed class UpdateTransportTests
 
     private sealed class FailingStream : MemoryStream
     {
+        private bool _read;
+
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
-            => ValueTask.FromException<int>(new IOException("Injected stream failure."));
+        {
+            if (_read)
+            {
+                return ValueTask.FromException<int>(new IOException("Injected stream failure."));
+            }
+            _read = true;
+            Encoding.UTF8.GetBytes("ver").AsMemory().CopyTo(buffer);
+            return ValueTask.FromResult(3);
+        }
+    }
+
+    private static HttpResponseMessage StreamResponse(Stream stream, long? contentLength = null)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StreamContent(stream) };
+        response.Content.Headers.ContentLength = contentLength;
+        return response;
+    }
+
+    private sealed class PrefixThenBlockStream(byte[] prefix) : Stream
+    {
+        private bool _sent;
+        public TaskCompletionSource Blocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (!_sent)
+            {
+                _sent = true;
+                prefix.AsMemory().CopyTo(buffer);
+                return prefix.Length;
+            }
+            Blocked.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false);
+            return 0;
+        }
     }
 
     private sealed class SlowTrickleStream(byte[] payload, int chunkSize, TimeSpan delay) : Stream

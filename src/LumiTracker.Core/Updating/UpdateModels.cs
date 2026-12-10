@@ -60,6 +60,18 @@ public sealed class ReleaseMeta
 
 public sealed record UpdateInstallResult(string ActivatedDirectoryToken, bool AlreadyInstalledByAnotherProcess = false);
 
+public sealed record PackagePlan(IReadOnlyList<AttachMeta> PackagesToDownload,
+    IReadOnlySet<EPackageType> ReusedPackages, IReadOnlySet<EPackageType> DeclaredPackages);
+
+public sealed record PreparedPackage(EPackageType Package, string PackageId, long Size, string Checksum, string ZipName);
+
+public sealed record PreparedUpdatePlan(string CurrentVersion, string TargetVersion, string CacheDir,
+    IReadOnlyList<PreparedPackage> DownloadedPackages, IReadOnlyDictionary<string, string> ExpectedPackageIds);
+
+public sealed record PreparedUpdate(UpdateInstallResult? AlreadyInstalled, PreparedUpdatePlan? Plan);
+
+public sealed record ElevatedUpdateResult(bool Success, UpdateInstallResult? Result, string? Error);
+
 public sealed record UpdateRestartPlan(string Executable, string Arguments, string WorkingDirectory)
 {
     public static UpdateRestartPlan Build(EAppFlavor flavor, string installRoot, string activatedDirectoryToken)
@@ -86,6 +98,18 @@ public sealed record UpdateRestartPlan(string Executable, string Arguments, stri
 
 internal static class UpdatePaths
 {
+    public static void RejectReparsePoints(string path)
+    {
+        for (string? current = Path.GetFullPath(path); current != null; current = Path.GetDirectoryName(current))
+        {
+            if ((File.Exists(current) || Directory.Exists(current))
+                && (File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
+            {
+                throw new InvalidDataException("Linked update paths are not allowed.");
+            }
+        }
+    }
+
     public static void ValidateToken(string token)
     {
         if (string.IsNullOrWhiteSpace(token) || token.Any(c => !char.IsAsciiLetterOrDigit(c) && c != '.' && c != '-')

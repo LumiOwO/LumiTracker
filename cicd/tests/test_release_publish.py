@@ -395,6 +395,96 @@ class ReleasePublishTests(unittest.TestCase):
             expected_bin = str(fake_root / "bin" / "x64") + "\\"
             self.assertIn(expected_bin, res.stdout)
 
+    def test_ghproxy_scan_in_dry_run_and_sync_in_execute_are_non_fatal_and_ordered(self):
+        with _temp_dir("pub-ghproxy-") as tmp:
+            root = Path(tmp)
+            pub = _make_publish_fixture(root, version="1.4.0")
+            fake_gh_plan = {
+                "ok": True,
+                "target_repo": "LumiOwO/LumiTracker-Beta",
+                "target_path": "ghproxy.txt",
+                "target_branch": "master",
+                "current_mirrors": ["https://dead.test/"],
+                "selected_mirrors": ["https://fast.test/"],
+                "healthy_count": 1,
+                "scanned_count": 2,
+                "changed": True,
+                "skip_update": False,
+                "warnings": [],
+            }
+
+            plan = publish.plan_release(
+                pub, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=root,
+                scan_ghproxy=True, ghproxy_scan_fn=lambda: fake_gh_plan,
+            )
+            self.assertTrue(plan["ok"], plan["errors"])
+            self.assertEqual(fake_gh_plan, plan["ghproxy_plan"])
+            self.assertTrue(any(s["stage"] == "gitee_ghproxy_sync" and s["order"] == 5 for s in plan["ordered_steps"]))
+
+            # Scan failure in dry-run must only emit a warning, never fail plan_release.
+            def failing_scan():
+                raise RuntimeError("network offline")
+
+            warn_plan = publish.plan_release(
+                pub, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=root,
+                scan_ghproxy=True, ghproxy_scan_fn=failing_scan,
+            )
+            self.assertTrue(warn_plan["ok"], warn_plan["errors"])
+            self.assertTrue(any("公共 GitHub 镜像探测失败" in w for w in warn_plan["warnings"]), warn_plan["warnings"])
+
+            # Execute with sync_ghproxy=True runs ghproxy sync AFTER Gitee release, and sync errors stay warning-only.
+            events = []
+
+            def fake_http(method, url, headers=None, body=None, timeout=60):
+                events.append((method, url))
+                if method == "GET" and "/releases/tags/Packages" in url:
+                    return 200, {}, json.dumps({"id": 100, "upload_url": "https://uploads.github.com/u{?name}", "assets": []}).encode("utf-8")
+                if method == "GET" and "api.github.com" in url:
+                    return 404, {}, b"{}"
+                if method == "POST" and "api.github.com" in url:
+                    return 201, {}, json.dumps({"id": 200, "upload_url": "https://uploads.github.com/u{?name}", "assets": []}).encode("utf-8")
+                if method == "POST" and "uploads.github.com" in url:
+                    return 201, {}, b"{}"
+                if method == "HEAD":
+                    return 200, {}, b""
+                if method == "GET" and "gitee.com" in url and "/releases/tags/" in url:
+                    return 404, {}, b"{}"
+                if method == "GET" and "gitee.com" in url and "/repos/" in url:
+                    return 200, {}, json.dumps({"default_branch": "master"}).encode("utf-8")
+                if method == "POST" and "gitee.com" in url and url.endswith("/releases"):
+                    return 201, {}, json.dumps({"id": 9001, "assets": []}).encode("utf-8")
+                if method == "GET" and "gitee.com" in url and "/attach_files" in url:
+                    return 200, {}, b"[]"
+                if method == "POST" and "gitee.com" in url and "/attach_files" in url:
+                    return 201, {}, b"{}"
+                raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+
+            def fake_sync(gp, token):
+                events.append(("SYNC_GHPROXY", gp["selected_mirrors"]))
+                self.assertEqual("gt", token)
+                return {"ok": True, "updated": True, "skipped": False, "commit_sha": "deadbeef00", "selected_mirrors": gp["selected_mirrors"]}
+
+            res = publish.execute_release(
+                plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"},
+                http_fn=fake_http, sleep_fn=lambda _: None,
+                sync_ghproxy=True, ghproxy_sync_fn=fake_sync,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual("SYNC_GHPROXY", events[-1][0])
+            self.assertTrue(res["ghproxy_result"]["updated"])
+
+            # Non-fatal sync failure after Gitee release still reports ok=True with runtime warning.
+            def broken_sync(gp, token):
+                raise RuntimeError("gitee 500")
+
+            res_warn = publish.execute_release(
+                plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"},
+                http_fn=fake_http, sleep_fn=lambda _: None,
+                sync_ghproxy=True, ghproxy_sync_fn=broken_sync,
+            )
+            self.assertTrue(res_warn["ok"])
+            self.assertTrue(any("同步 Gitee ghproxy.txt 失败" in w for w in res_warn["warnings"]), res_warn["warnings"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

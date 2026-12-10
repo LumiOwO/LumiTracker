@@ -192,6 +192,9 @@
   <data name="UpdatePrompt_Complete" xml:space="preserve">
     <value>アップデート完了！</value>
   </data>
+  <data name="UpdatePrompt_ConfirmCancel" xml:space="preserve">
+    <value>キャンセルを確認</value>
+  </data>
   <data name="Language" xml:space="preserve">
     <value>言語</value>
   </data>

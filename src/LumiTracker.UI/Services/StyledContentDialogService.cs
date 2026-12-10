@@ -1,12 +1,14 @@
 using LumiTracker.Config;
 using LumiTracker.Controls;
 using Microsoft.Extensions.Logging;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using Wpf.Ui;
 using Wpf.Ui.Controls;
 
@@ -113,6 +115,7 @@ namespace LumiTracker.Services
         }
 
         private StyledContentDialog? UpdateDialog = null;
+        private bool _hidingUpdateDialog = false;
 
         private StyledContentDialog GetReleaseLogDialog(string title, string body, bool isStartup)
         {
@@ -204,7 +207,7 @@ namespace LumiTracker.Services
             return styledDialog;
         }
 
-        public async Task<Task<ContentDialogResult>?> ShowUpdateDialogAsync(UpdateContext ctx)
+        public async Task<Task<ContentDialogResult>?> ShowUpdateDialogAsync(UpdateContext ctx, Action? onCancelRequested = null)
         {
             Debug.Assert(ctx.ReleaseMeta != null);
             // Init latest release info dialog content
@@ -237,24 +240,115 @@ namespace LumiTracker.Services
             UpdateDialog.TitleCloseButtonVisibility = Visibility.Hidden;
             var dialog = UpdateDialog.Dialog;
             dialog.Content = progressContent;
-            dialog.CloseButtonText = Lang.OK;
-            dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Checkmark24);
-            dialog.CloseButtonAppearance = ControlAppearance.Success;
+            dialog.CloseButtonText = Lang.Cancel;
+            dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Dismiss24);
+            dialog.CloseButtonAppearance = ControlAppearance.Secondary;
             dialog.IsPrimaryButtonEnabled   = false;
             dialog.IsSecondaryButtonEnabled = false;
-            dialog.IsEnabled = false;
             binding = new Binding("ProgressText")
             {
                 Source = ctx,
                 Mode = BindingMode.OneWay,
             };
             UpdateDialog.SetBinding(StyledContentDialog.TitleProperty, binding);
-            binding = new Binding("ReadyToRestart")
+            binding = new Binding("DialogButtonText")
+            {
+                Source = ctx,
+                Mode = BindingMode.OneWay,
+            };
+            dialog.SetBinding(ContentDialog.CloseButtonTextProperty, binding);
+            binding = new Binding("DialogButtonEnabled")
             {
                 Source = ctx,
                 Mode = BindingMode.OneWay,
             };
             dialog.SetBinding(ContentDialog.IsEnabledProperty, binding);
+            bool confirmingCancel = false;
+            var confirmTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(3500),
+            };
+            void SyncButtonVisuals()
+            {
+                if (ctx.ReadyToRestart)
+                {
+                    dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Checkmark24);
+                    dialog.CloseButtonAppearance = ControlAppearance.Success;
+                }
+                else if (confirmingCancel)
+                {
+                    dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Dismiss24);
+                    dialog.CloseButtonAppearance = ControlAppearance.Danger;
+                }
+                else
+                {
+                    dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Dismiss24);
+                    dialog.CloseButtonAppearance = ControlAppearance.Secondary;
+                }
+            }
+            void ResetConfirmCancel()
+            {
+                confirmTimer.Stop();
+                if (!confirmingCancel)
+                {
+                    return;
+                }
+                confirmingCancel = false;
+                if (!ctx.ReadyToRestart)
+                {
+                    ctx.DialogButtonText = Lang.Cancel;
+                }
+                SyncButtonVisuals();
+            }
+            confirmTimer.Tick += (_, _) => ResetConfirmCancel();
+            SyncButtonVisuals();
+            PropertyChangedEventHandler onContextChanged = (_, args) =>
+            {
+                if (args.PropertyName == nameof(UpdateContext.ReadyToRestart))
+                {
+                    ResetConfirmCancel();
+                    SyncButtonVisuals();
+                }
+                else if (args.PropertyName == nameof(UpdateContext.DialogButtonEnabled) && !ctx.DialogButtonEnabled)
+                {
+                    ResetConfirmCancel();
+                }
+            };
+            ctx.PropertyChanged += onContextChanged;
+            dialog.Closed += (_, _) =>
+            {
+                confirmTimer.Stop();
+                ctx.PropertyChanged -= onContextChanged;
+                if (ReferenceEquals(UpdateDialog?.Dialog, dialog))
+                {
+                    UpdateDialog = null;
+                }
+            };
+            dialog.Closing += (ContentDialog sender, ContentDialogClosingEventArgs args) =>
+            {
+                if (_hidingUpdateDialog || ctx.ReadyToRestart)
+                {
+                    confirmTimer.Stop();
+                    return;
+                }
+                if (!ctx.DialogButtonEnabled)
+                {
+                    args.Cancel = true;
+                    return;
+                }
+                if (!confirmingCancel)
+                {
+                    args.Cancel = true;
+                    confirmingCancel = true;
+                    ctx.DialogButtonText = Lang.UpdatePrompt_ConfirmCancel;
+                    SyncButtonVisuals();
+                    confirmTimer.Start();
+                    return;
+                }
+                confirmTimer.Stop();
+                confirmingCancel = false;
+                onCancelRequested?.Invoke();
+            };
 
             return MainService.ShowAsync(dialog, default);
         }
@@ -263,8 +357,16 @@ namespace LumiTracker.Services
         {
             if (UpdateDialog != null)
             {
-                UpdateDialog.Dialog.Hide();
-                UpdateDialog = null;
+                _hidingUpdateDialog = true;
+                try
+                {
+                    UpdateDialog.Dialog.Hide();
+                    UpdateDialog = null;
+                }
+                finally
+                {
+                    _hidingUpdateDialog = false;
+                }
             }
         }
 

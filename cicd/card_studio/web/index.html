@@ -258,7 +258,7 @@
           <div id="propsDraftStatus" class="s3-props-meta"></div>
           <button id="btnRunAllPipeline" class="hero-pipeline">一键执行全部流程</button>
           <div id="s3LastSummary" class="s3-summary hidden"></div>
-          <div class="s3-step-grid s3-step-grid-inset">
+          <div id="s3StepGrid" class="s3-step-grid s3-step-grid-inset">
             <button id="btnDryRun" class="tonal">预检 Dry-Run</button>
             <button id="btnApplyBuild" class="tonal">写入并重建 DB</button>
             <button id="btnOpsBuild" class="tonal">编译 Release x64</button>
@@ -270,14 +270,14 @@
           <div class="subcard-title">
             <span>本地验收</span>
           </div>
-          <div class="col-grid-2 s3-control-row">
+          <div id="s3LocalAcceptRow" class="col-grid-2 s3-control-row">
             <button id="btnGenTestCodes" class="tonal">生成测试码</button>
             <button id="btnOpsLaunch" class="primary">启动 LumiTrackerApp</button>
           </div>
           <div id="testCodesBox" class="s3-codes-wrap"></div>
         </div>
 
-        <div class="subcard">
+        <div id="s3EagleCard" class="subcard">
           <div class="subcard-title">
             <span>Eagle 图库同步</span>
             <span id="s3EagleOnlinePill" class="pill"><span class="dot-ind dot-muted"></span>Eagle 检测中</span>
@@ -321,9 +321,10 @@
           <div id="releaseDryRunSummary" class="s3-result-wrap hidden"></div>
         </div>
 
-        <div class="subcard">
+        <div id="s3QqDocsCard" class="subcard">
           <div class="subcard-title">
             <span>QQ 文档同步与 <span class="mono">.xlsx</span> 校验</span>
+            <span id="s3ResxDriftPill" class="pill warn hidden"></span>
           </div>
           <div class="col-grid-2 s3-control-row">
             <button id="btnQqRemoteDiff" class="tonal">远程 Diff 预检</button>

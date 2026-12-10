@@ -1,5 +1,6 @@
 """Background job tracking, Release/DB build runners, smoke/fast verification, and build-prop helpers."""
 
+import ctypes
 import json
 import os
 import re
@@ -220,6 +221,22 @@ def run_subprocess_logged(cmd, log_fn, cwd, env=None, timeout=None, on_line=None
         encoding="utf-8",
         errors="replace",
     )
+    job_handle = None
+    if os.name == "nt" and timeout is not None:
+        # An owned job can terminate descendants even when taskkill cannot enumerate them.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p]
+        kernel32.CreateJobObjectW.restype = ctypes.c_void_p
+        kernel32.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        kernel32.AssignProcessToJobObject.restype = ctypes.c_int
+        kernel32.TerminateJobObject.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+        kernel32.TerminateJobObject.restype = ctypes.c_int
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+        kernel32.CloseHandle.restype = ctypes.c_int
+        job_handle = kernel32.CreateJobObjectW(None, None)
+        if job_handle and not kernel32.AssignProcessToJobObject(job_handle, int(proc._handle)):
+            kernel32.CloseHandle(job_handle)
+            job_handle = None
     lines = []
     assert proc.stdout is not None
 
@@ -249,14 +266,15 @@ def run_subprocess_logged(cmd, log_fn, cwd, env=None, timeout=None, on_line=None
         except subprocess.TimeoutExpired:
             # Terminate the full process tree so grandchildren do not keep stdout open.
             if os.name == "nt":
-                try:
-                    subprocess.run(
-                        ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                        capture_output=True,
-                        timeout=5,
-                    )
-                except (OSError, subprocess.SubprocessError):
-                    pass
+                if not job_handle or not kernel32.TerminateJobObject(job_handle, 1):
+                    try:
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                            capture_output=True,
+                            timeout=5,
+                        )
+                    except (OSError, subprocess.SubprocessError):
+                        pass
             try:
                 proc.kill()
             except OSError:
@@ -274,6 +292,8 @@ def run_subprocess_logged(cmd, log_fn, cwd, env=None, timeout=None, on_line=None
             raise RuntimeError(f"子进程执行超时（{timeout}s）：{cmd[0]}")
         reader.join(timeout=5)
     finally:
+        if job_handle:
+            kernel32.CloseHandle(job_handle)
         try:
             proc.stdout.close()
         except OSError:
@@ -282,7 +302,7 @@ def run_subprocess_logged(cmd, log_fn, cwd, env=None, timeout=None, on_line=None
     return rc, "\n".join(lines)
 
 
-def find_app_dir(repo_root, configuration="Auto"):
+def find_app_dir(repo_root, configuration="Auto", exact_version=False):
     cfg_norm = str(configuration or "Auto").lower()
     configs = ["Debug"] if cfg_norm == "debug" else (["Release"] if cfg_norm == "release" else ["Release", "Debug"])
     expected_info_ver = str(read_build_props(repo_root).get("informational_version") or "").strip()
@@ -294,6 +314,8 @@ def find_app_dir(repo_root, configuration="Auto"):
             exact = cfg_root / f"LumiTrackerApp-{expected_info_ver}"
             if exact.is_dir() and (exact / "LumiTrackerApp.exe").is_file():
                 return exact
+        if exact_version:
+            continue
         app_dirs = sorted(
             (p for p in cfg_root.glob("LumiTrackerApp-*") if p.is_dir()),
             key=lambda p: p.stat().st_mtime,
@@ -393,10 +415,12 @@ def run_publish_and_package(ctx, log_fn, mode="patch", publish_dir=None):
     set_prog({"pct": 100, "detail": "打包完成"})
 
 
-def run_release_smoke(ctx, log_fn):
+def run_release_smoke(ctx, log_fn, exact_version=False):
     log_fn("=== [1/2 客户端资源冒烟 (Release x64)] ===")
-    app_dir = ctx.find_app_dir("Release")
+    app_dir = ctx.find_app_dir("Release", exact_version=True) if exact_version else ctx.find_app_dir("Release")
     if app_dir is None:
+        if exact_version:
+            raise RuntimeError("未找到当前版本的 Release 程序，请先编译当前版本 Release x64。")
         raise RuntimeError("未在 bin/x64/Release/ 下找到已编译程序，请先执行「编译 Release x64」。")
 
     log_fn("[Smoke] 注：LumiTrackerApp 资源冒烟包含 GameWatcher 异常退出恢复自测，期间预期出现退出测试日志，exit 0 即正常通过。")
@@ -423,6 +447,32 @@ def run_release_smoke(ctx, log_fn):
             log_fn(f"Release {exe_name} --smoke-resources: PASS")
     finally:
         shutil.rmtree(smoke_root, ignore_errors=True)
+
+
+def run_csharp_xunit_tests(ctx, log_fn):
+    cmd = [
+        "dotnet", "test", "tests/LumiTracker.Tests/LumiTracker.Tests.csproj",
+        "-p:Configuration=Debug", "-p:Platform=x64", "-p:LumiTestBuild=true",
+        "--verbosity", "minimal",
+    ]
+    env = dict(os.environ)
+    env["DOTNET_CLI_UI_LANGUAGE"] = "en-US"
+    env["VSLANG"] = "1033"
+    rc, output = ctx.run_subprocess_logged(cmd, log_fn, env=env)
+    if rc != 0:
+        raise RuntimeError(f"C# 单测失败（退出码 {rc}）。")
+    counts = re.findall(r"(?:Passed|已通过|通过)\s*:\s*(\d+)", output, re.IGNORECASE)
+    return sum(int(count) for count in counts) if counts else None
+
+
+def run_app_only_smoke_and_tests(ctx, log_fn):
+    set_prog = getattr(log_fn, "set_progress", lambda data: None)
+    set_prog({"pct": 0, "detail": "客户端资源冒烟 (Release x64)"})
+    run_release_smoke(ctx, log_fn, exact_version=True)
+    set_prog({"pct": 45, "detail": "C# 单测回归"})
+    passed_count = run_csharp_xunit_tests(ctx, log_fn)
+    set_prog({"pct": 100, "detail": "冒烟与 C# 单测通过"})
+    return {"mode": "app_only", "smoke_ok": True, "xunit_ok": True, "passed_tests": passed_count}
 
 
 def run_fast_verify(ctx, log_fn):

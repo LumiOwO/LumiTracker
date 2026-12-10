@@ -192,6 +192,9 @@
   <data name="UpdatePrompt_Complete" xml:space="preserve">
     <value>Update Complete!</value>
   </data>
+  <data name="UpdatePrompt_ConfirmCancel" xml:space="preserve">
+    <value>Confirm Cancel</value>
+  </data>
   <data name="Language" xml:space="preserve">
     <value>Language</value>
   </data>
