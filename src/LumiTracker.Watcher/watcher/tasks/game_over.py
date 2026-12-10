@@ -2,7 +2,7 @@ from .base import TaskBase
 
 from ..enums import EAnnType, ECtrlType, EGameEvent, ERegionType, ETurn
 from ..config import cfg, override
-from ..feature import CropBox, ExtractFeature_Control
+from ..feature import CropBox, ExtractFeature_Control_Grayed
 from ..image_io import SaveImage
 from ..stream_filter import StreamFilter, DEFAULT_PROFILE
 
@@ -74,11 +74,12 @@ class GameOverTask(TaskBase):
         ]
         # self.buffer = buffer
 
-        main_content, valid = self.CropMainContent(buffer, ctx=self.ctx)
-        if not valid:
+        gray = cv2.cvtColor(buffer, cv2.COLOR_BGRA2GRAY)
+        bounds = self.MainContentBounds(gray, ctx=self.ctx)
+        if bounds is None:
             return EGameResult.Null, 100
-
-        feature = ExtractFeature_Control(main_content, ctx=self.ctx)
+        start, end = bounds
+        feature = ExtractFeature_Control_Grayed(gray[start:end, :], ctx=self.ctx)
         ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
         ctrl_id, dist = ctrl_ids[0], dists[0]
         if dist > self.ctx.cfg.strict_threshold:
@@ -93,14 +94,20 @@ class GameOverTask(TaskBase):
         # self.ctx.LogDebug(res=f"{res}", dists=dists[:3])
 
         if self.ctx.cfg.DEBUG_SAVE:
-            SaveImage(main_content, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}.png"))
+            SaveImage(buffer[start:end, :], os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}.png"))
         return res, dist
 
     @staticmethod
     def CropMainContent(buffer, ctx=None):
-        # Convert to grayscale
         gray = cv2.cvtColor(buffer, cv2.COLOR_BGRA2GRAY)
+        bounds = GameOverTask.MainContentBounds(gray, ctx=ctx)
+        if bounds is None:
+            return None, False
+        start, end = bounds
+        return buffer[start:end, :], True
 
+    @staticmethod
+    def MainContentBounds(gray, ctx=None):
         # Apply thresholding to create a binary image
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
@@ -114,7 +121,7 @@ class GameOverTask(TaskBase):
         start_indices = np.where(diff == 1)[0]
         end_indices   = np.where(diff == 255)[0]
         if start_indices.size == 0:
-            return None, False
+            return None
         
         # Get the maximum length range
         lengths = end_indices - start_indices
@@ -122,6 +129,6 @@ class GameOverTask(TaskBase):
         start = start_indices[max_index] # no need to +1 since we insert a 0 at the beginning
         end   = end_indices[max_index]
         if end - start <= (ctx.cfg if ctx is not None else cfg).hash_size:
-            return None, False
+            return None
 
-        return buffer[start:end, :], True
+        return start, end

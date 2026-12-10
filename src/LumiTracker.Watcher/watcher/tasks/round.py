@@ -2,7 +2,7 @@ from .base import TaskBase
 
 from ..enums import EAnnType, ECtrlType, EGameEvent, ERegionType, ETurn
 from ..config import override
-from ..feature import CropBox, ExtractFeature_Control, ExtractFeature_Digit_Binalized
+from ..feature import CropBox, ExtractFeature_Control_Grayed, ExtractFeature_Digit_Binalized
 from ..feature import ExtractFeature_Control_Single, HashToFeature, FeatureDistance
 from ..image_io import SaveImage
 from ..stream_filter import StreamFilter, DEFAULT_PROFILE, ROUND_PROFILE
@@ -157,9 +157,9 @@ class RoundTask(TaskBase):
         if remain_bbox.width < hash_size or remain_bbox.height < hash_size:
             return -1
 
-        # round text should crop from colored buffer
         content = buffer[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right]
-        feature = ExtractFeature_Control(content, ctx=self.ctx)
+        feature = ExtractFeature_Control_Grayed(
+            gray[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right], ctx=self.ctx)
         ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
         # Keep digit matching strict; allow unambiguous small text rasterization.
         ambiguous = dists[0] > self.ctx.cfg.strict_threshold and dists[1] - dists[0] <= 5

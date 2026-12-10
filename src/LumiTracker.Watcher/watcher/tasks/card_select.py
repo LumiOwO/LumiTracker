@@ -2,7 +2,7 @@ from .card_flow import CenterCropTask
 
 from ..enums import EGameEvent
 from ..config import override
-from ..feature import ActionCardHandler, CardName, Counter
+from ..feature import CardName, Counter
 from ..stream_filter import StreamFilter, FAST_PROFILE
 
 class CardSelectTask(CenterCropTask):
@@ -18,7 +18,8 @@ class CardSelectTask(CenterCropTask):
         self._Reset(n_cards, prev_cards)
 
     def _Reset(self, n_cards, prev_cards):
-        self.InvalidateDirtyCache()
+        super().Reset()
+        self._last_tick_time = None
         self.n_cards     = n_cards
         self.prev_counts = Counter(prev_cards)
         self.cards   = [-1 for _ in range(self.n_cards)]
@@ -31,16 +32,19 @@ class CardSelectTask(CenterCropTask):
 
     @override
     def Tick(self):
+        now = self.ctx.clock.PerfCounter()
+        if self._last_tick_time is not None and now < self._last_tick_time:
+            super().Reset()
+            for flt in self.filters:
+                flt.Reset()
+        self._last_tick_time = now
         bboxes, costs = self.DetectCenterCards()
         valid = (len(bboxes) == self.n_cards)
-        handlers = []
         if valid:
-            for bbox in bboxes:
-                handler = ActionCardHandler(ctx=self.ctx)
-                handler.OnResize(bbox)
-                handlers.append(handler)
-        results = (ActionCardHandler.UpdateBatch(handlers, self.frame_buffer, self.db, observed_costs=costs)
-                   if handlers else [])
+            handlers, results = self._RecognizeCenterSlots(bboxes, costs, now)
+        else:
+            self._ClearSlotReuseCache()
+            self._last_l1_cache = None
 
         for i in range(self.n_cards):
             if valid:

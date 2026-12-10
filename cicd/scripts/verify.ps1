@@ -142,7 +142,8 @@ try {
         'src\LumiTracker.Watcher\watcher\test\test_backend_runtime.py',
         'src\LumiTracker.Watcher\watcher\test\test_stage2_correctness.py',
         'src\LumiTracker.Watcher\watcher\test\test_stream_filter.py',
-        'src\LumiTracker.Watcher\watcher\test\test_cv_recognition.py'
+        'src\LumiTracker.Watcher\watcher\test\test_cv_recognition.py',
+        'src\LumiTracker.Watcher\watcher\test\test_center_layout.py'
     )) {
         if (Test-Path -LiteralPath (Join-Path $repoRoot $extraTest)) {
             Invoke-Checked $python @('-E', '-B', $extraTest)

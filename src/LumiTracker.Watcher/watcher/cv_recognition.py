@@ -55,6 +55,15 @@ def safe_mask(kind="action", size=L2_SIZE):
     return mask
 
 
+@lru_cache(maxsize=None)
+def action_center_mask(size=L1_SIZE):
+    x0, _, x1, _ = SAFE_BOXES["action"]
+    xs = x0 + (np.arange(size[0]) + 0.5) / size[0] * (x1 - x0)
+    mask = safe_mask("action", size) & (xs < 0.75)
+    mask.setflags(write=False)
+    return mask
+
+
 def _image_and_bounds(image, kind):
     if image is None or image.ndim != 3 or image.shape[2] < 3 or min(image.shape[:2]) < 2:
         return None, None
@@ -71,17 +80,65 @@ def _image_and_bounds(image, kind):
     return image[:, :, :3], (left, top, right, bottom)
 
 
-def extract_l1(image, kind="action"):
-    mask = safe_mask(kind, L1_SIZE)
-    result = np.zeros(int(mask.sum()) * 3, dtype=np.float32)
+def extract_l1_lab(image, kind="action"):
     image, bounds = _image_and_bounds(image, kind)
     if bounds is None:
-        return result
+        return None
     left, top, right, bottom = bounds
     roi = image[top:bottom, left:right]
     sy, sx = max(1, roi.shape[0] // 48), max(1, roi.shape[1] // 32)
     bgr = cv2.resize(roi[::sy, ::sx], L1_SIZE, interpolation=cv2.INTER_AREA)
-    lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB).astype(np.float32)[mask]
+    return cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+
+
+def extract_l1_labs_batch(images, kind="action"):
+    labs = [None] * len(images)
+    indices, bgrs = [], []
+    for index, image in enumerate(images):
+        image, bounds = _image_and_bounds(image, kind)
+        if bounds is None:
+            continue
+        left, top, right, bottom = bounds
+        roi = image[top:bottom, left:right]
+        sy, sx = max(1, roi.shape[0] // 48), max(1, roi.shape[1] // 32)
+        bgrs.append(cv2.resize(roi[::sy, ::sx], L1_SIZE, interpolation=cv2.INTER_AREA))
+        indices.append(index)
+    if bgrs:
+        tiles = cv2.cvtColor(np.concatenate(bgrs, axis=0), cv2.COLOR_BGR2LAB)
+        tiles = tiles.reshape(len(bgrs), L1_SIZE[1], L1_SIZE[0], 3)
+        for index, lab in zip(indices, tiles):
+            labs[index] = lab
+    return labs
+
+
+def vectors_from_labs_batch(labs, mask):
+    count = int(mask.sum())
+    result = np.zeros((len(labs), count * 3), dtype=np.float32)
+    indices = [i for i, lab in enumerate(labs) if lab is not None]
+    if not indices:
+        return result
+    pixels = np.stack([labs[i] for i in indices])[:, mask].astype(np.float32)
+    luminance = pixels[:, :, 0]
+    luminance = luminance - luminance.mean(axis=1, keepdims=True)
+    luminance_norm = np.sqrt(np.einsum("ij,ij->i", luminance, luminance))
+    luminance /= luminance_norm[:, None] + 1e-4
+    luminance[luminance_norm <= 1e-2] = 0
+    chroma = (pixels[:, :, 1:] - 128.0).reshape(len(indices), -1)
+    chroma /= np.sqrt(np.einsum("ij,ij->i", chroma, chroma))[:, None] + 80.0
+    vectors = np.concatenate((math.sqrt(0.60) * luminance, math.sqrt(0.40) * chroma), axis=1)
+    norms = np.sqrt(np.einsum("ij,ij->i", vectors, vectors))
+    valid = np.isfinite(norms) & (norms >= 1e-3)
+    vectors /= np.where(valid, norms, 1.0)[:, None]
+    vectors[~valid] = 0
+    result[indices] = vectors
+    return result
+
+
+def vector_from_lab(lab, mask):
+    result = np.zeros(int(mask.sum()) * 3, dtype=np.float32)
+    if lab is None:
+        return result
+    lab = lab[mask].astype(np.float32)
     luminance = lab[:, 0] - lab[:, 0].mean()
     luminance_norm = np.linalg.norm(luminance)
     if luminance_norm > 1e-2:
@@ -99,6 +156,10 @@ def extract_l1(image, kind="action"):
     else:
         result /= norm
     return result
+
+
+def extract_l1(image, kind="action"):
+    return vector_from_lab(extract_l1_lab(image, kind), safe_mask(kind, L1_SIZE))
 
 
 def extract_l2(image, kind="action"):
@@ -273,6 +334,12 @@ class CardRecognizer:
     def __init__(self, data, templates, config=None):
         self.data = data
         self.templates = templates
+        count = len(data["actions"])
+        mask = action_center_mask()
+        self.action_center_l1 = np.asarray([
+            vector_from_lab(cv2.resize(lab, L1_SIZE, interpolation=cv2.INTER_AREA), mask)
+            for lab in templates["action_l2"][:count]
+        ], dtype=np.float32).reshape(count, int(mask.sum()) * 3)
         self.l1_gate = getattr(config, "cv_l1_gate", 0.50)
         self.action_l1_gate = getattr(config, "cv_l1_gate", 0.62)
         self.l2_threshold = getattr(config, "cv_l2_threshold", 0.72)
@@ -300,7 +367,7 @@ class CardRecognizer:
             return -1
         return int(extras[extra])
 
-    def RecognizeBatch(self, images, kinds, events=None, observed_costs=None):
+    def RecognizeBatch(self, images, kinds, events=None, observed_costs=None, precomputed_l1=None):
         count = len(images)
         if len(kinds) != count:
             raise ValueError("Each image requires a recognition kind")
@@ -308,21 +375,35 @@ class CardRecognizer:
         observed_costs = [None] * count if observed_costs is None else observed_costs
         if len(events) != count or len(observed_costs) != count:
             raise ValueError("Recognition metadata must align with images")
+        if precomputed_l1 is not None and len(precomputed_l1) != count:
+            raise ValueError("Precomputed descriptors must align with images")
         results = [RecognitionResult(-1, 100.0, 0.0, {"reason": "zero_energy"}) for _ in images]
         for kind in dict.fromkeys(kinds):
             indices, vectors = [], []
+            rows = {}
             for index, image in enumerate(images):
                 if kinds[index] != kind:
                     continue
+                entry = None if precomputed_l1 is None else precomputed_l1[index]
+                if entry is not None:
+                    vector, sims = entry
+                    vector, sims = np.asarray(vector), np.asarray(sims)
+                    if (vector.ndim == 1 and np.isfinite(vector).all()
+                            and np.linalg.norm(vector) >= 1e-3
+                            and sims.ndim == 1 and sims.size > 0
+                            and sims.size <= len(self.templates[kind + "_l1"])
+                            and np.isfinite(sims).all()):
+                        rows[index] = sims
+                        continue
                 vector = extract_l1(image, kind)
                 if np.isfinite(vector).all() and np.linalg.norm(vector) >= 1e-3:
                     indices.append(index)
                     vectors.append(vector)
-            if not vectors:
-                continue
-            matrix = self.templates[kind + "_l1"]
-            similarities = (matrix @ vectors[0])[None, :] if len(vectors) == 1 else np.stack(vectors) @ matrix.T
-            for index, similarities_row in zip(indices, similarities):
+            if vectors:
+                matrix = self.templates[kind + "_l1"]
+                similarities = (matrix @ vectors[0])[None, :] if len(vectors) == 1 else np.stack(vectors) @ matrix.T
+                rows.update(zip(indices, similarities))
+            for index, similarities_row in rows.items():
                 results[index] = self._Recognize(images[index], kind, similarities_row,
                                                  events[index], observed_costs[index])
                 details = results[index].details
@@ -349,6 +430,8 @@ class CardRecognizer:
         return self.scaled_templates[key]
 
     def _Recognize(self, image, kind, similarities, event, observed_cost, scale=1.0):
+        if observed_cost is not None and observed_cost < 0:
+            observed_cost = None
         l1_gate = self.action_l1_gate if kind == "action" else self.l1_gate
         l2_threshold = self.char_ingame_l2_threshold if kind == "char_ingame" else self.l2_threshold
         margin_min = self.char_ingame_margin if kind == "char_ingame" else self.margin_min

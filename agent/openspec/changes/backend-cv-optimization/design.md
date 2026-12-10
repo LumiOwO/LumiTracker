@@ -251,3 +251,111 @@ All measurements below were verified on this machine (16-core CPU, bundled Pytho
    - `BV19bCgzLEbo_1080p.mp4` full-match & clipped 7.2 accuracy/false-positive audit (0 hallucinated `OpPlayed` at `t=628.2s`, accurate 7.2 card recall)
 3. **Standalone Visual HTML Audit Report**:
    - Generated at `agent/temp/backend-cv-optimization-report.html` summarizing all completed tasks, architecture diagrams, before/after accuracy, DB collision counts, latency/FPS benchmarks, Dirty-ROI A/B parity, `BV19bCgzLEbo` visual frame cards, review triage log, and staged git diff summary.
+
+---
+
+## 8. Phase 6 (Step A): Digit/Control Preprocessing & Allocation Micro-Optimizations
+
+### 8.1 A1 — Compact Two-Step Digit AHash (`watcher/feature.py`)
+- **Problem**: `ExtractFeature_Digit_Binalized(binary, ctx=None)` currently upscales every tiny binary digit crop to `(160, 160)` via `cv2.INTER_LANCZOS4` and divides by `255.0` before `AHash` immediately downscales it to `(10, 10)` (`0.145 ms` per call; ~`0.87 ms` for 6 center digits).
+- **Design**:
+  - Replace the `160x160 LANCZOS4` upscale and `/ 255.0` conversion with compact `32x32` `cv2.INTER_CUBIC` followed by `AHash(binary.astype(np.float32), hash_size=hash_size, mean=np.mean)` (~`0.018 ms` per call — **~8x faster** than `160x160 LANCZOS4`, avoiding non-integer `uint8` `INTER_AREA` thin-stroke aliasing while achieving `157 PASS / 0 FAIL` on Stage 1A fast with zero threshold changes).
+  - Keep `AHash(gray_image, hash_size=8, mean=np.median)` unchanged and backward-compatible for any direct caller (digit extraction explicitly uses `np.mean`).
+  - Rebuild `assets/database/templates.npz` deterministically via `cicd/card_studio/build_database.py`. Empirical audit on all 20 `cards/digits/*.png` confirms minimum pairwise Hamming separation improves from `18` to **`19` bits**, and all 157 Stage 1A fast cases pass (`0 FAIL`).
+
+### 8.2 A2 — Eliminate Redundant Grayscale & Division Overhead in Control Tasks
+- **Problem**:
+  - `ExtractFeature_Control_Grayed` divides the full-resolution Otsu `binary` (`float32`) by `255.0` even though `cv2.dct` is strictly linear (scaling by `1/255` cancels identically in `dct[1:] > dct[:-1]`). Meanwhile, resizing as `uint8` before `float32` introduces 1-bit quantization drift on 7 of 17 controls that flips boundary fixture `frame-2024-07-14-22-15-02` (`dist 27 -> 26`, false positive `Null -> Action`).
+  - `GameOverTask.CropMainContent` (`tasks/game_over.py`) and `RoundTask.DetectCurrentRound` (`tasks/round.py`) compute `gray = cv2.cvtColor(buffer, cv2.COLOR_BGRA2GRAY)` for bounding-box segmentation, then slice the BGRA `buffer` and call `ExtractFeature_Control`, triggering a **second** `cv2.cvtColor(BGRA2GRAY)` on the cropped text.
+- **Design**:
+  - In `ExtractFeature_Control_Grayed(gray_image, ctx=None)`: keep local tight-crop Otsu thresholding (`cv2.threshold(gray_image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)`) and pass `binary.astype(np.float32)` directly to `PHash_D(..., hash_size=hash_size)` without `/ 255.0` (100% bit-identical across all 17 controls with zero boundary regressions!).
+  - In `GameOverTask`: keep `CropMainContent(buffer, ctx=None)` returning `(buffer[start:end, :], True)` for any external callers, and compute `gray` once inside `DetectGameResult` so it passes `gray[start:end, :]` directly to `ExtractFeature_Control_Grayed` (preserving `DEBUG_SAVE` on BGRA `buffer[start:end, :]`).
+  - In `RoundTask.DetectCurrentRound`: pass `gray[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right]` directly to `ExtractFeature_Control_Grayed` instead of calling `ExtractFeature_Control` on the BGRA slice (preserving `DEBUG_SAVE` on BGRA `buffer[...]`).
+
+### 8.3 A3 — Reusable `ActionCardHandler` Pools (`tasks/card_flow.py`, `tasks/card_select.py`)
+- Pre-allocate a reusable pool of `MAX_CENTER_CARDS = 10` `ActionCardHandler(ctx=self.ctx)` instances on `CardFlowTask` and `CardSelectTask` (growing lazily only if `n_cards > len(pool)`), calling `handler.OnResize(bbox)` on the slice `pool[:len(bboxes)]` each active frame instead of constructing new handler objects on every tick.
+
+---
+
+## 9. Phase 7 (Step B): Layout-First Batch-L1 Center Localization & Safe Stable-Slot L2 Reuse
+
+### 9.1 Empirical Layout Geometry Model (All 5 Aspect Ratios, `N = 1..10`)
+- Surveying all 20 Stage 1A `center_cards` fixtures (`756p`, `810p`, `900p`, `1080p`, `1440p`, and ultrawide `2150x900 E43_18`) plus 9 corpus videos and `BV19bCgzLEbo` (`agent/temp/center_layout_survey.json`) reveals the exact Unity `HorizontalLayoutGroup` placement rule for `N = 1..10` cards:
+  - **`LAYOUT_SPAN_H = 4.90`** (container span in units of `flow_anchor.height`, invariant across `CanvasScaler` Match-Height ultrawide `E64_27`/`E43_18`/`E12_5` and Match-Width `E16_10`, achieving **`max_dx <= 2 px`** across all 20 Stage 1A `center_cards` cases including `center-18`/`center-19` at `2150x900`!).
+  - For each `N in 1..10`:
+    - `pitch(N) = LAYOUT_SPAN_H * flow_anchor.height / (N + 1)`
+    - For slot `k in 0..N-1`:
+      - `cx_k = client_width / 2.0 + (k - (N - 1) / 2.0) * pitch(N)`
+      - `left_k = round(cx_k - flow_anchor.width / 2.0)`
+      - `CropBox(left_k, flow_anchor.top, left_k + flow_anchor.width, flow_anchor.top + flow_anchor.height)`
+    - Retain only boxes completely inside `(0, 0, client_width, client_height)`.
+  - Precompute `self._layout_boxes[N]` for `N = 1..10` and `self.center_art_crop = CropBox(self.center_crop.left, self.flow_anchor.top, self.center_crop.right, self.flow_anchor.bottom)` once in `CenterCropTask.OnResize()` (zero per-frame geometry allocation).
+
+### 9.2 B1 — Unified Overlap-Free 6-Sentinel Batch Layer 1 Detection & Zero-Duplicate L1 Handoff
+1. **API, DirtyGate & Mock Compatibility Preservation**:
+   - `CenterCropTask.DetectCenterCards(self)` preserves its exact signature and `(bboxes, costs)` return tuple (required by Stage 1A `backend.py` `center_cards` adapter, `observer.OnCenterCards`, and unit tests that mock `DetectCenterCards`).
+   - Idle skipping uses `DirtyGate` on `self.center_art_crop` (`y = flow_anchor.top..bottom`, covering both the cost-orb strip and the full card-artwork body examined by L1; width/height > 4 across all 5 aspect ratios so `DirtyGate` keeps the exact same `32x4 = 128`-point packed sample grid at zero extra cost, eliminating the blind spot where artwork appears while the top strip is unchanged).
+   - Store the winning frame's precomputed L1 outputs on `self._last_l1_cache = (frame_buffer, box_keys, l1_vectors, l1_sims)` (cleared on `Reset()`, `OnResize()`, or empty detection). When `CardFlowTask` / `CardSelectTask` calls `self._ConsumePrecomputedL1(frame_buffer, bboxes)`, it verifies `frame_buffer is cached_frame` and exact `(left, top, right, bottom)` key match; if a test mocks `DetectCenterCards`, the check cleanly misses and `ActionCardHandler.UpdateBatch` computes L1 normally.
+   - Extend `CardRecognizer.RecognizeBatch` / `CardDatabase.RecognizeCards` / `CardHandler.UpdateBatch` with an optional keyword parameter `precomputed_l1=None` (list of `(l1_vector, l1_sims)` or `None` per image) so pixel resizing, `BGR2LAB`, and Layer 1 scoring are **never executed twice** for center cards. `CardHandler.UpdateBatch` forwards `precomputed_l1` to `db.RecognizeCards` ONLY when `precomputed_l1 is not None`, preserving 4-argument compatibility for existing recognition stubs; update `test_pipeline.py`'s `fake_database` fixture to expose lightweight `templates` (`action_l1`, `action_l2`, `digits_bits`), `recognizer`, and optional `precomputed_l1=None`.
+   - **Overlap-Free Left-Visible L1 Descriptor (`ov_mask`, ZERO `templates.npz` Schema Change)**:
+     - Because center cards stack left-to-right, at `N = 10` (`pitch / card_w ≈ 0.768`) the rightmost `23%` of slots `0..8` (`x >= 0.768`) is covered by card `k + 1`. Define `action_center_mask(L1_SIZE) = safe_mask("action", L1_SIZE) & (xs < 0.75)` (288 valid pixels = 13/16 columns, `864` dims).
+     - Precompute canonical `action_center_l1` (`float32[num_actions, 864]`) deterministically ONCE in `CardRecognizer.__init__` by resizing `action_l2[:num_actions]` to `L1_SIZE` via `cv2.INTER_AREA` (`< 4 ms` load time; zero change to `templates.npz` schema; canonical action/token templates only, excluding `MyPlayed`/`OpPlayed` ArcaneLegend zoom views).
+     - During localization, batch-extract `16x24` `lab` grids across pending boxes in **one single `cv2.cvtColor(..., cv2.COLOR_BGR2LAB)` call** (`extract_l1_labs_batch`, avoiding OpenCV's ~0.09 ms per-call `cvtColor` overhead — 5x faster than per-box conversion!) and derive `v_ov` (`864` dims) via vectorized row norms (`vectors_from_labs_batch`), caching each box's `16x24` `lab` tile in a per-call dict. Once winning `N` is selected:
+       - For overlapped slots (`k < N - 1` when `N >= 9`), hand off `(v_ov_k, sims_ov_k)` directly into `precomputed_l1` (eliminating right-edge neighbor contamination in Layer 1 — empirically raising synthetic `N = 10` recognition from `8/10` to `10/10` and recovering previously missed `center-14`/`center-17` slot 8!).
+       - For unoccluded slots (`N <= 8` and slot `N - 1` of `N >= 9`), derive `v_full` (`1044` dims) directly from the cached `16x24` `lab` grid (zero extra resize/cvtColor) and compute `sims_full = V_full @ action_l1[:num_actions].T` (`~0.02 ms`), preserving full-mask discrimination (e.g., `center-2` slot 0).
+2. **Unified Exact-Count 6-Sentinel Detection (Shared by `CardFlowTask` and `CardSelectTask`)**:
+   - Both `CardFlowTask` and `CardSelectTask` (`StartingHand`, `NatureAndWisdom_Draw`, `NatureAndWisdom_Select`) run the same unified 6-sentinel exact-count detector (eliminating blind subset errors such as `N=2 ⊂ N=5` while preserving `CardSelectTask.Tick()`'s `len(bboxes) == self.n_cards` contract).
+   - **Stage 1 (6-Sentinel Batch L1 Probe, `~0.13 ms`)**: Precompute 6 sentinel boxes in `OnResize()`:
+     - 1 odd center sentinel: `layout[1][0]` (`cx = 0.500`, shared by all odd `N in {1, 3, 5, 7, 9}`).
+     - 5 even right-inner sentinels: `layout[N][N // 2]` for `N in {2, 4, 6, 8, 10}` (each sits at `+pitch(N)/2`).
+     - Run ONE single Batch L1 against `action_center_l1` across the 6 sentinel boxes.
+     - **Lossless Sentinel Admission (aligned with Stage 3 thresholds `L1_STRONG = 0.66`, `L1_FLOOR = 0.52`)**:
+       - Odd sentinel `>= 0.66` admits `{1, 3, 5, 7, 9}`; odd sentinel in `[0.52, 0.66)` admits `{5, 7, 9}`.
+       - Even sentinel for `N in {2, 4}` admits `N` when `>= 0.66`; even sentinel for `N in {6, 8, 10}` admits `N` when `>= 0.52`.
+       - If no candidate `N` is admitted, return `[], []` immediately.
+   - **Stage 2 (Lossless Outer-Edge Pre-Filter + Deduplicated Expansion)**:
+     - Before expanding interior slots of admitted candidates `N >= 3`, run a lossless two-step outer-edge filter: first batch-evaluate `layout[N][0]` for admitted `N >= 3` and prune any `N` that already violates Stage 3 (`s[0] < 0.66` for `N <= 4`, or `s[0] < 0.52` or `(sentinel < 0.66) + (s[0] < 0.66) >= 2` for `N >= 5`); then batch-evaluate `layout[N][-1]` for surviving `N >= 3` and prune any `N` where `s[-1] < 0.66` (`N <= 4`) or `s[-1] < 0.52` or `(sentinel < 0.66) + (s[0] < 0.66) + (s[-1] < 0.66) >= 2` (`N >= 5`).
+     - Deduplicate and evaluate the remaining interior boxes ONLY for surviving candidates in **one single Batch L1** call against `action_center_l1` (100% mathematically equivalent to full expansion; avoids expanding 40+ boxes when an odd layout overlaps even sentinels or a noisy combat frame triggers 1 sentinel).
+   - **Stage 3 (Overlap-Safe Validation, Borderline L2 Sanity Gate & Geometric-Superset Veto)**:
+     - Evaluate each admitted candidate `N` (requiring `len(layout[N]) == N`) using its `action_center_l1` max similarities `[s_0, ..., s_{N-1}]`:
+       - For `N <= 4`: require **all `N` slots** `>= 0.66` and `mean(s) >= 0.74`.
+       - For `N >= 5`: require at least `N - 1` slots `>= 0.66` (surviving 1 dimmed/partially occluded slot such as `center-2` slot 0 at `0.566` while disqualifying `N=2 -> N=5` background expansions like `frame-2024-06-25-21-09-59`), `min(s) >= 0.52`, and `mean(s) >= 0.74`.
+     - Select the valid candidate `N` maximizing `score(N) = sum(max(0.0, s_k - 0.64) for s_k in s)` (breaking ties by larger `N`).
+     - **Borderline L2 Sanity Gate**: If `mean(s) < 0.84` and `getattr(self.db, "recognizer", None) is not None`, verify the single strongest-L1 slot (`argmax(s)`) with full Layer 2 (`RecognizeCards` on 1 crop); if `card_id < 0`, reject the candidate and return `[], []` (eliminates false positives on busy non-card gameplay frames such as `round-frame-*` / `frame-2024-10-04-*` while keeping 0 ms overhead on normal center hands where `mean >= 0.89`).
+     - **Incomplete-Superset Veto (`N <= 4`, with lossless 2-strike short-circuit)**: If the winning `N <= 4`, check every geometric superset `M` (`N < M <= 10`, `(M + 1) % (N + 1) == 0`, `len(layout[M]) == M`). First batch-evaluate at most **one** uncached probe box per superset `M` whose already-evaluated sentinel scored `< 0.66`; if any superset `M` already has `>= 2` slots `< 0.66` (e.g., sentinel `< 0.66` and probe `< 0.66`), `M` mathematically cannot reach `M - 1` strong slots and is skipped immediately without evaluating its remaining boxes. Otherwise evaluate `M`'s remaining boxes; if `sum(s_m >= 0.66 for s_m in ms) >= M - 1`, run Layer 2 on the passing extra slots of `M` not in `layout[N]` (when `recognizer` is available; otherwise treat passing L1 extra slots directly as evidence). If `confirmed_extra + N >= M - 1`, **veto `N` and return `[], []`** (prevents an incomplete larger layout such as `N = 5` missing 1 obscured/flipped card from falsely collapsing to `N = 2` or `N = 1`, while preserving genuine `N = 1` frames like `center-4` where an off-axis `OpPlayed` card fails L2).
+     - Empirical read-only verification confirms **112/112 Stage 1A frames** (`20` `center_cards` + `78` `frame_all` + `14` `round`), **0** on `center1` with left or center card obscured, and **400/400** random synthetic `N = 1..10` rows (including the exact 10-card sequence `[210, 30, 241, 181, 253, 422, 72, 148, 81, 157]`).
+3. **Post-Localization Per-Card Cost-Orb Reader (Zero Full-Strip Contour Scan, Preserving Contour Merge)**:
+   - Once the winning `N` card boxes are localized, read each card's on-screen cost digit **independently inside its small top-left cost-orb crop**:
+     - Horizontal window: centered at `cx_orb = bbox.left + self.flow_anchor.left`, half-width `half_w = max(12, round(0.14 * self.flow_anchor.width))`, clamped to `[0, frame_width]`.
+     - Vertical band: `[self.center_crop.top, self.center_crop.bottom]`.
+     - Inside this tiny ~`56x54 px` crop (30x fewer pixels than the old `1651x54` strip), run local threshold `75` (`THRESH_BINARY_INV`) + `MORPH_CLOSE` + contour height/width filter (`FILTER_H`, `FILTER_W`) + **the exact existing left-to-right intersecting/touching contour-merge loop (`CanMerge`, preserving split-digit fixtures like `center-9`)** + local `cdf 0.20` crop + A1 `ExtractFeature_Digit_Binalized` -> `EAnnType.DIGITS` search (among valid matched digits `0..6`, select the merged box whose horizontal center is closest to `cx_orb`).
+     - Return `0..6` when matched cleanly (`10 <= digit <= 19` and `dist <= strict_threshold`, mapped to `0..6`); otherwise return **`-1`** (obscured/glowing/cost>6) **without ever dropping or invalidating the card box**!
+   - Never fabricate `costs` from `db.json` (preserving historical balance-patched Stage 1A fixtures `center-11`, `center-14..17`, `center-20`).
+   - In `CardRecognizer._Recognize`, normalize `observed_cost` so negative values (`< 0`) are treated as `None` (no tie-break applied).
+
+### 9.3 B2 — Guarded Stable-Slot Layer 2 & Active-Layout Reuse (Shared by `CardFlowTask` and `CardSelectTask`)
+- **Motivation**: During active center-card display (`StartingHand` `N = 5` for ~400 frames, `CardFlow` `N = 2..10` for ~30–90 frames), both localization and Layer 2 shift-aligned block scoring run redundantly while the displayed cards barely change across consecutive 30/50 FPS frames.
+- **Shared Active-Layout Stability Fast-Track (`CenterCropTask._DetectCenterCards`, gated by `cfg.stable_slot_l2_reuse`)**:
+  - After a full 6-sentinel detection succeeds with `N` boxes at timestamp `t_full`, cache `(frame_shape, N, boxes, costs, prev_ov_vecs, prev_l1_vectors, prev_l1_sims, art_snapshot, t_full)` (cleared unconditionally on `Reset()`, `OnResize()`, empty detection, `cfg.stable_slot_l2_reuse == False`, or backward clock jump).
+  - On subsequent ticks with `0.0 <= now - t_full < 0.15` and identical `frame_buffer.shape[:2]`:
+    - For `N <= 4`, first verify the 128-point packed sample of `self.center_art_crop` has `MAD < 2.5` and `peak < 8.0` against `art_snapshot` (ensuring no extra card appeared in empty flanking space!).
+    - Batch-extract ONLY the `N` boxes' `ov_l1` vectors (`~0.08–0.18 ms`): if **every** slot satisfies `float(np.dot(cur_ov_k, prev_ov_k)) >= 0.996`, immediately reuse `(boxes, costs)` and hand off updated `precomputed_l1` (`(cur_ov_k, prev_sims_k)` for overlapped `N >= 9` slots `0..N-2`, and freshly derived `(cur_full_k, prev_sims_k)` from the cached `16x24` Lab grid for unoccluded slots!) — skipping all 6 sentinels, outer-edge probes, superset checks, and cost re-reads! Otherwise fall through cleanly to the full 6-sentinel detector.
+- **5 Mandatory Safety Valves for Slot Layer 2 Reuse (`CenterCropTask._RecognizeCenterSlots`, used by both `CardFlowTask` and `CardSelectTask`)** (reuse previous slot `i` recognition result `(card_id, dist, details, quality)` ONLY when **ALL 5** hold simultaneously):
+  1. **Exact Geometry Match**: Current `num_bboxes` and slot `i`'s `(left, top, right, bottom)` match the cached entry for slot `i`.
+  2. **Confusable-Cluster Exemption**: Cached `card_id >= 0` AND `card_id not in self.db.recognizer.member_clusters` — every card in any of the 14 Layer 3 confusable clusters ALWAYS executes fresh Layer 2 + Layer 3 every frame so local-patch twins (`幻戏倒计时`, `祝佑`, etc.) can never be misclassified by a stale L1 cache.
+  3. **Strict L1 Cosine Stability**: Current slot `i` unit L1 vector has `float(np.dot(cur_l1, cached_l1)) >= 0.996` against the L1 vector from the last fresh Layer 2 evaluation (catching any card flip, swap, animation onset, or Golden shimmer jump immediately).
+  4. **High-Confidence Prior**: Last fresh Layer 2 evaluation satisfied `l2 >= 0.85` AND `margin >= 0.10`.
+  5. **Bounded Time Ceiling**: `0.0 <= now - cached_eval_t < 0.15` seconds (guarantees a fresh Layer 2 audit at least every `0.15 s`; cache is also cleared unconditionally on `Reset()`, `OnResize()`, `num_bboxes` change, or backward clock jump).
+- **Observer, Mock Fallback & Filter Contract**:
+  - Bypass B2 cache lookup AND cache population completely whenever `precomputed_l1` is absent (`None`, e.g., mocked `DetectCenterCards` in `test_stage2_correctness.py`), `getattr(self.db, "recognizer", None)` is `None`, or `details` is not a dict containing numeric `"l2"` and `"margin"`.
+  - Even on a reused slot, feed the exact same vote `(now, card_id, weight, dist)` to `card_recorder[num_bboxes][i]` and `valid_dists`, and invoke `ctx.observer.OnCardUpdated` on the reused `ActionCardHandler` with its restored `(card_id, dist, details)` and `quality` so `StreamFilter`, temporal voting, and diagnostics remain 100% consistent.
+  - Controlled by `cfg.stable_slot_l2_reuse` (default `True`), enabling strict ON vs OFF A/B parity testing across all 8 corpus videos + `BV19bCgzLEbo` (hard gate: **0.000 s** semantic event difference).
+
+### 9.4 Phase 6 & 7 Verification Plan
+- **Unit Tests** (added to `test_cv_recognition.py` / new `test_center_layout.py`, wired into `verify.ps1`):
+  - A1/A2: Digit compact `32x32 INTER_CUBIC -> float32 AHash` 20-template minimum Hamming separation (`>= 18`, empirically `19`), control exact `float32` `PHash_D` bit parity & single-`BGRA2GRAY` parity on `GameOverTask` / `GamePhaseTask` / `RoundTask`, and 2x cold deterministic DB SHA-256 identity.
+  - A3: Handler pool reuse in `CardFlowTask` / `CardSelectTask` (same object identities across ticks, clean reset across `N` changes).
+  - B1: Synthetic & real layout accuracy for `N = 1..10` (explicitly covering **varied synthetic `N = 7, 8, 9, 10` overlapping cards** including `[210, 30, 241, 181, 253, 422, 72, 148, 81, 157]`!), lossless weak-sentinel admission (weak `0.55` slot at `N=6` right-inner sentinel or `N=5` center sentinel still detected!), incomplete-superset veto (`center1` with left or center card obscured returns `0` instead of `2` or `1`; `N=2` `CardSelectTask` rejects 5-card `center-1`; `frame-2024-06-25-21-09-59` returns `2` instead of `5`; `center-4` returns `1`), borderline L2 non-card rejection (`round-frame-*`, `frame-2024-10-04-20-38-20`), split-contour cost digit merge (`center-9`), glowing/obscured cost-orb fallback returning `cost=-1` while keeping all `N` card boxes and exact card recognition intact, `DirtyGate` artwork-change sensitivity (`center_art_crop`), and `DetectCenterCards` / `fake_database` mock compatibility (`test_stage2_correctness.py`, `test_pipeline.py`).
+  - B2: Unit tests verifying each of the 5 safety valves individually (geometry change, confusable-cluster member ALWAYS runs fresh L2, L1 cosine `< 0.996` invalidates, low `l2`/`margin` never caches, `>= 0.15 s` forces refresh, backward clock jump resets cache).
+- **Full Host Acceptance**:
+  - MSBuild Debug/Release x64, isolated `dotnet test -p:LumiTestBuild=true`, 4/4 Main/OB `--smoke-resources`, all Watcher Python test suites, 2x cold DB SHA-256 + `556/556` + `741/741` audit, Stage 1A `validate --all` (171 PASS) + `suite fast` (157 PASS / 0 FAIL / 0 XFAIL, incl. all 20 `center_cards`, 10 `digit`, 14 `round`), `suite all --benchmark` + `perf-compare`, full `BV19bCgzLEbo` (`19,578` frames) ON/OFF parity for both `dirty_roi_gating` and `stable_slot_l2_reuse`, 20/30/50 Hz cross-FPS invariance, and 300-sample 1080p/2K latency benchmarks vs Legacy BEFORE and Commit 1.

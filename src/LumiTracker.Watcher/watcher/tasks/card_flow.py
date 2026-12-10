@@ -5,34 +5,139 @@ from ..config import override
 from ..feature import CropBox, ActionCardHandler, CardName
 from ..feature import ExtractFeature_Digit_Binalized
 from ..stream_filter import CARD_FLOW_PROFILE, StreamFilter
+from ..cv_recognition import (
+    L1_SIZE, action_center_mask, extract_l1_labs_batch, safe_mask,
+    vector_from_lab, vectors_from_labs_batch,
+)
 
 from collections import deque, defaultdict
 import cv2
 import numpy as np
 
 class CenterCropTask(TaskBase):
-    DigitOffsets = [
-        (  0.0      ,  0.0      ), # 0
-        ( -0.083333 , -0.005464 ), # 1
-        (  0.0      ,  0.0      ), # 2
-        ( -0.007576 , -0.005495 ), # 3
-        ( -0.006536 , -0.005464 ), # 4
-        ( -0.007519 ,  0.0      ), # 5
-        (  0.0      , -0.010753 ), # 6
-        ( -0.007194 ,  0.0      ), # 7
-        ( -0.007042 , -0.005464 ), # 8
-        ( -0.007299 , -0.016304 ), # 9
-    ]
+    LAYOUT_SPAN_H = 4.90
+    L1_STRONG = 0.66
+    L1_FLOOR = 0.52
+    L1_MEAN_MIN = 0.74
 
     def __init__(self, frame_manager=None, ctx=None):
         super().__init__(frame_manager, ctx=ctx)
         self.center_crop   = None
         self.flow_anchor   = None
         self.KERNEL        = None
+        self.center_art_crop = None
+        self._last_l1_cache = None
+        self._active_layout_cache = None
+        self._l1_sims_stale = False
+        self._ClearSlotReuseCache()
+        self._handler_pool = [ActionCardHandler(ctx=self.ctx) for _ in range(10)]
+
+    def Reset(self):
+        self.InvalidateDirtyCache()
+        self._last_l1_cache = None
+        self._active_layout_cache = None
+        self._l1_sims_stale = False
+        self._ClearSlotReuseCache()
+
+    def _ClearSlotReuseCache(self):
+        self._slot_l2_cache = {}
+        self._slot_count = 0
+        self._slot_last_time = None
+
+    def _Handlers(self, bboxes):
+        while len(self._handler_pool) < len(bboxes):
+            self._handler_pool.append(ActionCardHandler(ctx=self.ctx))
+        handlers = self._handler_pool[:len(bboxes)]
+        for handler, bbox in zip(handlers, bboxes):
+            handler.OnResize(bbox)
+        return handlers
+
+    def _RecognizeCenterSlots(self, bboxes, costs, now):
+        num_bboxes = len(bboxes)
+        if self._slot_last_time is not None and now < self._slot_last_time:
+            self._ClearSlotReuseCache()
+        self._slot_last_time = now
+        handlers = self._Handlers(bboxes)
+        precomputed_l1 = self._ConsumePrecomputedL1(self.frame_buffer, bboxes)
+        recognizer = getattr(self.db, "recognizer", None)
+        can_cache = self.ctx.cfg.stable_slot_l2_reuse and precomputed_l1 is not None and recognizer is not None
+        if num_bboxes != self._slot_count or not can_cache:
+            self._slot_l2_cache.clear()
+        self._slot_count = num_bboxes
+        results = [None] * num_bboxes
+        fresh = []
+        for i, (bbox, handler) in enumerate(zip(bboxes, handlers)):
+            cached = self._slot_l2_cache.get(i) if can_cache else None
+            cur_l1 = None if precomputed_l1 is None or precomputed_l1[i] is None else precomputed_l1[i][0]
+            if cached is not None:
+                key, last_l1, timestamp, result, quality = cached
+                card_id, _, details = result
+                if (key == self._BoxKey(bbox) and card_id >= 0
+                        and card_id not in recognizer.member_clusters
+                        and cur_l1 is not None and cur_l1.shape == last_l1.shape
+                        and float(np.dot(cur_l1, last_l1)) >= 0.996
+                        and self._ReusableDetails(details)
+                        and 0.0 <= now - timestamp < 0.15):
+                    handler._ExtractRegion(self.frame_buffer)
+                    handler.quality, handler.details = quality, details
+                    results[i] = result
+                    if self.ctx.observer is not None:
+                        self.ctx.observer.OnCardUpdated(handler, self.frame_buffer, result)
+                    continue
+            fresh.append(i)
+        if fresh:
+            if self._l1_sims_stale and precomputed_l1 is not None and recognizer is not None:
+                # Stable cosine does not guarantee unchanged Top-5 ordering on fresh L2 paths.
+                for size, matrix in ((864, self._center_l1),
+                                     (1044, self.db.templates["action_l1"][:len(self._center_l1)])):
+                    slots = [i for i in fresh if precomputed_l1[i] is not None
+                             and precomputed_l1[i][0].size == size]
+                    if slots:
+                        rows = np.asarray([precomputed_l1[i][0] for i in slots]) @ matrix.T
+                        for i, row in zip(slots, rows):
+                            precomputed_l1[i] = (precomputed_l1[i][0], row)
+            fresh_results = ActionCardHandler.UpdateBatch(
+                [handlers[i] for i in fresh], self.frame_buffer, self.db,
+                observed_costs=[costs[i] for i in fresh],
+                precomputed_l1=None if precomputed_l1 is None else [precomputed_l1[i] for i in fresh])
+            for i, result in zip(fresh, fresh_results):
+                results[i] = result
+                self._slot_l2_cache.pop(i, None)
+                if (can_cache and precomputed_l1[i] is not None and result[0] >= 0
+                        and result[0] not in recognizer.member_clusters and self._ReusableDetails(result[2])):
+                    self._slot_l2_cache[i] = (self._BoxKey(bboxes[i]), precomputed_l1[i][0].copy(),
+                                               now, result, handlers[i].quality)
+        return handlers, results
+
+    @staticmethod
+    def _ReusableDetails(details):
+        if not isinstance(details, dict):
+            return False
+        values = [details.get("l2"), details.get("margin")]
+        if any(isinstance(value, (bool, np.bool_)) or not isinstance(value, (int, float, np.number))
+               or not np.isfinite(value) for value in values):
+            return False
+        return values[0] >= 0.85 and values[1] >= 0.10
+
+    @staticmethod
+    def _BoxKey(box):
+        return box.left, box.top, box.right, box.bottom
+
+    def _ConsumePrecomputedL1(self, frame_buffer, bboxes):
+        cached, self._last_l1_cache = self._last_l1_cache, None
+        if cached is None:
+            return None
+        frame, keys, vectors, sims = cached
+        if frame is not frame_buffer or keys != tuple(self._BoxKey(box) for box in bboxes):
+            return None
+        return list(zip(vectors, sims))
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
         self.InvalidateDirtyCache()
+        self._ClearSlotReuseCache()
+        self._active_layout_cache = None
+        self._l1_sims_stale = False
         box    = self.ctx.regions[ratio_type][ERegionType.Center]        # left, top, width, height
         left   = round(client_width  * box[0])
         top    = round(client_height * box[1])
@@ -47,40 +152,233 @@ class CenterCropTask(TaskBase):
         height = round(client_height * box[3])
         self.flow_anchor = CropBox(left, top, left + width, top + height)
 
+        self._last_l1_cache = None
+        recognizer = getattr(self.db, "recognizer", None)
+        self._center_l1 = getattr(recognizer, "action_center_l1", None)
+        if self._center_l1 is None and getattr(self.db, "templates", None):
+            count = len(self.db["actions"])
+            self._center_l1 = np.asarray([
+                vector_from_lab(cv2.resize(lab, L1_SIZE, interpolation=cv2.INTER_AREA), action_center_mask())
+                for lab in self.db.templates["action_l2"][:count]
+            ], dtype=np.float32)
+        self.center_art_crop = CropBox(self.center_crop.left, top, self.center_crop.right, top + height)
+        self._layout_boxes = {}
+        bounds = CropBox(0, 0, client_width, client_height)
+        for count in range(1, 11):
+            pitch = self.LAYOUT_SPAN_H * height / (count + 1)
+            boxes = []
+            for slot in range(count):
+                cx = client_width / 2.0 + (slot - (count - 1) / 2.0) * pitch
+                x = round(cx - width / 2.0)
+                box = CropBox(x, top, x + width, top + height)
+                if box.Inside(bounds):
+                    boxes.append(box)
+            self._layout_boxes[count] = boxes
+        self._sentinel_boxes = [self._layout_boxes[1][0]] if self._layout_boxes[1] else []
+        self._sentinel_counts = [1] if self._sentinel_boxes else []
+        for count in (2, 4, 6, 8, 10):
+            if len(self._layout_boxes[count]) == count:
+                self._sentinel_boxes.append(self._layout_boxes[count][count // 2])
+                self._sentinel_counts.append(count)
+
         size = (5, 3) if client_height < 800 else (7, 5)
         self.KERNEL = np.ones(size, np.uint8)
 
     def DetectCenterCards(self):
-        if self.CanSkip("center", self.center_crop):
+        self._last_l1_cache = None
+        self._l1_sims_stale = False
+        if not self.ctx.cfg.stable_slot_l2_reuse:
+            self._active_layout_cache = None
+            self._ClearSlotReuseCache()
+        if self.ctx.cfg.DEBUG:
+            self.bboxes = []
+            self.center_buffer = self.frame_buffer[
+                self.center_crop.top:self.center_crop.bottom, self.center_crop.left:self.center_crop.right]
+            self.gray = None
+            self.thresh = None
+        if self.CanSkip("center", self.center_art_crop):
+            self._active_layout_cache = None
             return [], []
         result = self._DetectCenterCards()
-        self.ObserveRegion("center", self.center_crop, not result[0])
+        self.ObserveRegion("center", self.center_art_crop, not result[0])
+        if self.ctx.cfg.DEBUG:
+            self.bboxes = result[0]
+        if result[0] and self.ctx.observer is not None:
+            self.ctx.observer.OnCenterCards(self, result)
         return result
 
     def DirtyRegions(self):
-        return [("center", self.center_crop)]
+        return [("center", self.center_art_crop)]
 
     def _DetectCenterCards(self):
-        center_buffer = self.frame_buffer[
-            self.center_crop.top  : self.center_crop.bottom, 
-            self.center_crop.left : self.center_crop.right
-        ]
-        if self.ctx.cfg.DEBUG:
-            self.center_buffer = center_buffer
+        now = self.ctx.clock.PerfCounter()
+        if self.ctx.cfg.stable_slot_l2_reuse and self._active_layout_cache is not None:
+            result = self._TryActiveLayout(now)
+            if result is not None:
+                return result
+        self._active_layout_cache = None
+        recognizer = getattr(self.db, "recognizer", None)
+        if self._center_l1 is None or not len(self._center_l1):
+            return [], []
+        matrix = self._center_l1
+        cache = {}
 
-        # Convert to grayscale
+        def evaluate(boxes):
+            pending = {self._BoxKey(box): box for box in boxes if self._BoxKey(box) not in cache}
+            if not pending:
+                return
+            labs = extract_l1_labs_batch([
+                self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in pending.values()])
+            vectors = vectors_from_labs_batch(labs, action_center_mask())
+            sims = vectors @ matrix.T
+            for key, lab, vector, row in zip(pending, labs, vectors, sims):
+                cache[key] = (lab, vector, row, float(np.max(row)))
+
+        def scores(boxes):
+            return np.asarray([cache[self._BoxKey(box)][3] for box in boxes])
+
+        def confirm(boxes):
+            if recognizer is None:
+                return len(boxes)
+            entries = [cache[self._BoxKey(box)] for box in boxes]
+            images = [self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in boxes]
+            results = self.db.RecognizeCards(images, ["action"] * len(boxes),
+                                             precomputed_l1=[(entry[1], entry[2]) for entry in entries])
+            return sum(result.card_id >= 0 for result in results)
+
+        evaluate(self._sentinel_boxes)
+        admitted = []
+        for count, box in zip(self._sentinel_counts, self._sentinel_boxes):
+            score = cache[self._BoxKey(box)][3]
+            candidates = (1, 3, 5, 7, 9) if count == 1 else (count,)
+            admitted.extend(n for n in candidates
+                            if score >= (self.L1_STRONG if n <= 4 else self.L1_FLOOR)
+                            and len(self._layout_boxes[n]) == n)
+        if not admitted:
+            return [], []
+        for edge in (0, -1):
+            evaluate([self._layout_boxes[n][edge] for n in admitted if n >= 3])
+            surviving = []
+            for n in admitted:
+                if n < 3:
+                    surviving.append(n)
+                    continue
+                layout = self._layout_boxes[n]
+                indices = (n // 2, 0) if edge == 0 else (n // 2, 0, n - 1)
+                values = scores([layout[i] for i in indices])
+                if (values[-1] >= (self.L1_STRONG if n <= 4 else self.L1_FLOOR)
+                        and np.count_nonzero(values < self.L1_STRONG) <= (n >= 5)):
+                    surviving.append(n)
+            admitted = surviving
+        evaluate([box for n in admitted for box in self._layout_boxes[n]])
+        valid = []
+        for count in admitted:
+            values = scores(self._layout_boxes[count])
+            mean = float(np.mean(values))
+            strong = int(np.count_nonzero(values >= self.L1_STRONG))
+            if (mean >= self.L1_MEAN_MIN and np.min(values) >= self.L1_FLOOR
+                    and strong >= count - (count >= 5)):
+                valid.append((float(np.maximum(0.0, values - 0.64).sum()), count, mean))
+        if not valid:
+            return [], []
+        _, count, mean = max(valid)
+        boxes = self._layout_boxes[count]
+        if mean < 0.84 and recognizer is not None and not confirm([boxes[int(np.argmax(scores(boxes)))]]):
+            return [], []
+        if count <= 4:
+            keys = {self._BoxKey(box) for box in boxes}
+            supersets = [(larger, self._layout_boxes[larger]) for larger in range(count + 1, 11)
+                         if (larger + 1) % (count + 1) == 0 and len(self._layout_boxes[larger]) == larger]
+
+            def strikes(layout):
+                return sum(cache[self._BoxKey(box)][3] < self.L1_STRONG for box in layout
+                           if self._BoxKey(box) in cache)
+
+            probes = []
+            for larger, layout in supersets:
+                sentinel = layout[larger // 2]
+                if (strikes(layout) < 2 and self._BoxKey(sentinel) in cache
+                        and cache[self._BoxKey(sentinel)][3] < self.L1_STRONG):
+                    probe = next((box for box in layout if self._BoxKey(box) not in cache), None)
+                    if probe is not None:
+                        probes.append(probe)
+            evaluate(probes)
+            for larger, extra_layout in supersets:
+                # Two weak slots make the M - 1 strong-slot requirement unreachable.
+                if strikes(extra_layout) >= 2:
+                    continue
+                evaluate(extra_layout)
+                values = scores(extra_layout)
+                if np.count_nonzero(values >= self.L1_STRONG) < larger - 1:
+                    continue
+                extras = [box for box, value in zip(extra_layout, values)
+                          if value >= self.L1_STRONG and self._BoxKey(box) not in keys]
+                if confirm(extras) + count >= larger - 1:
+                    return [], []
+
+        entries = [cache[self._BoxKey(box)] for box in boxes]
+        vectors = [entry[1] for entry in entries]
+        similarities = [entry[2] for entry in entries]
+        full_slots = list(range(count)) if count <= 8 else [count - 1]
+        full_vectors = vectors_from_labs_batch([entries[i][0] for i in full_slots], safe_mask("action", L1_SIZE))
+        full_sims = full_vectors @ self.db.templates["action_l1"][:len(matrix)].T
+        for i, vector, row in zip(full_slots, full_vectors, full_sims):
+            vectors[i], similarities[i] = vector, row
+        self._last_l1_cache = (self.frame_buffer, tuple(self._BoxKey(box) for box in boxes),
+                               vectors, similarities)
+        costs = [self._ReadCost(box) for box in boxes]
+        if self.ctx.cfg.stable_slot_l2_reuse:
+            self._active_layout_cache = (self.frame_buffer.shape[:2], count, boxes, costs,
+                                         np.asarray([entry[1] for entry in entries]), similarities,
+                                         self._SampleCenterArt(), now)
+        return boxes, costs
+
+    def _SampleCenterArt(self):
+        ys, xs = self.dirty_gate._Coordinates(self.center_art_crop, self.frame_buffer.shape)
+        return self.frame_buffer[ys, xs, :3].astype(np.int16)
+
+    def _TryActiveLayout(self, now):
+        shape, count, boxes, costs, previous, similarities, snapshot, timestamp = self._active_layout_cache
+        if shape != self.frame_buffer.shape[:2] or not 0.0 <= now - timestamp < 0.15:
+            return None
+        if count <= 4:
+            difference = np.abs(self._SampleCenterArt() - snapshot)
+            if (not difference.size or np.mean(difference) >= self.dirty_gate.threshold
+                    or np.max(np.mean(difference, axis=1)) >= self.dirty_gate.local_threshold):
+                return None
+        labs = extract_l1_labs_batch([
+            self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in boxes])
+        current = vectors_from_labs_batch(labs, action_center_mask())
+        if current.shape != previous.shape or not all(
+                float(np.dot(cur, prev)) >= 0.996 for cur, prev in zip(current, previous)):
+            return None
+        vectors = list(current)
+        full_slots = list(range(count)) if count <= 8 else [count - 1]
+        full_vectors = vectors_from_labs_batch([labs[i] for i in full_slots], safe_mask("action", L1_SIZE))
+        for i, vector in zip(full_slots, full_vectors):
+            vectors[i] = vector
+        self._last_l1_cache = (self.frame_buffer, tuple(self._BoxKey(box) for box in boxes),
+                               vectors, similarities)
+        self._l1_sims_stale = True
+        return boxes, costs
+
+    def _ReadCost(self, card_box):
+        cx_orb = card_box.left + self.flow_anchor.left
+        half_w = max(12, round(0.14 * self.flow_anchor.width))
+        crop_left = max(0, cx_orb - half_w)
+        crop_right = min(self.frame_buffer.shape[1], cx_orb + half_w)
+        center_buffer = self.frame_buffer[
+            self.center_crop.top:self.center_crop.bottom, crop_left:crop_right]
+        if not center_buffer.size:
+            return -1
         gray = cv2.cvtColor(center_buffer, cv2.COLOR_BGR2GRAY)
 
-        # Thresholding
         _, thresh = cv2.threshold(gray, 75, 255, cv2.THRESH_BINARY_INV)
 
-        # Close unconnected border
         thresh = cv2.morphologyEx(thresh, cv2.MORPH_CLOSE, self.KERNEL, iterations=1)
 
-        # Find contours
         contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
-        # Filter, get the possible bboxes of digits
         FILTER_H = self.center_crop.height * 0.5
         FILTER_W = FILTER_H * 2.0
         filtered_bboxes = []
@@ -90,13 +388,11 @@ class CenterCropTask(TaskBase):
                 continue
             filtered_bboxes.append(CropBox(x, y, x + w, y + h))
         if not filtered_bboxes:
-            return [], []
+            return -1
         
-        # sort the bboxes
         if len(filtered_bboxes) > 1:
             filtered_bboxes.sort(key=lambda box: box.left)
         
-        # Merge intersect bboxes
         def CanMerge(a, b):
             if a.right < b.left or a.bottom < b.top or a.top > b.bottom:
                 return False
@@ -115,12 +411,9 @@ class CenterCropTask(TaskBase):
                 current_bbox = bbox
         merged_bboxes.append(current_bbox)
 
-        # detect digits
         detected = []
         for bbox in merged_bboxes:
             content = gray[bbox.top:bbox.bottom, bbox.left:bbox.right]
-            # Find the threshold using the cdf of histogram
-            # this is actually a form of local histogram equalization
             hist = np.zeros((256,), dtype=np.float32)
             cv2.calcHist([content], [0], None, [256], [0, 256], hist=hist)
             hist_sum = hist.sum()
@@ -129,12 +422,9 @@ class CenterCropTask(TaskBase):
             hist /= hist_sum
             cdf = hist.cumsum()
             thres = min(np.searchsorted(cdf, 0.20), 255)
-            # self.ctx.LogDebug(thres=f"{thres}")
 
-            # Thresholding
             _, binary = cv2.threshold(content, thres, 255, cv2.THRESH_BINARY_INV)
 
-            # Get main content, crop margins
             white_y, white_x = np.where(binary == 255)
             if white_y.size == 0 or white_x.size == 0:
                 continue
@@ -145,102 +435,20 @@ class CenterCropTask(TaskBase):
             if bottom - top < FILTER_H or right - left >= FILTER_W:
                 continue
             binary  = binary[top:bottom, left:right]
-            # cv2.imshow("image", binary)
-            # cv2.waitKey(0)
 
-            # Extract feature
             feature = ExtractFeature_Digit_Binalized(binary, ctx=self.ctx)
             results, dists = self.db.SearchByFeature(feature, EAnnType.DIGITS)
-            # 10 ~ 19 is for card cost's digit, which is outlined
             digit = results[0]
             if digit < 10 or digit > 19 or dists[0] > self.ctx.cfg.strict_threshold:
                 digit = -1
             else:
                 digit -= 10
-                # self.ctx.LogDebug(digit=digit, results=results[:3], dists=dists[:3])
 
-            # Note: Currently, no card costs larger than 5
-            # Maybe there will be debuffs that add costs to cards in the future
-            if digit >= 0 and digit <= 6:
-                # Remove margin from bbox 
-                # Order is important here! bbox.width & bbox.height will be changed
-                # self.ctx.LogDebug(margin=f"{(left, top, bbox.width - right, bbox.height - bottom)}")
-                bbox.right  -= max(bbox.width  - right, 0)
-                bbox.bottom -= max(bbox.height - bottom, 0)
-                bbox.left   += max(left, 0)
-                bbox.top    += max(top, 0)
-                detected.append((digit, bbox))
+            if 0 <= digit <= 6:
+                digit_x = crop_left + bbox.left + (left + right) / 2.0
+                detected.append((abs(digit_x - cx_orb), digit))
 
-        bboxes = []
-        costs  = []
-        valid = self.ValidateDetectedBBoxes(detected, bboxes, costs)
-
-        if self.ctx.cfg.DEBUG:
-            # if costs:
-            #     self.ctx.LogDebug(info="[DetectCenterCards]", costs=costs)
-            self.thresh = thresh
-            self.bboxes = bboxes
-            self.gray = gray
-
-        if valid:
-            if self.ctx.observer is not None:
-                self.ctx.observer.OnCenterCards(self, (bboxes, costs))
-            return bboxes, costs
-        else:
-            return [], []
-
-    def ValidateDetectedBBoxes(self, detected, bboxes, costs):
-        """
-            Find card bboxes anchored by the digit's bbox.
-            Check if bboxes are valid by these conditions:
-            1. Must be center-aligned
-            2. Distance between each must be close to the same
-        """
-        if not detected:
-            return False
-
-        frame_width, frame_height = self.frame_buffer.shape[1], self.frame_buffer.shape[0]
-        frame_buffer_box = CropBox(0, 0, frame_width, frame_height)
-
-        average_x = 0
-        prev_digit_x = -1
-        ref_dist = -1
-        for cost, bbox in detected:
-            offset = CenterCropTask.DigitOffsets[cost]
-            dx = round(offset[0] * bbox.width)
-            digit_x = bbox.center_x - dx
-
-            bbox.left   = digit_x - self.flow_anchor.left + self.center_crop.left
-            bbox.top    = self.flow_anchor.top
-            bbox.right  = bbox.left + self.flow_anchor.width
-            bbox.bottom = bbox.top  + self.flow_anchor.height
-
-            # Note: Filter out the cards that intersect with the screen boundary.
-            # These cards can still be valid if the feature buffer region is within the screen.
-            # Currently, just skip them instead of regarding as invalid detection.
-            if not bbox.Inside(frame_buffer_box):
-                continue
-            
-            dist = -1 if (prev_digit_x == -1) else (digit_x - prev_digit_x)
-            if ref_dist != -1 and abs(dist - ref_dist) > 0.1 * ref_dist:
-                return False
-
-            bboxes.append(bbox)
-            costs.append(cost)
-            if ref_dist == -1 and dist != -1:
-                ref_dist = dist
-            average_x += bbox.center_x / frame_width
-            prev_digit_x = digit_x
-
-        if not bboxes:
-            return False
-
-        average_x /= len(bboxes)
-        # self.ctx.LogDebug(average_x=average_x, count=len(bboxes))
-        if average_x < 0.48 or average_x > 0.52:
-            return False
-        
-        return True
+        return min(detected)[1] if detected else -1
 
 class CardFlowTask(CenterCropTask):
     WAIT_TIME        = 1.2  # seconds
@@ -265,7 +473,7 @@ class CardFlowTask(CenterCropTask):
     
     @override
     def Reset(self):
-        self.InvalidateDirtyCache()
+        super().Reset()
         self.filter        = StreamFilter(ctx=self.ctx, null_val=0, **CARD_FLOW_PROFILE)
         self.card_recorder = {}
         self._last_detection_time = None
@@ -351,13 +559,7 @@ class CardFlowTask(CenterCropTask):
 
         invalid_count = 0
         valid_dists = []
-        handlers = []
-        for bbox in bboxes:
-            card_handler = ActionCardHandler(ctx=self.ctx)
-            card_handler.OnResize(bbox)
-            handlers.append(card_handler)
-        results = (ActionCardHandler.UpdateBatch(handlers, self.frame_buffer, self.db, observed_costs=costs)
-                   if handlers else [])
+        handlers, results = self._RecognizeCenterSlots(bboxes, costs, now)
         for i, (bbox, result) in enumerate(zip(bboxes, results)):
             card_id, dist, dists = result
 

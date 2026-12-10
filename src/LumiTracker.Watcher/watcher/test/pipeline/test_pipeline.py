@@ -24,7 +24,7 @@ from watcher.database import Database
 from watcher.enums import EActionCard, ECharacterCard, ECtrlType, ERatioType, ERegionType
 from watcher.feature import ActionCardHandler, CharacterCardHandler, CropBox, CardHandler, ImageHash
 from watcher.feature import ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit
-from watcher.cv_recognition import RecognitionResult, descriptor_metadata, extract_l1, extract_l2
+from watcher.cv_recognition import CardRecognizer, RecognitionResult, descriptor_metadata, extract_l1, extract_l2
 from watcher.engine.frame_manager import FrameManager
 
 
@@ -46,7 +46,11 @@ def fake_database():
     db.data = {"actions": [{}] * EActionCard.NumActions.value, "characters": [{}] * ECharacterCard.NumCharacters.value,
                "ctrls": ["0" * 25] * 4}
     db.SearchByFeature = lambda *args: ([0, 1, 2, 3], [99, 100, 100, 100])
-    db.RecognizeCards = lambda images, kinds, events=None, observed_costs=None: [
+    db.templates = {"action_l1": np.zeros((EActionCard.NumActions.value, 1044), np.float32),
+                    "action_l2": np.zeros((EActionCard.NumActions.value, 72, 48, 3), np.uint8),
+                    "digits_bits": np.zeros((20, 100), np.uint8)}
+    db.recognizer = CardRecognizer(db.data, db.templates)
+    db.RecognizeCards = lambda images, kinds, events=None, observed_costs=None, precomputed_l1=None: [
         RecognitionResult(-1, 100.0, 0.0, {"reason": "synthetic_negative"}) for _ in images]
     return db
 

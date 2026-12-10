@@ -301,19 +301,9 @@ class CropBox:
         return self.left >= other.left and self.top >= other.top and self.right <= other.right and self.bottom <= other.bottom
 
 def ExtractFeature_Control_Grayed(gray_image, ctx=None):
-    # binalize
-    _, gray_image = cv2.threshold(gray_image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    # cv2.imshow("image", gray_image)
-    # cv2.waitKey(0)
-
-    # to float buffer
-    gray_image = gray_image.astype(np.float32) / 255.0
-
     hash_size = GetHashSize(EAnnType.CTRLS, ctx=ctx)
-    feature = PHash_D(gray_image, hash_size=hash_size)
-    feature = feature.hash.flatten()
-
-    return feature
+    _, binary = cv2.threshold(gray_image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    return PHash_D(binary.astype(np.float32), hash_size=hash_size).hash.flatten()
 
 def ExtractFeature_Control(image, ctx=None):
     # to gray image
@@ -325,14 +315,9 @@ def ExtractFeature_Control_Single(image, ctx=None):
     return ExtractFeature_Control(image, ctx=ctx)
 
 def ExtractFeature_Digit_Binalized(binary, ctx=None):
-    # resize
-    binary = cv2.resize(binary, (160, 160), interpolation=cv2.INTER_LANCZOS4)
-
-    # to float buffer
-    binary = binary.astype(np.float32) / 255.0
-
     hash_size = GetHashSize(EAnnType.DIGITS, ctx=ctx)
-    feature = AHash(binary, hash_size=hash_size, mean=np.mean)
+    binary = cv2.resize(binary, (32, 32), interpolation=cv2.INTER_CUBIC)
+    feature = AHash(binary.astype(np.float32), hash_size=hash_size, mean=np.mean)
     feature = feature.hash.flatten()
 
     return feature
@@ -436,10 +421,11 @@ class CardHandler:
         return self.region_buffer
 
     @staticmethod
-    def UpdateBatch(handlers, frame_buffer, db, observed_costs=None):
+    def UpdateBatch(handlers, frame_buffer, db, observed_costs=None, precomputed_l1=None):
         images = [handler._ExtractRegion(frame_buffer) for handler in handlers]
+        options = {} if precomputed_l1 is None else {"precomputed_l1": precomputed_l1}
         results = db.RecognizeCards(images, [handler.kind for handler in handlers],
-                                    [handler.event for handler in handlers], observed_costs)
+                                    [handler.event for handler in handlers], observed_costs, **options)
         packed = []
         for handler, result in zip(handlers, results):
             handler.quality = result.quality

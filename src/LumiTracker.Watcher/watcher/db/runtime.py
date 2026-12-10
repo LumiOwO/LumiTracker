@@ -149,7 +149,7 @@ class CardDatabase(AnnIndexStore):
         self.data = data
         self.recognizer = CardRecognizer(data, self.templates, self.config)
 
-    def RecognizeCards(self, images, kinds, events=None, observed_costs=None):
+    def RecognizeCards(self, images, kinds, events=None, observed_costs=None, precomputed_l1=None):
         if self.recognizer is None:
             raise RuntimeError("Card database is not loaded")
-        return self.recognizer.RecognizeBatch(images, kinds, events, observed_costs)
+        return self.recognizer.RecognizeBatch(images, kinds, events, observed_costs, precomputed_l1)
