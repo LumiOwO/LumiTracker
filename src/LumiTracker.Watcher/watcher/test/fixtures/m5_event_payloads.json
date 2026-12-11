@@ -83,7 +83,8 @@
       ],
       "names": [
         "card:12"
-      ]
+      ],
+      "from_hand": true
     }
   },
   {
@@ -173,6 +174,20 @@
       "type": "Round",
       "info": "Found Round Text",
       "round": 3
+    }
+  },
+  {
+    "site": "tasks/elemental_tuning.py",
+    "index": 0,
+    "payload": {
+      "type": "MyDiscard",
+      "cards": [
+        10
+      ],
+      "names": [
+        "card:10"
+      ],
+      "reason": "tuned"
     }
   }
 ]

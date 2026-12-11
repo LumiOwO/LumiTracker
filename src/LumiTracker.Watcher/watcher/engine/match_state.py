@@ -13,6 +13,9 @@ class MatchState:
     round: int = 0
     my_card_back: np.ndarray = field(default_factory=lambda: np.zeros((0,)))
     op_card_back: np.ndarray = field(default_factory=lambda: np.zeros((0,)))
+    my_card_back_bgr: np.ndarray = field(default_factory=lambda: np.zeros((0,)))
+    op_card_back_bgr: np.ndarray = field(default_factory=lambda: np.zeros((0,)))
+    mid_match_join: bool = False
     op_characters: list = field(default_factory=lambda: [-1, -1, -1])
     turn: ETurn = ETurn.Null
     first_turn: ETurn = ETurn.Null

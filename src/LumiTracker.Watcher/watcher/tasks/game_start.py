@@ -6,6 +6,9 @@ from ..feature import CropBox, ExtractFeature_Control
 from ..image_io import SaveImage
 from ..stream_filter import StreamFilter, DEFAULT_PROFILE
 
+import cv2
+from ..text_cv import MatchControlBanner
+
 import numpy as np
 import logging
 import os
@@ -46,9 +49,13 @@ class GameStartTask(TaskBase):
             self.crop_box.left : self.crop_box.right
         ]
 
-        feature = ExtractFeature_Control(buffer, ctx=self.ctx)
-        ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
-        start = (dists[0] <= self.ctx.cfg.strict_threshold) and (ctrl_ids[0] == ECtrlType.GAME_START.value)
+        if "ctrls_strips" in getattr(self.db, "templates", {}):
+            identity, distance = MatchControlBanner(buffer, cv2.cvtColor(buffer, cv2.COLOR_BGR2GRAY), self.db.templates, [0])
+            start, dists = identity == 0, [distance]
+        else:
+            feature = ExtractFeature_Control(buffer, ctx=self.ctx)
+            ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
+            start = (dists[0] <= self.ctx.cfg.strict_threshold) and (ctrl_ids[0] == ECtrlType.GAME_START.value)
         self.ObserveRegion("main", self.crop_box, not start)
         # self.ctx.LogDebug(start=start, dists=dists[0])
         start = self.filter.Filter(start, dists[0])

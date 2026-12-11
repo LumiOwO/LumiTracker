@@ -73,7 +73,8 @@ class RuntimeTests(unittest.TestCase):
             db.Load()
             self.assertTrue(db.data["actions"])
             self.assertEqual(set(db.templates), {"action_l1", "action_l2", "char_l1", "char_ingame_l1",
-                                                 "char_l2", "ctrls_bits", "digits_bits"})
+                                                 "char_l2", "ctrls_bits", "digits_bits", "digits_glyphs",
+                                                 "ctrls_strips", "ctrls_meta", "turn_lab", "tuning_chevron"})
             db.Close()
             db.Close()
             self.assertFalse(db.templates)

@@ -41,7 +41,14 @@
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="9*" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
+            <Border Width="3" CornerRadius="1.5" HorizontalAlignment="Left"
+                    Background="{Binding AccentBrush}" Margin="0,2,0,2" />
+            <Border Grid.Column="2" CornerRadius="8" Background="#25ffffff" Padding="7,1" Margin="4,2,6,2">
+                <TextBlock Text="{Binding Count}" Foreground="{Binding AccentBrush}"
+                           FontSize="{Binding HeaderFontSize}" FontWeight="SemiBold" VerticalAlignment="Center" />
+            </Border>
             <ToggleButton
                 x:Name="Expander"
                 Grid.Column="0"
@@ -62,7 +69,7 @@
                 FontSize="{Binding HeaderFontSize, Mode=OneWay}"
                 >
                 <Run Text="{Binding Header, Mode=OneWay}"/>
-                <Run Text="{Binding Count, Mode=OneWay, StringFormat=({0})}"/>
+
             </TextBlock>
         </Grid>
 

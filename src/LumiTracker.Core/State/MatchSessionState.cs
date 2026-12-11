@@ -11,6 +11,13 @@ namespace LumiTracker.Core.State
         private readonly List<(bool Created, int[] Cards)> deckChanges = [];
         public CardCollection MyPlayed { get; } = new(ECardSortType.TimestampDescending);
         public CardCollection MyInDeck { get; } = new();
+        public CardCollection MyHand { get; } = new(ECardSortType.Default);
+        public CardCollection MyTuned { get; } = new(ECardSortType.TimestampDescending);
+        public CardCollection MyDiscarded { get; } = new(ECardSortType.TimestampDescending);
+        public int UnknownHandConsumed { get; private set; }
+        public int MyHandCount => Math.Max(0, MyHand.Count - UnknownHandConsumed);
+        public int UnknownDeckConsumed { get; private set; }
+        public int MyInDeckCount => Math.Max(0, MyInDeck.Count - UnknownDeckConsumed);
         public CardCollection OpPlayed { get; } = new(ECardSortType.TimestampDescending);
         public CardCollection TrackedCards { get; } = new(ECardSortType.TimestampDescending);
         public int Round { get; private set; }
@@ -32,6 +39,11 @@ namespace LumiTracker.Core.State
         public void Reset(bool started)
         {
             MyPlayed.Reset();
+            MyHand.Reset();
+            MyTuned.Reset();
+            MyDiscarded.Reset();
+            UnknownHandConsumed = 0;
+            UnknownDeckConsumed = 0;
             MyInDeck.Reset(started ? Enumerable.Repeat(-1, 30) : []);
             OpPlayed.Reset();
             TrackedCards.Reset();
@@ -51,6 +63,11 @@ namespace LumiTracker.Core.State
             {
                 case EGameEvent.GameStart:
                     Reset(true);
+                    if (message.Data.TryGetValue("mid_match", out var midMatch)
+                        && midMatch.Type == JTokenType.Boolean && midMatch.Value<bool>())
+                    {
+                        TrackingIncomplete = true;
+                    }
                     break;
                 case EGameEvent.GameOver:
                     Reset(false);
@@ -66,6 +83,7 @@ namespace LumiTracker.Core.State
                     break;
                 case EGameEvent.MyPlayed:
                     MyPlayed.Add(message.Data["card_id"].Value<int>());
+                    ConsumeFromHand([message.Data["card_id"].Value<int>()]);
                     break;
                 case EGameEvent.OpPlayed:
                     OpPlayed.Add(message.Data["card_id"].Value<int>());
@@ -73,14 +91,28 @@ namespace LumiTracker.Core.State
                 case EGameEvent.MyDrawn:
                     var drawn = Cards();
                     deckChanges.Add((false, drawn));
-                    MyInDeck.Remove(drawn);
+                    RemoveFromDeck(drawn);
                     TrackedCards.Remove(drawn.Where(tracked.Contains));
+                    MyHand.Add(drawn);
+                    break;
+                case EGameEvent.MyCreateHand:
+                    MyHand.Add(Cards());
+                    break;
+                case EGameEvent.MyDiscard:
+                    var discarded = Cards();
+                    string reason = message.Data.TryGetValue("reason", out var r) ? r.Value<string>() ?? "effect" : "effect";
+                    ConsumeFromHand(discarded);
+                    (string.Equals(reason, "tuned", StringComparison.OrdinalIgnoreCase) ? MyTuned : MyDiscarded).Add(discarded);
                     break;
                 case EGameEvent.MyCreateDeck:
                     var created = Cards();
                     deckChanges.Add((true, created));
                     MyInDeck.Add(created);
                     TrackedCards.Add(created.Where(tracked.Contains));
+                    if (message.Data.TryGetValue("from_hand", out var fromHand) && fromHand.Value<bool>())
+                    {
+                        ConsumeFromHand(created);
+                    }
                     break;
                 case EGameEvent.InitialDeck:
                     if (InitialDeckApplied)
@@ -97,6 +129,7 @@ namespace LumiTracker.Core.State
                         break;
                     }
                     MyInDeck.Reset(initial);
+                    UnknownDeckConsumed = 0;
                     foreach (var change in deckChanges)
                     {
                         if (change.Created)
@@ -105,11 +138,57 @@ namespace LumiTracker.Core.State
                         }
                         else
                         {
-                            MyInDeck.Remove(change.Cards);
+                            RemoveFromDeck(change.Cards);
                         }
                     }
                     InitialDeckApplied = true;
                     break;
+            }
+        }
+
+        private void RemoveFromDeck(IEnumerable<int> cards)
+        {
+            foreach (int card in cards)
+            {
+                if (card >= 0 || MyInDeck[-1] > 0)
+                {
+                    MyInDeck.Remove(card);
+                }
+                else if (MyInDeckCount > 0)
+                {
+                    UnknownDeckConsumed++;
+                    TrackingIncomplete = true;
+                }
+                if (UnknownDeckConsumed > 0 && MyInDeck.Count <= UnknownDeckConsumed)
+                {
+                    MyInDeck.Reset();
+                    UnknownDeckConsumed = 0;
+                }
+            }
+        }
+
+        public void ConsumeFromHand(IEnumerable<int> cards)
+        {
+            foreach (int card in cards)
+            {
+                if (card >= 0 || MyHand[-1] > 0)
+                {
+                    MyHand.Remove(card);
+                }
+                else if (MyHand.Count == 1 && UnknownHandConsumed == 0)
+                {
+                    MyHand.Remove(MyHand.Cards[0].Key);
+                }
+                else if (MyHandCount > 0)
+                {
+                    UnknownHandConsumed++;
+                    TrackingIncomplete = true;
+                }
+                if (UnknownHandConsumed > 0 && MyHand.Count <= UnknownHandConsumed)
+                {
+                    MyHand.Reset();
+                    UnknownHandConsumed = 0;
+                }
             }
         }
     }

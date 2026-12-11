@@ -1,6 +1,6 @@
 from .base import GameState, EGameState
 from ..config import override
-from ..enums import ERegionType
+from ..enums import ERegionType, ETurn
 import numpy as np
 
 class GameStateStartingHand(GameState):
@@ -28,7 +28,8 @@ class GameStateStartingHand(GameState):
     def Next(self):
         if not self.fm.game_started:
             state = EGameState.GameNotStarted
-        elif (self.fm.round > 0) or (self.fm.my_card_back.size > 0 and self.fm.op_card_back.size > 0):
+        elif (self.fm.round > 0) or (self.fm.my_card_back.size > 0
+                                   and (self.fm.op_card_back.size > 0 or self.fm.turn != ETurn.Null)):
             state = EGameState.ActionPhase
         else:
             state = self.GetState()
@@ -43,4 +44,7 @@ class GameStateStartingHand(GameState):
     @override
     def OnExit(self, to_state):
         if to_state == EGameState.ActionPhase:
-            self.task_registry.StartingHand.Flush()
+            if self.fm.round > 1 and all(card == -1 for card in self.task_registry.StartingHand.cards):
+                self.task_registry.StartingHand.Reset()
+            else:
+                self.task_registry.StartingHand.Flush()

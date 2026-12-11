@@ -177,7 +177,7 @@ class CardScriptTests(unittest.TestCase):
         batch = {
             "version": "v7.9", "game_version": "7.9",
             **{name: read_csv(self.updates / f"{name}.csv") for name in ("characters", "actions", "tokens")},
-            "token_candidates": [{"zh-HANS": "Deferred", "decision": "pending"}],
+            "token_candidates": [{"zh-HANS": "Deferred", "decision": "defer"}],
             "patches": [{"accepted": False, "new_value": "keep edit"}],
             "artifacts_plan": {}, "share_codes": {"input_codes": ["draft code"]},
             "announcement": {"title": "draft announcement"}, "changelog_draft": "draft changelog",
@@ -369,7 +369,7 @@ class CardScriptTests(unittest.TestCase):
         before = snapshot(self.root)
         result = self.RunUpdater()
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Duplicate share_id", result.stderr)
+        self.assertIn("share_id '3' 与现有卡库冲突", result.stderr)
         self.assertEqual(snapshot(self.root), before)
 
     def TestOptionalTokensAndMissingSnapshotColumn(self):
@@ -608,14 +608,14 @@ class CardScriptTests(unittest.TestCase):
         gap_batch = json.loads(json.dumps(base_batch))
         gap_batch["actions"][0]["share_id"] = "4"
         batch_mod.save_batch(self.updates, gap_batch)
-        with self.assertRaisesRegex(ValueError, "starting at 3"):
+        with self.assertRaisesRegex(ValueError, "从 3 起严格连续"):
             updater.plan_update(self.cards, self.updates)
 
         # 3. Invalid patch cost / mixed cost with Same / zh-HANS rename / post-patch enum collision all fail pre-flight.
         bad_patches = [
-            ({"card_kind": "action", "internal_id": 0, "field": "cost", "new_value": "abc", "accepted": True}, "invalid cost"),
-            ({"card_kind": "action", "internal_id": 0, "field": "zh-HANS", "new_value": "Renamed", "accepted": True}, "not supported"),
-            ({"card_kind": "action", "internal_id": 0, "field": "en-US", "new_value": "Old Token", "accepted": True}, "Duplicate action enum"),
+            ({"card_kind": "action", "internal_id": 0, "field": "cost", "new_value": "abc", "accepted": True}, "费用"),
+            ({"card_kind": "action", "internal_id": 0, "field": "zh-HANS", "new_value": "Renamed", "accepted": True}, "不支持"),
+            ({"card_kind": "action", "internal_id": 0, "field": "en-US", "new_value": "Old Token", "accepted": True}, "英文枚举标识符校验冲突"),
         ]
         for patch, regex in bad_patches:
             b = json.loads(json.dumps(base_batch))
@@ -631,7 +631,7 @@ class CardScriptTests(unittest.TestCase):
                 rc = cards_cli.main(["apply", "v7.9", "--cards-dir", str(self.cards), "--updates-dir", str(self.updates), "--json"])
         self.assertEqual(rc, 1)
         self.assertTrue((self.updates / updater.ROLLBACK_DIR_NAME / updater.ROLLBACK_MANIFEST_NAME).is_file())
-        with self.assertRaisesRegex(ValueError, "rollback"):
+        with self.assertRaisesRegex(ValueError, "撤销写入"):
             updater.reset_batch_draft(self.updates)
 
         # 5. Rollback deletes stale qq_doc_paste.json and qq_doc_sync.md.
@@ -730,11 +730,11 @@ class CardScriptTests(unittest.TestCase):
 
         # 4. [B-03] Required-field pre-flight validation rejects blank patches and blank batch_json en-US/element/cost.
         bad_cases = [
-            ({**base_batch, "patches": [{"card_kind": "action", "internal_id": 0, "field": "cost", "new_value": "", "accepted": True}]}, "cannot be blank"),
-            ({**base_batch, "actions": [{**base_batch["actions"][0], "en-US": ""}]}, "'en-US' is blank"),
-            ({**base_batch, "actions": [{**base_batch["actions"][0], "element": ""}]}, "'element' is blank"),
-            ({**base_batch, "actions": [{**base_batch["actions"][0], "cost": ""}]}, "'cost' is blank"),
-            ({**base_batch, "tokens": [{"zh-HANS": "空英衍生", "en-US": "", "type": "Token", "element": "Same", "cost": "1", "icon_name": "artifact"}]}, "'en-US' is blank"),
+            ({**base_batch, "patches": [{"card_kind": "action", "internal_id": 0, "field": "cost", "new_value": "", "accepted": True}]}, "不能为空"),
+            ({**base_batch, "actions": [{**base_batch["actions"][0], "en-US": ""}]}, "'en-US' 不能为空"),
+            ({**base_batch, "actions": [{**base_batch["actions"][0], "element": ""}]}, "element 不能为空"),
+            ({**base_batch, "actions": [{**base_batch["actions"][0], "cost": ""}]}, "cost 不能为空"),
+            ({**base_batch, "tokens": [{"zh-HANS": "空英衍生", "en-US": "", "type": "Token", "element": "Same", "cost": "1", "icon_name": "artifact"}]}, "'en-US' 不能为空"),
         ]
         for payload, regex in bad_cases:
             batch_mod.save_batch(self.updates, payload)

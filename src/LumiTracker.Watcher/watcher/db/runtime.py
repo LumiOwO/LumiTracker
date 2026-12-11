@@ -8,6 +8,7 @@ import numpy as np
 from ..config import cfg
 from ..cv_recognition import CardRecognizer, DESCRIPTOR_VERSION, L1_SIZE, L2_SIZE, safe_mask
 from ..enums import EAnnType
+from ..text_cv import V2_ARRAYS
 
 
 class ExactIndex:
@@ -70,8 +71,13 @@ class AnnIndexStore:
             "char_l2": (np.uint8, (L2_SIZE[1], L2_SIZE[0], 3)),
             "ctrls_bits": (np.uint8, (100,)), "digits_bits": (np.uint8, (100,)),
         }
-        if set(templates) != set(expected):
-            raise ValueError("Template archive must contain the seven CV arrays")
+        if set(templates) != set(expected) | set(V2_ARRAYS):
+            raise ValueError("Template archive must contain the twelve v2 CV arrays")
+        for name, (dtype, shape) in V2_ARRAYS.items():
+            array = templates[name]
+            if array.dtype != dtype or array.shape != shape or not np.isfinite(array).all():
+                raise ValueError("Invalid template array: " + name)
+            array.setflags(write=False)
         for name, (dtype, shape) in expected.items():
             array = templates[name]
             if array.dtype != dtype or array.ndim != len(shape) + 1 or array.shape[1:] != shape or not np.isfinite(array).all():

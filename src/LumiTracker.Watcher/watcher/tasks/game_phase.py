@@ -4,7 +4,8 @@ from ..enums import EAnnType, ECtrlType, EGamePhase, ERegionType
 from ..config import override
 from ..feature import CropBox, ExtractFeature_Control_Grayed
 from ..image_io import SaveImage
-from ..stream_filter import DEFAULT_PROFILE, StreamFilter
+from ..stream_filter import PHASE_PROFILE, StreamFilter
+from ..text_cv import MatchControlBanner, PHASE_ACTION_IDS
 
 import numpy as np
 import cv2
@@ -19,7 +20,7 @@ class GamePhaseTask(TaskBase):
     @override
     def Reset(self):
         self.InvalidateDirtyCache()
-        self.filter = StreamFilter(ctx=self.ctx, null_val=EGamePhase.Null, **DEFAULT_PROFILE)
+        self.filter = StreamFilter(ctx=self.ctx, null_val=EGamePhase.Null, **PHASE_PROFILE)
 
     @override
     def OnResize(self, client_width, client_height, ratio_type):
@@ -55,6 +56,10 @@ class GamePhaseTask(TaskBase):
         # self.buffer = buffer
 
         gray = cv2.cvtColor(buffer, cv2.COLOR_BGRA2GRAY)
+
+        if "ctrls_strips" in getattr(self.db, "templates", {}):
+            identity, distance = MatchControlBanner(buffer, gray, self.db.templates, PHASE_ACTION_IDS)
+            return (EGamePhase.Action if identity >= 0 else EGamePhase.Null), distance
 
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 

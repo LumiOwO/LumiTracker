@@ -6,6 +6,21 @@ namespace LumiTracker.Controls
 {
     public partial class DeckWindowExpandableHeader : UserControl
     {
+        public static readonly DependencyProperty AccentBrushProperty = DependencyProperty.Register(
+            nameof(AccentBrush), typeof(Brush), typeof(DeckWindowExpandableHeader), new PropertyMetadata(Brushes.SlateGray));
+
+        public Brush AccentBrush
+        {
+            get
+            {
+                return (Brush)GetValue(AccentBrushProperty);
+            }
+            set
+            {
+                SetValue(AccentBrushProperty, value);
+            }
+        }
+
         public static readonly DependencyProperty IsExpandedProperty = DependencyProperty.Register(
             "IsExpanded", typeof(bool), typeof(DeckWindowExpandableHeader), new PropertyMetadata(false));
 

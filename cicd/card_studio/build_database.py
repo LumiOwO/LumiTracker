@@ -38,6 +38,7 @@ from watcher.feature import (
     ImageHash,
 )
 from watcher.image_io import LoadImage, SaveImage
+from watcher.text_cv import ExtractDigitGlyph, ExtractControlStrip, MakeSyntheticChevron, normalize
 
 
 def check_write(path, allow_shared_write=False):
@@ -235,13 +236,14 @@ class DatabaseUpdateContext:
 
 
 class DatabaseBuilder:
-    def __init__(self, cards_dir, assets_dir, repo_root, allow_shared_write=False):
+    def __init__(self, cards_dir, assets_dir, repo_root, allow_shared_write=False, font_path=None):
         self.cfg = LoadConfig()
         self.cfg.cards_dir = str(Path(cards_dir).resolve())
         self.cfg.assets_dir = str(Path(assets_dir).resolve())
         self.cfg.database_dir = str(Path(assets_dir).resolve() / "database")
         self.repo_root = Path(repo_root).resolve()
         self.allow_shared_write = allow_shared_write
+        self.font_path = font_path
         self.data = {}
         self.templates = {}
         self.ctx = SimpleNamespace(cfg=self.cfg, observer=None)
@@ -269,6 +271,7 @@ class DatabaseBuilder:
 
         n_controls = ECtrlType.NUM_CTRLS_ANN.value
         features = [None] * n_controls
+        strips, metadata = [], []
 
         controls_dir = os.path.join(self.cfg.cards_dir, "controls")
         for i in range(n_controls):
@@ -276,8 +279,25 @@ class DatabaseBuilder:
             image = LoadImage(os.path.join(controls_dir, f"control_{name}.png"))
             feature = ExtractFeature_Control(image, ctx=self.ctx)
             features[i] = feature
+            strip, meta = ExtractControlStrip(image)
+            strips.append(strip)
+            metadata.append(meta)
 
         self.templates["ctrls_bits"] = np.asarray(features, dtype=np.uint8)
+        self.templates["ctrls_strips"] = np.asarray(strips, dtype=np.float32)
+        self.templates["ctrls_meta"] = np.asarray(metadata, dtype=np.float32)
+        self.templates["turn_lab"] = np.asarray([
+            cv2.cvtColor(cv2.resize(LoadImage(os.path.join(controls_dir, f"control_{name}.png"))[:, :, :3],
+                                   (16, 16), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)
+            for name in ("my_turn", "op_turn")], dtype=np.uint8)
+        chevron_path = Path(controls_dir) / "control_tuning_chevron.png"
+        self.data["tuning_chevron_synthetic"] = not chevron_path.is_file()
+        if chevron_path.is_file():
+            image = LoadImage(str(chevron_path))
+            gray = image if image.ndim == 2 else cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
+            self.templates["tuning_chevron"] = normalize(cv2.resize(gray, (24, 24), interpolation=cv2.INTER_AREA))
+        else:
+            self.templates["tuning_chevron"] = MakeSyntheticChevron()
 
         print(f"Loaded {n_controls} images from {controls_dir}")
 
@@ -599,11 +619,24 @@ class DatabaseBuilder:
 
         # Digits
         digit_hashs = [None] * 20
+        glyphs = []
+        font = None
+        if self.font_path is not None:
+            from PIL import Image, ImageDraw, ImageFont
+            font = ImageFont.truetype(str(self.font_path), 48)
         for i in range(20):
             image = LoadImage(os.path.join(self.cfg.cards_dir, "digits", f"{i}.png"))
+            if font is not None:
+                canvas = Image.new("L", (96, 96))
+                ImageDraw.Draw(canvas).text((16, 8), str(i % 10), font=font, fill=255 if i < 10 else 0,
+                                           stroke_width=0 if i < 10 else 2, stroke_fill=255)
+                image = np.asarray(canvas)
+            _, binary = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            glyphs.append(ExtractDigitGlyph(binary))
             image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGRA)
             digit_hashs[i] = ExtractFeature_Digit(image, ctx=self.ctx)
         self.templates["digits_bits"] = np.asarray(digit_hashs, dtype=np.uint8)
+        self.templates["digits_glyphs"] = np.asarray(glyphs, dtype=np.float32)
         if self.cfg.DEBUG:
             self.CheckHashDistances("digits", digit_hashs, name_func=lambda i: "")
 
@@ -664,12 +697,13 @@ def main(argv=None):
     parser.add_argument("--cards-dir", default="./cards")
     parser.add_argument("--assets-dir", default="./assets")
     parser.add_argument("--repo-root", default=str(SOURCE_ROOT))
+    parser.add_argument("--font-path", type=Path)
     parser.add_argument("--images", action="store_true")
     parser.add_argument("--allow-shared-write", action="store_true")
     args = parser.parse_args(argv)
     ctx = DatabaseUpdateContext()
     ctx.save_image_assets = args.images or args.legacy_image == "image"
-    builder = DatabaseBuilder(args.cards_dir, args.assets_dir, args.repo_root, args.allow_shared_write)
+    builder = DatabaseBuilder(args.cards_dir, args.assets_dir, args.repo_root, args.allow_shared_write, args.font_path)
     try:
         builder._Update(ctx)
     finally:

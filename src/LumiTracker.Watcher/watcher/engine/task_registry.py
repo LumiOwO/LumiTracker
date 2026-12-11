@@ -1,4 +1,5 @@
 from ..tasks import *
+from ..tasks.elemental_tuning import ElementalTuningTask
 
 class TaskRegistry:
     def __init__(self, frame_manager):
@@ -12,9 +13,10 @@ class TaskRegistry:
         self.GamePhase     = GamePhaseTask(frame_manager)
         self.CardBack      = CardBackTask(frame_manager)
         self.AllCharacters = AllCharactersTask(frame_manager)
+        self.ElementalTuning = ElementalTuningTask(frame_manager)
 
         self.NatureAndWisdom_Draw   = CardSelectTask(frame_manager, 1)
-        self.NatureAndWisdom_Count  = CardFlowTask(frame_manager, need_deck=False, need_dump=False)
+        self.NatureAndWisdom_Count  = CardFlowTask(frame_manager, need_deck=False, need_dump=False, respect_board_guard=False)
         self.NatureAndWisdom_Select = CardSelectTask(frame_manager)
 
     def ForEach(self, func):

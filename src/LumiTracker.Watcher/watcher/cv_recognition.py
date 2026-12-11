@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 
-DESCRIPTOR_VERSION = 1
+DESCRIPTOR_VERSION = 2
 L1_SIZE = (16, 24)
 L2_SIZE = (48, 72)
 SHIFT_RADIUS = 4

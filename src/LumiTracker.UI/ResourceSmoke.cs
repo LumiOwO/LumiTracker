@@ -9,6 +9,7 @@ using Newtonsoft.Json.Linq;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using System.Collections.Specialized;
+using System.Windows.Media;
 
 namespace LumiTracker.UI
 {
@@ -61,10 +62,10 @@ namespace LumiTracker.UI
             await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
 
             Assert(model.GameStarted && model.Round == 2, "Overlay event ordering failed.");
-            Assert(model.MyCards[1].Count == 31 && !model.MyCards[1].Data.ContainsKey(-1), "Late initial deck lost prior changes.");
+            Assert(model.MyInDeckList.Count == 31 && !model.MyInDeckList.Data.ContainsKey(-1), "Late initial deck lost prior changes.");
             Assert(model.TrackedCards.Count == 1 && model.TrackedCards.Data.ContainsKey(tracked)
                 && !model.TrackedCards.Data.ContainsKey(ordinary), "Tracked card filtering failed.");
-            Assert(model.MyCards[0].Data[ordinary].Count == 1, "Played card notification failed.");
+            Assert(model.MyPlayedList.Data[ordinary].Count == 1, "Played card notification failed.");
             Assert(keepZero.Count == 0 && keepZero.Data[ordinary].Count == 0 && keepZero.Data[ordinary].Opacity == 0.3,
                 "Zero-count card presentation failed.");
             Assert(chronological.View[0].Key == tracked, "Timestamp sorting failed.");
@@ -85,10 +86,77 @@ namespace LumiTracker.UI
             Assert(ReferenceEquals(originalView, chronological.View) && chronological.View.Count == 0,
                 "Match reset replaced the observable view.");
 
+            Assert(model.MyCards.SequenceEqual([model.MyHandList, model.MyInDeckList, model.MyPlayedList,
+                model.MyTunedList, model.MyDiscardedList]), "Overlay zone order failed.");
+            Assert(model.MyHandList.IsExpanded && !model.MyTunedList.IsExpanded && !model.MyDiscardedList.IsExpanded,
+                "Zone expansion defaults failed.");
+            var tab = new DeckWindowCardListTab
+            {
+                ViewModel = model, CardLists = model.MyCards, WindowHeight = 900, WindowWidth = 300,
+            };
+            tab.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+            void ArrangeTab()
+            {
+                tab.Measure(new Size(300, 700));
+                tab.Arrange(new Rect(0, 0, 300, 700));
+                tab.UpdateLayout();
+            }
+            double ZoneHeight(CardList zone) => VisualChildren<ListView>(tab)
+                .First(view => ReferenceEquals(view.ItemsSource, zone.View)).ActualHeight;
+            ArrangeTab();
+            double emptyHeight = ZoneHeight(model.MyHandList);
+            int beforeTouch = tab.NumberToTouch;
+            coordinator.Process(Cards(EGameEvent.MyCreateHand, [ordinary, tracked]));
+            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            ArrangeTab();
+            Assert(tab.NumberToTouch != beforeTouch && ZoneHeight(model.MyHandList) > emptyHeight,
+                "Empty hand did not refresh arranged layout.");
+            var tuned = Cards(EGameEvent.MyDiscard, [ordinary]);
+            tuned.Data["reason"] = "tuned";
+            coordinator.Process(tuned);
+            coordinator.Process(Cards(EGameEvent.MyDiscard, [tracked]));
+            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert(model.MyTunedList.IsExpanded && model.MyDiscardedList.IsExpanded, "Consumed zones did not auto-expand.");
+            model.MyTunedList.IsExpanded = false;
+            coordinator.Process(tuned);
+            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            Assert(!model.MyTunedList.IsExpanded, "Auto-expand ignored the one-shot latch.");
+
+            coordinator.Process(new GameEventMessage { Event = EGameEvent.GameStart });
+            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            ArrangeTab();
+            double unknownHeight = ZoneHeight(model.MyInDeckList);
+            beforeTouch = tab.NumberToTouch;
+            coordinator.Process(Cards(EGameEvent.InitialDeck, Enumerable.Range(0, 15).SelectMany(id => new[] { id, id }).ToArray()));
+            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
+            ArrangeTab();
+            Assert(model.MyInDeckList.Count == 30 && model.MyInDeckList.View.Count == 15
+                && tab.NumberToTouch != beforeTouch && ZoneHeight(model.MyInDeckList) > unknownHeight,
+                "Same-total-count initial deck did not refresh arranged layout.");
+            tab.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+
             await Task.Run(() => coordinator.Process(new GameEventMessage { Event = EGameEvent.GameOver }));
             await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             Assert(!model.GameStarted && model.MyCards.All(list => list.Count == 0)
                 && model.TrackedCards.Count == 0, "Overlay reset failed.");
+            Assert(!model.MyTunedList.IsExpanded && !model.MyDiscardedList.IsExpanded,
+                "Consumed zone defaults were not restored.");
+        }
+
+        private static IEnumerable<T> VisualChildren<T>(DependencyObject parent) where T : DependencyObject
+        {
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+            {
+                var child = VisualTreeHelper.GetChild(parent, i);
+                if (child is T match)
+                {
+                    yield return match;
+                }
+                foreach (var descendant in VisualChildren<T>(child))
+                {
+                    yield return descendant;
+                }
+            }
         }
 
         private static GameEventMessage Cards(EGameEvent type, int[] cards) => new()

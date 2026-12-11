@@ -1,6 +1,6 @@
 from .base import GameState, EGameState
 from ..config import override
-from ..enums import EGamePhase
+from ..enums import EGamePhase, ETurn
 from ..feature import CardName
 
 import enum
@@ -41,6 +41,7 @@ class GameStateNatureAndWisdom(GameState):
             self.task_registry.GameStart,
             self.task_registry.GameOver,
             self.task_registry.GamePhase,
+            self.task_registry.Round,
             ]
         if self.stage == self.EStage.Draw:
             tasks.append(self.task_registry.NatureAndWisdom_Draw)
@@ -55,13 +56,28 @@ class GameStateNatureAndWisdom(GameState):
 
     @override
     def Next(self):
+        now = self.ctx.clock.PerfCounter()
+        if self._last_t is not None and now < self._last_t:
+            self._last_progress_t = now
+            self._turn_since = None
+        self._last_t = now
         if not self.fm.game_started:
-            state = EGameState.GameNotStarted
-        elif self.task_registry.GamePhase.phase_signal == EGamePhase.Action:
-            state = EGameState.ActionPhase
+            return EGameState.GameNotStarted
+        if (self.task_registry.GamePhase.phase_signal == EGamePhase.Action
+                or self.fm.round > self._enter_round):
+            return EGameState.ActionPhase
+        if self.stage == self.EStage.Select and self.task_registry.Round.raw_turn != ETurn.Null:
+            if self._turn_since is None:
+                self._turn_since = now
+            elif now - self._turn_since >= 0.25:
+                return EGameState.ActionPhase
         else:
-            state = self.GetState()
-        return state
+            self._turn_since = None
+        if now - self._last_progress_t >= 25.0:
+            self._forced_exit = True
+            self.ctx.LogWarning(info="nature_and_wisdom_watchdog")
+            return EGameState.ActionPhase
+        return self.GetState()
 
     @override
     def OnEnter(self, from_state):
@@ -71,9 +87,20 @@ class GameStateNatureAndWisdom(GameState):
     @override
     def OnExit(self, to_state):
         if to_state == EGameState.ActionPhase:
-            self.task_registry.NatureAndWisdom_Select.Flush()
+            if self._forced_exit:
+                self.task_registry.NatureAndWisdom_Select.Reset()
+            else:
+                self.task_registry.NatureAndWisdom_Select.Flush()
 
     def Reset(self):
+        self._enter_round = self.fm.round
+        self._last_progress_t = self.ctx.clock.PerfCounter()
+        self._last_t = self._last_progress_t
+        self._turn_since = None
+        self._count_since = None
+        self._count_cards = None
+        self._select_cards = None
+        self._forced_exit = False
         self.stage       = self.EStage.Draw
         self.drawn_card  = -1
         self.drawn_end_t = None
@@ -95,11 +122,12 @@ class GameStateNatureAndWisdom(GameState):
             self.drawn_end_t = self.ctx.clock.PerfCounter()
             return
         # wait for the drawn card to leave the center region
-        WAIT_TIME = 1.2 # seconds
+        WAIT_TIME = 0.15
         if self.ctx.clock.PerfCounter() - self.drawn_end_t < WAIT_TIME:
             return
 
         # To next stage
+        self._last_progress_t = self.ctx.clock.PerfCounter()
         self.stage = self.EStage.Count
         self.task_registry.NatureAndWisdom_Count.Reset()
         self.ctx.LogDebug(
@@ -111,14 +139,21 @@ class GameStateNatureAndWisdom(GameState):
         task = self.task_registry.NatureAndWisdom_Count
         num_cards = task.signaled_num_cards
         if num_cards <= 0:
+            self._count_cards, self._count_since = None, None
             return
 
         cards, valid = task.GetRecordedCards(num_cards)
         if not valid:
+            self._count_cards, self._count_since = None, None
             return
-        # ENSURE: drawn_card is in this list
+        now = self.ctx.clock.PerfCounter()
+        if cards != self._count_cards:
+            self._count_cards, self._count_since = list(cards), now
         if self.drawn_card not in cards:
-            return
+            if now - self._count_since < 0.25:
+                return
+            self.ctx.LogWarning(info="nature_and_wisdom_draw_mismatch", drawn=self.drawn_card)
+        self._last_progress_t = now
 
         # To next stage
         self.num_select = num_cards
@@ -132,4 +167,7 @@ class GameStateNatureAndWisdom(GameState):
             )
 
     def HandleSelectStage(self):
-        pass
+        cards = self.task_registry.NatureAndWisdom_Select.cards
+        if cards != self._select_cards:
+            self._select_cards = list(cards)
+            self._last_progress_t = self.ctx.clock.PerfCounter()

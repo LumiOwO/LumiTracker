@@ -7,30 +7,20 @@ from .config import cfg
 
 
 DEFAULT_PROFILE = {
-    "window_time": 1.00,
-    "confirm_time": 0.45,
-    "max_dt": 0.10,
-    "strict_weight": 1.25,
-    "min_frames": 3,
-    "leave_time": 0.25,
+    "window_time": 0.80, "confirm_time": 0.24, "max_dt": 0.10,
+    "strict_weight": 1.35, "min_frames": 2, "leave_time": 0.25,
     "allow_preempt_distinct": False,
 }
-CARD_PLAYED_PROFILE = {**DEFAULT_PROFILE, "confirm_time": 0.40, "allow_preempt_distinct": True}
-CARD_FLOW_PROFILE = {**DEFAULT_PROFILE, "confirm_time": 0.40}
-ROUND_PROFILE = {**DEFAULT_PROFILE, "leave_time": 0.75}
-FAST_PROFILE = {
-    **DEFAULT_PROFILE,
-    "window_time": 0.40,
-    "confirm_time": 0.16,
-    "strict_weight": 1.35,
-    "min_frames": 2,
-}
+CARD_PLAYED_PROFILE = {**DEFAULT_PROFILE, "window_time": 0.60, "confirm_time": 0.10,
+                       "leave_time": 0.15, "allow_preempt_distinct": True}
+CARD_FLOW_PROFILE = {**DEFAULT_PROFILE, "window_time": 0.60, "confirm_time": 0.075, "leave_time": 0.12}
+PHASE_PROFILE = {**DEFAULT_PROFILE, "window_time": 0.50, "confirm_time": 0.12, "leave_time": 0.20}
+TURN_PROFILE = {**DEFAULT_PROFILE, "window_time": 0.50, "confirm_time": 0.12, "leave_time": 0.15}
+ROUND_PROFILE = {**DEFAULT_PROFILE, "confirm_time": 0.22, "leave_time": 0.60}
+FAST_PROFILE = {**DEFAULT_PROFILE, "window_time": 0.40, "confirm_time": 0.10, "leave_time": 0.15}
 CHAR_IN_GAME_FALLBACK_PROFILE = {
-    **DEFAULT_PROFILE,
-    "window_time": 1.60,
-    "confirm_time": 0.50,
-    "max_dt": 0.25,
-    "leave_time": 0.40,
+    **DEFAULT_PROFILE, "window_time": 1.60, "confirm_time": 0.50,
+    "max_dt": 0.25, "min_frames": 3, "strict_weight": 1.25, "leave_time": 0.40,
 }
 
 

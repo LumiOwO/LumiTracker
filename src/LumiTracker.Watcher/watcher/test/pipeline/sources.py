@@ -2,10 +2,28 @@
 
 import math
 import time
+import json
+import shutil
+import subprocess
+from pathlib import Path
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 
 from .config import require
+
+
+def video_stream_frames(path):
+    executable = shutil.which("ffprobe")
+    if executable is None or not Path(path).is_file():
+        return None
+    try:
+        result = subprocess.run([executable, "-v", "error", "-select_streams", "v:0",
+            "-show_entries", "stream=nb_frames", "-of", "json", str(path)],
+            capture_output=True, text=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return int(json.loads(result.stdout)["streams"][0]["nb_frames"]) if result.returncode == 0 else None
+    except (OSError, ValueError, KeyError, IndexError, subprocess.TimeoutExpired):
+        return None
 
 
 def load_image(path):
@@ -112,7 +130,11 @@ class VideoSource:
             require(self.info["selected"] > 0, "Processing interval selected zero frames")
             if not stopped_at_end:
                 require(stamps is None or len(stamps) == self.info["decoded"], "Sidecar longer than decoded video")
-                require(self.nominal_count is None or self.info["decoded"] == self.nominal_count, "Decoder stopped before declared EOF")
+                if self.nominal_count is not None and self.info["decoded"] != self.nominal_count:
+                    # OpenCV can estimate frame count from the longer audio track.
+                    stream_frames = video_stream_frames(self.plan["source_path"])
+                    require(stream_frames == self.info["decoded"], "Decoder stopped before declared EOF")
+                    self.info["verified_stream_frames"] = stream_frames
             self.info.update(last_source_time=previous, eof_validated=not stopped_at_end,
                              whole_file_processed=not stopped_at_end and self.replay["start"] == 0)
         finally:

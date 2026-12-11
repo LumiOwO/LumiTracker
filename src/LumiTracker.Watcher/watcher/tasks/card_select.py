@@ -68,7 +68,7 @@ class CardSelectTask(CenterCropTask):
     
     def Flush(self, need_reset=True):
         cur_counts = Counter(self.cards)
-        if -1 in cur_counts:
+        if -1 in cur_counts and not self.is_starting_hand:
             del cur_counts[-1]
             self.ctx.LogError(
                 info="[CardSelect] Some cards are not detected!", 
@@ -81,9 +81,11 @@ class CardSelectTask(CenterCropTask):
         for card_id, count in diff.items():
             if count > 0:
                 drawn  += [card_id] * count
-            elif count < 0:
+            elif count < 0 and not (self.prev_counts and -1 in self.cards):
                 create += [card_id] * (-count)
 
+        if self.is_starting_hand:
+            drawn = list(self.cards)
         if drawn:
             self.ctx.EmitEvent(EGameEvent.MyDrawn,
                 cards=drawn,
@@ -93,6 +95,7 @@ class CardSelectTask(CenterCropTask):
         if create:
             self.ctx.EmitEvent(EGameEvent.MyCreateDeck,
                 cards=create,
+                from_hand=True,
                 names=[CardName(card, self.db) for card in create])
 
         if need_reset:

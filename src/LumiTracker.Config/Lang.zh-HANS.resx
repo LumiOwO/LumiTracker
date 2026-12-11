@@ -641,4 +641,13 @@
   <data name="GameVersion" xml:space="preserve">
     <value>对应原神版本</value>
   </data>
+  <data name="SubTab_InHand" xml:space="preserve">
+    <value>当前手牌</value>
+  </data>
+  <data name="SubTab_Tuned" xml:space="preserve">
+    <value>已调和</value>
+  </data>
+  <data name="SubTab_Discarded" xml:space="preserve">
+    <value>已弃置</value>
+  </data>
 </root>

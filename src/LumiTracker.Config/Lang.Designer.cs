@@ -19,7 +19,7 @@ namespace LumiTracker.Config {
     // class via a tool like ResGen or Visual Studio.
     // To add or remove a member, edit your .ResX file then rerun ResGen
     // with the /str option, or rebuild your VS project.
-    [global::System.CodeDom.Compiler.GeneratedCodeAttribute("System.Resources.Tools.StronglyTypedResourceBuilder", "17.0.0.0")]
+    [global::System.CodeDom.Compiler.GeneratedCodeAttribute("System.Resources.Tools.StronglyTypedResourceBuilder", "4.0.0.0")]
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
     [global::System.Runtime.CompilerServices.CompilerGeneratedAttribute()]
     public class Lang {
@@ -1296,6 +1296,15 @@ namespace LumiTracker.Config {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to Discarded.
+        /// </summary>
+        public static string SubTab_Discarded {
+            get {
+                return ResourceManager.GetString("SubTab_Discarded", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   Looks up a localized string similar to In Deck.
         /// </summary>
         public static string SubTab_InDeck {
@@ -1305,11 +1314,29 @@ namespace LumiTracker.Config {
         }
         
         /// <summary>
+        ///   Looks up a localized string similar to In Hand.
+        /// </summary>
+        public static string SubTab_InHand {
+            get {
+                return ResourceManager.GetString("SubTab_InHand", resourceCulture);
+            }
+        }
+
+        /// <summary>
         ///   Looks up a localized string similar to Played.
         /// </summary>
         public static string SubTab_Played {
             get {
                 return ResourceManager.GetString("SubTab_Played", resourceCulture);
+            }
+        }
+
+        /// <summary>
+        ///   Looks up a localized string similar to Tuned.
+        /// </summary>
+        public static string SubTab_Tuned {
+            get {
+                return ResourceManager.GetString("SubTab_Tuned", resourceCulture);
             }
         }
         

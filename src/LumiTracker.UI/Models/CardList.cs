@@ -1,6 +1,7 @@
 using LumiTracker.Config;
 using LumiTracker.Core.State;
 using System.Windows.Threading;
+using System.Windows.Media;
 using LumiTracker.Helpers;
 using LumiTracker.Services;
 using Microsoft.Extensions.Logging;
@@ -102,6 +103,18 @@ namespace LumiTracker.Models
         }
 
         private readonly CardCollection cards;
+        private readonly Func<int>? countOverride;
+        private bool autoExpanded;
+        public Brush AccentBrush { get; set; } = Brushes.SlateGray;
+        public bool DefaultIsExpanded { get; set; }
+        public bool AutoExpandOnNonEmpty { get; set; }
+        public int EffectiveCount => countOverride?.Invoke() ?? cards.Count;
+
+        public void ResetExpansion()
+        {
+            autoExpanded = false;
+            IsExpanded = DefaultIsExpanded;
+        }
         private readonly Dictionary<int, ActionCardView> data = [];
         private readonly ObservableCollection<KeyValuePair<int, ActionCardView>> view = [];
         public IReadOnlyDictionary<int, ActionCardView> Data => data;
@@ -124,9 +137,10 @@ namespace LumiTracker.Models
         {
         }
 
-        internal CardList(CardCollection cards, bool inGame = true)
+        internal CardList(CardCollection cards, bool inGame = true, Func<int>? countOverride = null)
         {
             this.cards = cards;
+            this.countOverride = countOverride;
             View = new(view);
             InGame = inGame;
             SortType = (ESortType)cards.SortType;
@@ -151,6 +165,7 @@ namespace LumiTracker.Models
 
         public CardList SetIsExpanded(bool value)
         {
+            DefaultIsExpanded = value;
             UiDispatcher.Run(() => IsExpanded = value);
             return this;
         }
@@ -229,7 +244,12 @@ namespace LumiTracker.Models
                 }
             }
             OperationCount++;
-            Count = cards.Count;
+            Count = EffectiveCount;
+            if (AutoExpandOnNonEmpty && !autoExpanded && Count > 0)
+            {
+                autoExpanded = true;
+                IsExpanded = true;
+            }
         }
     }
 }

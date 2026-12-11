@@ -3,6 +3,30 @@ from .config import LogInfo, LogWarning
 import json
 import copy
 
+
+def AuxiliaryRegion(ratio_type, name, client_width, client_height):
+    from .feature import CropBox
+    boxes = {
+        "PreviewCard": (0.026, 0.095, 0.114, 0.344),
+        "TuningChevron": (0.486, 0.752, 0.028, 0.048),
+        "TuningChevronSearch": (0.476, 0.740, 0.048, 0.072),
+        "RightDice": (0.958, 0.160, 0.030, 0.360),
+        "BoardLuminance": (0.660, 0.180, 0.070, 0.145),
+    }
+    if ratio_type == ERatioType.E16_10:
+        boxes.update(PreviewCard=(0.026, 0.086, 0.114, 0.310),
+                     RightDice=(0.958, 0.144, 0.030, 0.324),
+                     TuningChevron=(0.486, 0.777, 0.028, 0.043),
+                     TuningChevronSearch=(0.476, 0.730, 0.048, 0.105),
+                     BoardLuminance=(0.660, 0.180, 0.060, 0.130))
+    x, y, w, h = boxes[name]
+    aspects = {ERatioType.E64_27: 64/27, ERatioType.E43_18: 43/18, ERatioType.E12_5: 12/5}
+    if ratio_type in aspects:
+        scale = (16/9) / aspects[ratio_type]
+        x, w = (1.0 - scale) / 2.0 + x * scale, w * scale
+    left, top = round(x * client_width), round(y * client_height)
+    return CropBox(left, top, left + round(w * client_width), top + round(h * client_height))
+
 def GetRatioType(client_width, client_height, sink=None, event_sink=None):
     ratio = client_width / client_height
     EPSILON = 0.005

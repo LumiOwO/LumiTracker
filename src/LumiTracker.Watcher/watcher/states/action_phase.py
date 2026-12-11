@@ -19,9 +19,10 @@ class GameStateActionPhase(GameState):
             self.task_registry.MyPlayed,
             self.task_registry.OpPlayed,
             self.task_registry.CardFlow,
+            self.task_registry.ElementalTuning,
             self.task_registry.AllCharacters,
             ]
-        if (self.fm.my_card_back.size == 0 or self.fm.op_card_back.size == 0) and self.fm.round <= 1:
+        if (self.fm.my_card_back.size == 0 or self.fm.op_card_back.size == 0):
             tasks.append(self.task_registry.CardBack)
         return tasks
 
@@ -38,3 +39,7 @@ class GameStateActionPhase(GameState):
     @override
     def OnEnter(self, from_state):
         self.task_registry.AllCharacters.SetRegionType(ERegionType.CharInGame)
+
+    @override
+    def OnExit(self, to_state):
+        self.task_registry.ElementalTuning.Reset()

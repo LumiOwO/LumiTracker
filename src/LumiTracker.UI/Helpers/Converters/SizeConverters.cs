@@ -106,46 +106,12 @@ namespace LumiTracker.Helpers
                 return 0.0;
             }
 
-            int count = itemsControl.AlternationCount;
-            double remainHeight = Math.Max(itemsControl.ActualHeight - count * headerHeight, 0.0);
-
-            int numExpanded = 0;
-            int lastExpanded = -1;
-            int[] numElems = new int[count];
-
-            int i = 0;
-            foreach (var item in dataItems)
-            {
-                if (item.IsExpanded)
-                {
-                    numExpanded++;
-                    lastExpanded = i;
-                    numElems[i] = item.Data.Count; // Number of elements in list
-                }
-                else
-                {
-                    // If current collapsed, set maxHeight to 0
-                    if (index == i) return 0.0;
-                }
-                i++;
-            }
-            if (numExpanded == 1) return remainHeight;
-
-            // Compute minimum maxHeight
-            double minimumMaxHeight = remainHeight / Math.Max(numExpanded, 1);
-            if (index != lastExpanded)
-            {
-                return minimumMaxHeight;
-            }
-
-            // Compute last expanded item
-            double lastHeight = remainHeight;
-            for (int j = 0; j < lastExpanded; j++)
-            {
-                double height = Math.Clamp(numElems[j] * cardItemHeight, 0, minimumMaxHeight);
-                lastHeight -= height;
-            }
-            return Math.Clamp(lastHeight, minimumMaxHeight, remainHeight);
+            var lists = dataItems.ToArray();
+            double remainHeight = Math.Max(itemsControl.ActualHeight - lists.Length * headerHeight, 0.0);
+            var heights = LumiTracker.Core.Layout.ExpandableListLayout.AllocateMaxHeights(
+                remainHeight, cardItemHeight, lists.Select(list => list.IsExpanded).ToArray(),
+                lists.Select(list => list.View.Count).ToArray());
+            return index >= 0 && index < heights.Length ? heights[index] : 0.0;
         }
 
         public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture)

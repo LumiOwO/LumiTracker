@@ -238,6 +238,11 @@ class PipelineTests(unittest.TestCase):
         for capture in (FakeCapture(fps=0), FakeCapture(nominal=12)):
             with patch.object(cv2, "VideoCapture", return_value=capture), self.assertRaises(ValueError):
                 list(sources.VideoSource(plan).Frames())
+        with patch.object(cv2, "VideoCapture", return_value=FakeCapture(nominal=12)), patch.object(
+                sources, "video_stream_frames", return_value=8):
+            source = sources.VideoSource(plan)
+            self.assertEqual(len(list(source.Frames())), 6)
+            self.assertEqual(source.info["verified_stream_frames"], 8)
         sidecar = {**plan, "timestamps": [0, 0, .1], "case": {"replay": {**plan["case"]["replay"], "timestamp_mode": "sidecar"}}}
         with patch.object(cv2, "VideoCapture", return_value=FakeCapture(count=3, fps=float("nan"))):
             source = sources.VideoSource(sidecar)
@@ -365,6 +370,8 @@ class PipelineTests(unittest.TestCase):
                 matrices.setdefault("digits_bits", []).append(ExtractFeature_Digit(digit))
             for name in ("ctrls_bits", "digits_bits"):
                 matrices[name] = np.asarray(matrices[name], dtype=np.uint8)
+            from watcher.text_cv import V2_ARRAYS
+            matrices.update({name: np.zeros(shape, dtype) for name, (dtype, shape) in V2_ARRAYS.items()})
             np.savez(directory / "templates.npz", **matrices)
             data = {"actions": [{}], "characters": [{}], "extras": [0], "ctrls": inline,
                     "share_to_internal": [0, 1, -1], "talent_to_character": {}, "artifacts_order": {},
@@ -415,6 +422,8 @@ class PipelineTests(unittest.TestCase):
 
     def TestImageAdapters(self):
         db, session = fake_database(), backend.BackendSession()
+        from watcher.text_cv import V2_ARRAYS
+        db.templates.update({name: np.zeros(shape, dtype) for name, (dtype, shape) in V2_ARRAYS.items()})
         frame = np.zeros((360, 640, 3), np.uint8)
         with patch.object(session, "GetDatabase", return_value=(db, (db.data, {}, EActionCard.NumSharables.value))), patch.object(backend, "load_image", return_value=frame):
             for kind in ("card_crop", "frame_observation"):

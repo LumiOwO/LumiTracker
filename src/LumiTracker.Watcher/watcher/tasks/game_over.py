@@ -5,6 +5,7 @@ from ..config import cfg, override
 from ..feature import CropBox, ExtractFeature_Control_Grayed
 from ..image_io import SaveImage
 from ..stream_filter import StreamFilter, DEFAULT_PROFILE
+from ..text_cv import MatchControlBanner, GAME_OVER_IDS
 
 import numpy as np
 import logging
@@ -79,6 +80,10 @@ class GameOverTask(TaskBase):
         if bounds is None:
             return EGameResult.Null, 100
         start, end = bounds
+        if "ctrls_strips" in getattr(self.db, "templates", {}):
+            identity, distance = MatchControlBanner(buffer[start:end], gray[start:end], self.db.templates, GAME_OVER_IDS, check_chroma=True)
+            result = EGameResult.Win if ECtrlType.IsGameWin(identity) else EGameResult.Lose if ECtrlType.IsGameLose(identity) else EGameResult.Null
+            return result, distance
         feature = ExtractFeature_Control_Grayed(gray[start:end, :], ctx=self.ctx)
         ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
         ctrl_id, dist = ctrl_ids[0], dists[0]

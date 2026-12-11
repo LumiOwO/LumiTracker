@@ -641,4 +641,13 @@
   <data name="GameVersion" xml:space="preserve">
     <value>Genshin Version</value>
   </data>
+  <data name="SubTab_InHand" xml:space="preserve">
+    <value>In Hand</value>
+  </data>
+  <data name="SubTab_Tuned" xml:space="preserve">
+    <value>Tuned</value>
+  </data>
+  <data name="SubTab_Discarded" xml:space="preserve">
+    <value>Discarded</value>
+  </data>
 </root>

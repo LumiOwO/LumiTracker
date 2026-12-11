@@ -27,6 +27,10 @@ namespace LumiTracker.Watcher
 
     public delegate void OnMyCardsDrawnCallback(int[] card_ids);
 
+    public delegate void OnMyCardsDiscardedCallback(int[] card_ids, string reason);
+
+    public delegate void OnMyCardsCreateHandCallback(int[] card_ids);
+
     public delegate void OnMyCardsCreateDeckCallback(int[] card_ids);
 
     public delegate void OnOpCardsCreateDeckCallback(int[] card_ids);
@@ -76,6 +80,8 @@ namespace LumiTracker.Watcher
         public event OnOpActionCardPlayedCallback? OpActionCardPlayed;
         public event OnGameOverCallback?           GameOver;
         public event OnRoundDetectedCallback?      RoundDetected;
+        public event OnMyCardsDiscardedCallback? MyCardsDiscarded;
+        public event OnMyCardsCreateHandCallback? MyCardsCreateHand;
         public event OnMyCardsDrawnCallback?       MyCardsDrawn;
         public event OnMyCardsCreateDeckCallback?  MyCardsCreateDeck;
         public event OnOpCardsCreateDeckCallback?  OpCardsCreateDeck;
@@ -132,6 +138,16 @@ namespace LumiTracker.Watcher
         protected void InvokeMyCardsDrawn(int[] card_ids)
         {
             MyCardsDrawn?.Invoke(card_ids);
+        }
+
+        protected void InvokeMyCardsDiscarded(int[] card_ids, string reason)
+        {
+            MyCardsDiscarded?.Invoke(card_ids, reason);
+        }
+
+        protected void InvokeMyCardsCreateHand(int[] card_ids)
+        {
+            MyCardsCreateHand?.Invoke(card_ids);
         }
 
         protected void InvokeMyCardsCreateDeck(int[] card_ids)
@@ -199,6 +215,8 @@ namespace LumiTracker.Watcher
             other.GameOver           += InvokeGameOver;
             other.RoundDetected      += InvokeRoundDetected;
             other.MyCardsDrawn       += InvokeMyCardsDrawn;
+            other.MyCardsDiscarded += InvokeMyCardsDiscarded;
+            other.MyCardsCreateHand += InvokeMyCardsCreateHand;
             other.MyCardsCreateDeck  += InvokeMyCardsCreateDeck;
             other.OpCardsCreateDeck  += InvokeOpCardsCreateDeck;
             other.UnsupportedRatio   += InvokeUnsupportedRatio;
@@ -225,6 +243,8 @@ namespace LumiTracker.Watcher
             other.GameOver           -= InvokeGameOver;
             other.RoundDetected      -= InvokeRoundDetected;
             other.MyCardsDrawn       -= InvokeMyCardsDrawn;
+            other.MyCardsDiscarded -= InvokeMyCardsDiscarded;
+            other.MyCardsCreateHand -= InvokeMyCardsCreateHand;
             other.MyCardsCreateDeck  -= InvokeMyCardsCreateDeck;
             other.OpCardsCreateDeck  -= InvokeOpCardsCreateDeck;
             other.UnsupportedRatio   -= InvokeUnsupportedRatio;
@@ -280,6 +300,15 @@ namespace LumiTracker.Watcher
                 Configuration.Logger.LogDebug("[GameEventHook] OnMyCardsDrawn");
                 int[] cards = message.Data["cards"].ToObject<int[]>()!;
                 InvokeMyCardsDrawn(cards);
+            }
+            else if (type == EGameEvent.MyDiscard)
+            {
+                string reason = message.Data.TryGetValue("reason", out var value) ? value.Value<string>() ?? "effect" : "effect";
+                InvokeMyCardsDiscarded(message.Data["cards"].ToObject<int[]>() ?? [], reason);
+            }
+            else if (type == EGameEvent.MyCreateHand)
+            {
+                InvokeMyCardsCreateHand(message.Data["cards"].ToObject<int[]>() ?? []);
             }
             else if (type == EGameEvent.MyCreateDeck)
             {

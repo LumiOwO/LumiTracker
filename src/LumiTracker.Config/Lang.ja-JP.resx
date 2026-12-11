@@ -641,4 +641,13 @@
   <data name="GameVersion" xml:space="preserve">
     <value>対応原神バージョン</value>
   </data>
+  <data name="SubTab_InHand" xml:space="preserve">
+    <value>手札</value>
+  </data>
+  <data name="SubTab_Tuned" xml:space="preserve">
+    <value>元素調和</value>
+  </data>
+  <data name="SubTab_Discarded" xml:space="preserve">
+    <value>破棄済み</value>
+  </data>
 </root>

@@ -92,6 +92,7 @@
                         x:Name="ExpandableHeader"
                         Header="{Binding Name.Text}"
                         Count="{Binding Count}"
+                        AccentBrush="{Binding AccentBrush}"
                         IsExpanded="{Binding IsExpanded, Mode=TwoWay}"
                         IsExpandedChanged="OnIsExpandedChanged"
                         HeaderFontSize="{Binding WindowHeight, 

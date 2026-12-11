@@ -90,6 +90,11 @@ class CvTaskTests(unittest.TestCase):
         ctx.cfg.dirty_roi_gating = gating
         manager = FrameManager(ctx=ctx)
         manager.Resize(640, 360)
+        # Ownership fixtures use long candidates independently of production profiles.
+        for task in (manager.task_registry.MyPlayed, manager.task_registry.OpPlayed):
+            task.filter.confirm_time = 0.40
+            task.filter.leave_time = 0.25
+            task.filter.window_time = 1.0
         manager.game_started = True
         self.frame = np.zeros((360, 640, 4), np.uint8)
         return manager
@@ -404,7 +409,8 @@ class CvTaskTests(unittest.TestCase):
                 manager.dirty_gate.Prepare(self.frame, [task])
                 task._DetectDeck(False)
         self.assertEqual(match.call_count, 8)
-        self.assertEqual(list(task.my_deck_queue), [tick / 50 for tick in range(8)])
+        self.assertEqual(len(task.my_deck_queue), 1)
+        self.assertEqual((task.my_deck_queue[0].t_start, task.my_deck_queue[0].t_end), (0.0, 0.14))
         task.InvalidateDirtyCache()
         with patch("watcher.tasks.card_flow.cv2.matchTemplate", return_value=np.zeros((1, 1))) as match:
             task._DetectDeck(False)
@@ -450,6 +456,10 @@ class CvTaskTests(unittest.TestCase):
         self.assertFalse(task.CanSkip("main", box))
         task.ObserveRegion("main", box, True)
         manager.Resize(640, 360)
+        # Ownership fixtures use long candidates independently of production profiles.
+        for task in (manager.task_registry.MyPlayed, manager.task_registry.OpPlayed):
+            task.filter.confirm_time = 0.40
+            task.filter.leave_time = 0.25
         self.assertFalse(task.CanSkip("main", box))
 
     def TestLeadingPlayCannotBecomeAnOpponentPlay(self):

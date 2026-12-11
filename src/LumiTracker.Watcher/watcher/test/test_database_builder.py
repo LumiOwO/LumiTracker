@@ -222,7 +222,9 @@ class DatabaseBuilderTests(unittest.TestCase):
                 self.assertNotIn("game_version", db.data)
                 self.assertEqual({key: len(value) for key, value in db.templates.items()},
                                  {"action_l1": 6, "action_l2": 6, "char_l1": 1, "char_ingame_l1": 1,
-                                  "char_l2": 1, "ctrls_bits": 13, "digits_bits": 20})
+                                  "char_l2": 1, "ctrls_bits": 13, "digits_bits": 20,
+                                "digits_glyphs": 20, "ctrls_strips": 13, "ctrls_meta": 13,
+                                "turn_lab": 2, "tuning_chevron": 24})
                 for ann_type in EAnnType:
                     if ann_type == EAnnType.ANN_COUNT:
                         continue

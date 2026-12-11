@@ -243,15 +243,21 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
         resolved = int(identity) if present else -1
         return {"present": present, "identity": resolved, "identity_name": enum_name_for("inline_control", resolved),
                 "distances": distances}
-    vector = feature.ExtractFeature_Digit(buffer, ctx=manager.ctx) if adapter == "digit" else feature.ExtractFeature_Control(buffer, ctx=manager.ctx)
-    ids, distances = manager.db.SearchByFeature(vector, EAnnType.DIGITS if adapter == "digit" else EAnnType.CTRLS)
-    identity, distance = ids[0], distances[0]
-    present = distance <= cfg.strict_threshold
-    if adapter == "game_start":
-        present = present and identity == ECtrlType.GAME_START.value
+    import cv2
+    from watcher.text_cv import MatchDigit, MatchControlBanner
+    gray = cv2.cvtColor(buffer, cv2.COLOR_BGR2GRAY)
     if adapter == "digit":
         outlined = context.get("digit_style", "solid") == "outlined"
-        present = present and (10 <= identity < 20 if outlined else 0 <= identity < 10)
+        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        identity, distance = MatchDigit(binary, manager.db.templates, is_cost=outlined)
+        if outlined and identity >= 0:
+            identity += 10
+    else:
+        identity, distance = MatchControlBanner(buffer, gray, manager.db.templates,
+                                                [0] if adapter == "game_start" else list(range(13)),
+                                                check_chroma=True)
+    present = identity >= 0
+    ids, distances = [identity], [distance]
     if observer:
         observer.Box(box, "{}: {} (d={:g})".format(adapter, identity, distance), "detected" if present else "rejected")
     resolved = int(identity) if present else -1
@@ -290,10 +296,15 @@ def load_catalog(db):
     require(len(set(share_chars)) == len(share_chars) and set(share_chars) == set(range(characters)),
             "Character share mapping is incomplete or duplicated")
     require(len(share_actions) <= actions, "Shareable actions exceed catalog size")
+    from watcher.text_cv import V2_ARRAYS
     features = dict(db.templates)
+    for name, (dtype, shape) in V2_ARRAYS.items():
+        values = features[name]
+        require(values.dtype == dtype and values.shape == shape and np.isfinite(values).all(),
+                "Invalid v2 template: " + name)
     dimensions = db.hash_size * db.hash_size
     require(set(features) == {"action_l1", "action_l2", "char_l1", "char_ingame_l1", "char_l2",
-                              "ctrls_bits", "digits_bits"}, "Unexpected template archive members")
+                              "ctrls_bits", "digits_bits", *V2_ARRAYS}, "Unexpected template archive members")
     for kind, count in (("action", actions + len(extras)), ("char", characters), ("char_ingame", characters)):
         values = features[kind + "_l1"]
         require(values.dtype == np.float32 and values.shape == (count, int(safe_mask(kind, L1_SIZE).sum()) * 3)

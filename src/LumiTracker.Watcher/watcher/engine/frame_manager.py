@@ -9,6 +9,7 @@ from ..capture.preprocess import WeMeetContentCropper
 from .task_registry import TaskRegistry
 from .match_state import MatchState
 from .dirty_gate import DirtyGate
+from .board_guard import BoardGuard
 
 from ..states import *
 
@@ -25,6 +26,7 @@ class FrameManager:
         self.dirty_gate = DirtyGate(self.ctx.clock)
         self.turn_changed_at = self.ctx.clock.PerfCounter()
         self.turn_epoch = 0
+        self.board_guard = BoardGuard(self.ctx)
         self.task_registry = TaskRegistry(self)
 
         # game states for state machine
@@ -56,10 +58,14 @@ class FrameManager:
         self._last_card_back_size = None
 
     def StartNewGame(self):
+        self.board_guard.Reset()
         self.game_start_time = self.ctx.clock.Now()
         self.round           = 0
         self.my_card_back    = np.zeros((0,))
         self.op_card_back    = np.zeros((0,))
+        self.my_card_back_bgr = np.zeros((0,))
+        self.op_card_back_bgr = np.zeros((0,))
+        self.match_state.mid_match_join = False
         self.op_characters   = [-1, -1, -1]
         self.turn            = ETurn.Null
         self.turn_changed_at = self.ctx.clock.PerfCounter()
@@ -74,7 +80,7 @@ class FrameManager:
         self.turn = turn
         self.turn_changed_at = self.ctx.clock.PerfCounter()
         self.turn_epoch += 1
-        if self.first_turn == ETurn.Null:
+        if self.first_turn == ETurn.Null and not self.match_state.mid_match_join:
             self.first_turn = turn
 
     def Resize(self, client_width, client_height):
@@ -85,6 +91,7 @@ class FrameManager:
 
         self.content_box = ()
         self.content_not_found_warned = False
+        self.board_guard.OnResize(client_width, client_height, ratio_type)
         self.task_registry.OnResize(client_width, client_height, ratio_type)
 
         if self.client_type != EClientType.WeMeet.name:
@@ -100,6 +107,10 @@ class FrameManager:
             self.my_card_back = cv2.resize(self.my_card_back, size, interpolation=cv2.INTER_LANCZOS4)
         if self.op_card_back.size > 0:
             self.op_card_back = cv2.resize(self.op_card_back, size, interpolation=cv2.INTER_LANCZOS4)
+        if self.my_card_back_bgr.size > 0:
+            self.my_card_back_bgr = cv2.resize(self.my_card_back_bgr, size, interpolation=cv2.INTER_LANCZOS4)
+        if self.op_card_back_bgr.size > 0:
+            self.op_card_back_bgr = cv2.resize(self.op_card_back_bgr, size, interpolation=cv2.INTER_LANCZOS4)
         self._last_card_back_size = (width, height)
 
     def CaptureTest(self, image):
@@ -133,6 +144,7 @@ class FrameManager:
                 left, top, right, bottom = self.content_box
                 width, height = right - left, bottom - top
                 ratio_type = self.ctx.regions.GetRatioType(width, height)
+                self.board_guard.OnResize(width, height, ratio_type)
                 self.task_registry.OnResize(width, height, ratio_type)
                 if (width, height) != self._last_card_back_size:
                     self._ResizeCardBacks(width, height, ratio_type)
@@ -148,6 +160,8 @@ class FrameManager:
         ####################
         # Main tasks
         # Note: No PreTick & PostTick is needed right now.
+        if self.state.GetState() != EGameState.GameNotStarted:
+            self.board_guard.Tick(frame_buffer, self.task_registry.ElementalTuning.in_tuning)
         self.dirty_gate.Prepare(frame_buffer, self.tasks)
         for task in self.tasks:
             task.SetFrameBuffer(frame_buffer)
@@ -263,6 +277,22 @@ class FrameManager:
     @op_card_back.setter
     def op_card_back(self, value):
         self.match_state.op_card_back = value
+
+    @property
+    def my_card_back_bgr(self):
+        return self.match_state.my_card_back_bgr
+
+    @my_card_back_bgr.setter
+    def my_card_back_bgr(self, value):
+        self.match_state.my_card_back_bgr = value
+
+    @property
+    def op_card_back_bgr(self):
+        return self.match_state.op_card_back_bgr
+
+    @op_card_back_bgr.setter
+    def op_card_back_bgr(self, value):
+        self.match_state.op_card_back_bgr = value
 
     @property
     def op_characters(self):

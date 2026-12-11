@@ -163,7 +163,7 @@ class TypedEventTests(unittest.TestCase):
         self.assertTrue(all(item["kind"] == "event" for item in messages))
         self.assertTrue(all(item["payload"] == {"type":"UnsupportedRatio", "client_width":500, "client_height":500} for item in messages))
 
-    def TestAllThirteenFullPayloadFixtures(self):
+    def TestAllFullPayloadFixtures(self):
         received = []
         ctx = RuntimeContext(event_sink=lambda level, data: received.append(copy.deepcopy(data)), db=fake_database())
         source = REPO / "src/LumiTracker.Watcher/watcher"
@@ -189,7 +189,7 @@ class TypedEventTests(unittest.TestCase):
                                CardName=lambda card, db: "card:" + str(card), ChracterName=lambda card, db: "character:" + str(card))
                     eval(compile(ast.Expression(nodes[fixture["index"]]), fixture["site"], "eval"), env)
                 self.assertEqual(received, [fixture["payload"]])
-        self.assertEqual(len(fixtures), 13)
+        self.assertEqual(len(fixtures), 14)
 
 
 if __name__ == "__main__":

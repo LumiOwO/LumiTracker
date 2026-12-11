@@ -40,6 +40,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
 
     def Detect(self, manager, task, when, detections):
         manager.ctx.clock.AdvanceTo(when)
+        task.SetFrameBuffer(np.zeros((40, 40, 4), np.uint8))
         boxes = [CropBox(0, 0, 10, 20) for _ in detections]
         with patch.object(task, "DetectCenterCards", return_value=(boxes, [0] * len(boxes))), \
                 patch("watcher.tasks.card_flow.ActionCardHandler") as handler:
@@ -62,7 +63,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
             self.assertNotIn(back, state.CollectTasks())
         manager.my_card_back = np.zeros((0,))
         manager.round = 2
-        self.assertNotIn(back, state.CollectTasks())
+        self.assertIn(back, state.CollectTasks())
 
     def TestMissingCardBackWarnsOnceOnlyAfterRoundOne(self):
         manager = self.MakeManager()
@@ -141,6 +142,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
     def TestGeometryFinishesBriefTwentyHzCountWithoutFabricatedVotes(self):
         manager, task = self.MakeFlow()
         task.Reset()
+        task.filter.confirm_time = 0.45
         self.Detect(manager, task, 0.0, [])
         for tick in range(1, 7):
             self.Detect(manager, task, tick / 20, [(2, 10)])
@@ -218,6 +220,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
         self.Detect(manager, task, 0.0, [(2, 0)])
         task.signaled_num_cards = 1
         task.signaled_timestamp = 0.0
+        task._active_info = CardFlowTask.SignalInfo(1, 0.0, 0.0, [2], True)
         self.Detect(manager, task, 5.0, [])
         self.assertEqual(task.GetRecordedCards(1), ([2], True))
         task.filter.PrevSignalHasLeft.return_value = True

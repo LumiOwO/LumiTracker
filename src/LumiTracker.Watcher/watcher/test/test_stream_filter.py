@@ -33,8 +33,8 @@ class StreamFilterTests(unittest.TestCase):
             with self.subTest(fps=fps):
                 filter, clock = make_filter(CARD_FLOW_PROFILE)
                 self.assertFalse(filter.allow_preempt_distinct)
-                self.assertEqual(filter.min_frames, 3)
-                self.assertEqual(filter.leave_time, 0.25)
+                self.assertEqual(filter.min_frames, 2)
+                self.assertEqual(filter.leave_time, 0.12)
                 self.assertEqual(feed(filter, clock, 0, -1), -1)
                 events = []
                 for tick in range(1, int(0.35 * fps) + 1):
@@ -42,10 +42,10 @@ class StreamFilterTests(unittest.TestCase):
                     if result != -1:
                         events.append((tick / fps, result))
                 self.assertEqual([value for _, value in events], [6])
-                self.assertGreaterEqual(events[0][0], 0.32)
-                self.assertLessEqual(events[0][0], 0.35)
+                self.assertGreaterEqual(events[0][0], 0.05)
+                self.assertLessEqual(events[0][0], 0.10)
                 last_time = int(0.35 * fps) / fps
-                for elapsed in (0.10, 0.20, 0.25):
+                for elapsed in (0.06, 0.12):
                     self.assertEqual(feed(filter, clock, last_time + elapsed, 7, dist=0), -1)
                     self.assertFalse(filter.HasPendingCandidate())
                 self.assertTrue(filter.PrevSignalHasLeft())
@@ -96,7 +96,7 @@ class StreamFilterTests(unittest.TestCase):
 
     def TestClockRollbackResetsFutureEvidenceAndCooldown(self):
         filter, clock = make_filter()
-        for t in (10, 10.1, 10.2, 10.3):
+        for t in (10, 10.1, 10.2):
             self.assertEqual(feed(filter, clock, t, 7), -1)
         self.assertEqual(feed(filter, clock, 1, 8), -1)
         self.assertEqual(set(filter._records), {8})
@@ -167,10 +167,10 @@ class StreamFilterTests(unittest.TestCase):
         self.assertEqual(feed(filter, clock, 0.52, 7), -1)
         self.assertFalse(filter.HasPendingCandidate())
         self.assertEqual(filter._leave_elapsed, 0)
-        for index in range(1, 13):
+        for index in range(1, 8):
             self.assertEqual(feed(filter, clock, 0.52 + index * 0.02, -1), -1)
             self.assertFalse(filter.PrevSignalHasLeft())
-        feed(filter, clock, 0.78, -1)
+        feed(filter, clock, 0.68, -1)
         self.assertTrue(filter.PrevSignalHasLeft())
 
     def TestFallbackConfirmsFourOrdinaryFramesAtFiveHertzWithJitter(self):
@@ -203,7 +203,7 @@ class StreamFilterTests(unittest.TestCase):
         self.assertTrue(filter.PrevSignalHasLeft())
 
     def TestQualityOverrideAndMinimumFrames(self):
-        filter, clock = make_filter(confirm_time=0.04)
+        filter, clock = make_filter(confirm_time=0.04, min_frames=3)
         self.assertEqual(feed(filter, clock, 0, 7, 0, quality=2.0), -1)
         self.assertEqual(feed(filter, clock, 0, 7, 0, quality=2.0), -1)
         self.assertEqual(feed(filter, clock, 0.02, 7, 0, quality=2.0), 7)
@@ -232,7 +232,7 @@ class StreamFilterTests(unittest.TestCase):
         filter = StreamFilter(-1, window_size=40, valid_count=15, cooldown=10, window_min_count=10,
                               ctx=ctx, **FAST_PROFILE)
         self.assertEqual((filter.window_time, filter.confirm_time, filter.leave_time, filter.min_frames),
-                         (0.4, 0.16, 0.25, 2))
+                         (0.4, 0.10, 0.15, 2))
 
     def TestInvalidTimeAndFrameSettingsFailClearly(self):
         for settings in ({"window_time": 0}, {"confirm_time": -1}, {"max_dt": float("nan")},

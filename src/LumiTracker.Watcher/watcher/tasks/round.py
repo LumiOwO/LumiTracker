@@ -5,7 +5,9 @@ from ..config import override
 from ..feature import CropBox, ExtractFeature_Control_Grayed, ExtractFeature_Digit_Binalized
 from ..feature import ExtractFeature_Control_Single, HashToFeature, FeatureDistance
 from ..image_io import SaveImage
-from ..stream_filter import StreamFilter, DEFAULT_PROFILE, ROUND_PROFILE
+from ..stream_filter import StreamFilter, TURN_PROFILE, ROUND_PROFILE
+from ..states.base import EGameState
+from ..text_cv import MatchTurn, MatchDigit, MatchControlBanner, ROUND_IDS
 
 import numpy as np
 import logging
@@ -29,7 +31,7 @@ class RoundTask(TaskBase):
     def Reset(self):
         self.InvalidateDirtyCache()
         self.filter = StreamFilter(ctx=self.ctx, null_val=-1, **ROUND_PROFILE)
-        self.turn_filter = StreamFilter(ctx=self.ctx, null_val=ETurn.Null, **DEFAULT_PROFILE)
+        self.turn_filter = StreamFilter(ctx=self.ctx, null_val=ETurn.Null, **TURN_PROFILE)
         self.raw_turn = ETurn.Null
 
     @override
@@ -61,20 +63,23 @@ class RoundTask(TaskBase):
             self.turn_crop_box.top  : self.turn_crop_box.bottom, 
             self.turn_crop_box.left : self.turn_crop_box.right
         ]
-        feature = ExtractFeature_Control_Single(buffer, ctx=self.ctx)
-        # self.buffer = buffer  # debug
+        if "turn_lab" in getattr(self.db, "templates", {}):
+            detected, dist = MatchTurn(buffer, self.db.templates)
+        else:
+            feature = ExtractFeature_Control_Single(buffer, ctx=self.ctx)
+            # self.buffer = buffer  # debug
 
-        detected = ETurn.Null
-        dist = 100
-        if True:
-            dist = FeatureDistance(feature, self.my_turn_feature)
-            if dist <= self.ctx.cfg.strict_threshold:
-                detected = ETurn.My
+            detected = ETurn.Null
+            dist = 100
+            if True:
+                dist = FeatureDistance(feature, self.my_turn_feature)
+                if dist <= self.ctx.cfg.strict_threshold:
+                    detected = ETurn.My
 
-        if detected == ETurn.Null:
-            dist = FeatureDistance(feature, self.op_turn_feature)
-            if dist <= self.ctx.cfg.strict_threshold:
-                detected = ETurn.Op
+            if detected == ETurn.Null:
+                dist = FeatureDistance(feature, self.op_turn_feature)
+                if dist <= self.ctx.cfg.strict_threshold:
+                    detected = ETurn.Op
 
         self.raw_turn = detected
         detected = self.turn_filter.Filter(detected, dist)
@@ -104,6 +109,8 @@ class RoundTask(TaskBase):
 
         if (cur_round != -1) and (self.fm.round != cur_round):
             self.fm.round = cur_round
+            if getattr(self.fm, "state", None) is not None and self.fm.state.GetState() == EGameState.GameNotStarted:
+                return
             self.ctx.EmitEvent(self.event_type,
                 info=f"Found Round Text",
                 round=self.fm.round,
@@ -126,12 +133,15 @@ class RoundTask(TaskBase):
 
             # digit should crop from binary image
             content = binary[bbox.top:bbox.bottom, bbox.left:bbox.right]
-            feature = ExtractFeature_Digit_Binalized(content, ctx=self.ctx)
-            results, dists = self.db.SearchByFeature(feature, EAnnType.DIGITS)
-            # 0 ~ 9 is for round's digit, which is solid
-            digit = results[0]
-            if digit < 0 or digit > 9 or dists[0] > self.ctx.cfg.strict_threshold:
-                digit = -1
+            if "digits_glyphs" in getattr(self.db, "templates", {}):
+                digit, _ = MatchDigit(content, self.db.templates)
+            else:
+                feature = ExtractFeature_Digit_Binalized(content, ctx=self.ctx)
+                results, dists = self.db.SearchByFeature(feature, EAnnType.DIGITS)
+                # 0 ~ 9 is for round's digit, which is solid
+                digit = results[0]
+                if digit < 0 or digit > 9 or dists[0] > self.ctx.cfg.strict_threshold:
+                    digit = -1
 
             # accumulate
             if digit >= 0:
@@ -158,12 +168,16 @@ class RoundTask(TaskBase):
             return -1
 
         content = buffer[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right]
-        feature = ExtractFeature_Control_Grayed(
-            gray[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right], ctx=self.ctx)
-        ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
-        # Keep digit matching strict; allow unambiguous small text rasterization.
-        ambiguous = dists[0] > self.ctx.cfg.strict_threshold and dists[1] - dists[0] <= 5
-        found = (dists[0] <= self.ctx.cfg.threshold) and not ambiguous and ECtrlType.IsRound(ctrl_ids[0])
+        if "ctrls_strips" in getattr(self.db, "templates", {}):
+            identity, _ = MatchControlBanner(content, gray[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right], self.db.templates, ROUND_IDS)
+            found = identity >= 0
+        else:
+            feature = ExtractFeature_Control_Grayed(
+                gray[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right], ctx=self.ctx)
+            ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
+            # Keep digit matching strict; allow unambiguous small text rasterization.
+            ambiguous = dists[0] > self.ctx.cfg.strict_threshold and dists[1] - dists[0] <= 5
+            found = (dists[0] <= self.ctx.cfg.threshold) and not ambiguous and ECtrlType.IsRound(ctrl_ids[0])
 
         # self.ctx.LogDebug(found=found, dists=dists[:3], cur_round=cur_round)
 
