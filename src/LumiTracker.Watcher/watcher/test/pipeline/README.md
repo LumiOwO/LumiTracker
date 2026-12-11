@@ -24,7 +24,7 @@ runtime database. `doctor` checks imports and reports runtime/default-pack avail
 `validate` checks selected manifests and resources without replaying recognition.
 
 The default private pack is `cards/testcases/pack.json`. Its suites are `smoke` (10 cases),
-`fast` (162 audit/image cases), `videos` (9 replays), and `all` (171 cases). Tier 1 is `fast`:
+`fast` (162 audit/image cases), `videos` (10 replays), and `all` (172 cases). Tier 1 is `fast`:
 zero videos, dynamic source-art audit and all curated frames/crops. Tier 2 uses `videos` or `all`,
 with `--benchmark` for timing wherever the private media is available. These are CLI integration
 points for CI/CD; this change does not install a hosted workflow. `OBSERVED` cases still exit 3.
@@ -35,11 +35,14 @@ Options follow their subcommand. `-h` / `--help` lists that command's arguments.
 
 | Option | Commands | Meaning |
 | --- | --- | --- |
-| `--pack PATH` | `list`, `validate`, `run` | Select one pack file instead of the default |
-| `--suite NAME` | `validate`, `run` | Select a file under `suites/`; defaults to the pack's default suite |
-| `--case ID` | `validate`, `run` | Select one case |
-| `--tag TAG` | `validate`, `run` | Select enabled cases carrying this tag |
-| `--all` | `validate`, `run` | Select all enabled cases |
+| `--pack PATH` | `list`, `validate`, `fetch`, `run` | Select one pack file instead of the default |
+| `--suite NAME` | `validate`, `fetch`, `run` | Select a file under `suites/`; defaults to the pack's default suite |
+| `--case ID` | `validate`, `fetch`, `run` | Select one case |
+| `--tag TAG` | `validate`, `fetch`, `run` | Select enabled cases carrying this tag |
+| `--all` | `validate`, `fetch`, `run` | Select all enabled cases |
+| `--media-config PATH` | `doctor`, `validate`, `fetch`, `run` | Select private local acquisition settings |
+| `--offline` | `run` | Require existing local media; never download |
+| `--refresh-media` | `fetch`, `run` | Re-download selected remote targets, replacing their recipe and media |
 | `--observe` | `run` | Collect observations without claiming assertion passes |
 | `--visualization` / `--no-visualization` | `run`, `compare` | Enable/disable HTML; runs also collect overlays when enabled |
 | `--open` | `run`, `compare` | Open the generated HTML with the default app, if HTML is enabled |
@@ -175,6 +178,80 @@ Replace `BASE` and the expectation path with an existing report and your reviewe
 `XPASS` currently prints a review notice and does not fail CI. Production warning/error
 diagnostics are retained independently of execution status. Successful execution alone does
 not certify gameplay event correctness.
+
+## Remote video acquisition
+
+Normal `video` cases can add an acquisition recipe while retaining their local source:
+
+```json
+{
+  "case_id": "video-bv-72-match",
+  "description": "7.2 match; events not reviewed",
+  "kind": "video",
+  "adapter": "frame_manager",
+  "profile": "current",
+  "tags": ["video", "remote"],
+  "source": {"root": "remote_media", "path": "BV19bCgzLEbo_1080p.mp4"},
+  "remote": {"url": "https://www.bilibili.com/video/BV19bCgzLEbo", "quality": "1080p"}
+}
+```
+
+Declare `"remote_media": "media/remote"` in the pack's `asset_roots`. Remote destinations
+must remain inside their asset root. Override only this root in ignored `pack.local.json`
+if needed. Cases sharing a destination must use identical normalized recipes.
+
+URLs must use HTTPS without embedded credentials on Bilibili (`bilibili.com`, `b23.tv`)
+or YouTube (`youtube.com`, `youtu.be`), including subdomains. Standalone YouTube playlists
+are rejected. `quality` accepts `720p`, `1080p` (default), `1440p`, or `best`; acquisition
+prefers H.264 MP4 for the bundled OpenCV decoder. Optional `clip: {"start": 10, "end": 30}`
+downloads only that interval and requires ffmpeg. Replay times then start at zero within
+the clip. Without `clip`, replay times address the full video. Clipped downloads cannot
+use SOCKS proxies; use an HTTP proxy or fetch the full recording.
+
+Copy `local_config.example.json` from this directory to the ignored
+`temp/backend_tests/local_config.json` and fill in settings locally. Keep the tracked
+example empty. Acquisition needs yt-dlp; ffmpeg is also needed for clips and selected
+formats requiring merge/remux. No extra Python package is installed by this extension.
+
+Config selection is `--media-config` > `LUMITRACKER_TEST_CONFIG` > the default file.
+Each nonempty tool/provider field overrides its environment fallback:
+
+| Field | Environment fallback |
+| --- | --- |
+| `tools.yt_dlp`, `tools.ffmpeg` | `LUMITRACKER_YT_DLP`, `LUMITRACKER_FFMPEG`, then tools on `PATH` |
+| Bilibili `cookies_file`, `cookies_from_browser`, `proxy` | `LUMITRACKER_BILI_COOKIES`, `LUMITRACKER_BILI_COOKIES_BROWSER`, `LUMITRACKER_BILI_PROXY` |
+| YouTube `cookies_file`, `cookies_from_browser`, `proxy` | `LUMITRACKER_YT_COOKIES`, `LUMITRACKER_YT_COOKIES_BROWSER`, `LUMITRACKER_YT_PROXY` |
+
+Relative config cookie paths resolve against the config's parent directory; relative
+environment cookie paths resolve against the repository. A cookie file takes precedence
+over browser extraction. The downloader receives a disposable copy so it cannot resave
+the original cookie jar. Keep config, cookies, browser profiles, proxies and custom tool
+paths out of tracked manifests. `doctor` exposes only availability/configured booleans
+and cookie-source labels. Downloader output is captured and never forwarded to reports;
+acquisition errors do not disclose private settings.
+
+```powershell
+.\python\python.exe -E -B $pipeline doctor --media-config temp/backend_tests/local_config.json
+.\python\python.exe -E -B $pipeline validate --all
+.\python\python.exe -E -B $pipeline fetch --case video-bv-72-match
+.\python\python.exe -E -B $pipeline run --case video-bv-72-match --offline --visualization
+.\python\python.exe -E -B $pipeline fetch --tag remote --refresh-media
+.\python\python.exe -E -B .\src\LumiTracker.Watcher\watcher\test\pipeline\test_remote_media.py
+```
+
+`fetch` validates selected plans and acquires each unique remote destination once, returning
+per-case `PASS` with `remote_media.status` (`downloaded`, `cached`, or `local`); non-remote
+and disabled cases are `SKIP`. `run` performs the same main-process acquisition before
+worker execution and timing. `validate` never downloads and reports `remote_cached` for
+remote cases, even when files are missing. The `fast` suite remains offline with zero videos.
+
+Existing files without a `.remote.json` sidecar are manual local drop-ins and need no
+downloader or cookies. Completed sidecars must match the recipe; use `--refresh-media`
+or a distinct destination after changing it. Downloads are decoded before publication,
+then bracketed by atomic `complete: false` and `complete: true` sidecar writes. An interrupted
+publication is re-fetched online and unavailable offline. `--offline` never downloads;
+missing/incomplete media (including `--refresh-media`) becomes `ERROR` for required cases
+or `SKIP` for optional suite cases. Other cases continue normally.
 
 ## Benchmarking and comparison
 

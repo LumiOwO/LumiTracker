@@ -9,12 +9,12 @@ def bootstrap():
     entry = Path(__file__).resolve()
     for index in range(1, len(sys.argv)):
         flag, separator, value = sys.argv[index].partition("=")
-        if flag in {"--pack", "--run", "--expectations", "--base", "--target"}:
+        if flag in {"--pack", "--run", "--expectations", "--base", "--target", "--review", "--media-config"}:
             position = index if separator else index + 1
             if position < len(sys.argv):
                 value = value if separator else sys.argv[position]
                 if not value.startswith("--"):
-                    sys.argv[position] = (flag + "=" if separator else "") + str(Path(value).resolve())
+                    sys.argv[position] = (flag + "=" if separator else "") + str(Path(value).absolute().resolve())
     sys.path[:0] = [str(entry.parents[2]), str(entry.parent)]
     os.chdir(entry.parents[4])
     for stream in (sys.stdout, sys.stderr):

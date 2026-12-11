@@ -3,6 +3,7 @@
 import copy
 import json
 import math
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -108,6 +109,10 @@ def validate_case(case):
     for key in ("case_id", "description", "kind", "adapter"):
         require(isinstance(case.get(key), str) and case[key], "Case needs " + key)
     require(case["adapter"] in ADAPTERS.get(case["kind"], ()), "Unknown kind/adapter")
+    if "remote" in case:
+        from .remote_media import validate_remote_spec
+        require(case["kind"] == "video", "remote is only supported on video cases")
+        validate_remote_spec(case["remote"])
     require(type(case.get("enabled", True)) is bool, "enabled must be bool")
     require(isinstance(case.get("tags", []), list) and all(isinstance(t, str) for t in case.get("tags", [])), "Invalid tags")
     require(isinstance(case.get("context", {}), dict), "context must be an object")
@@ -168,6 +173,15 @@ def load_pack(path=DEFAULT_PACK):
             validate_case(case)
             require(case["case_id"] not in pack["cases"], "Duplicate case_id: " + case["case_id"])
             pack["cases"][case["case_id"]] = case
+    from .remote_media import normalized_remote
+    remote_targets = {}
+    for case in pack["cases"].values():
+        if "remote" in case:
+            target = os.path.normcase(resolve_source(pack, case))
+            remote = normalized_remote(case["remote"])
+            require(target not in remote_targets or remote_targets[target] == remote,
+                    "Conflicting remote recipes for a shared source.path")
+            remote_targets[target] = remote
     return pack
 
 
@@ -199,14 +213,25 @@ def select_cases(pack, suite=None, case=None, tag=None, all_cases=False):
             and (selection.get("all") or set(c.get("tags", [])) & set(selection["tags"]))]
 
 
-def make_plan(pack, case):
+def resolve_source(pack, case):
+    source = case["source"]
+    require(source["root"] in pack["roots"], "Unknown asset root/path")
+    root = pack["roots"][source["root"]].resolve()
+    path = (root / source["path"]).resolve()
+    if "remote" in case:
+        require(root in path.parents, "Remote source.path escapes its asset root")
+    return str(path)
+
+
+def make_plan(pack, case, require_source=True):
+    validate_case(case)
     def asset(ref):
         require(isinstance(ref, dict) and ref.get("root") in pack["roots"] and isinstance(ref.get("path"), str), "Unknown asset root/path")
         return str((pack["roots"][ref["root"]] / ref["path"]).resolve())
     plan = {"id": pack["pack_id"] + ":" + case["case_id"], "case": case, "profile": None,
             "database": asset(case["database"]) if "database" in case else str(REPO / "assets/database")}
     if "source" in case:
-        plan["source_path"] = asset(case["source"])
+        plan["source_path"] = resolve_source(pack, case)
     if case.get("profile"):
         path = pack["root"] / case["profile"]
         if not path.is_file():
@@ -233,7 +258,7 @@ def make_plan(pack, case):
         plan["timestamps"] = stamps
     cards = case.get("audit", {}).get("cards_root", "cards")
     plan["cards_root"] = str(pack["roots"].get(cards, (REPO if cards == "cards" else pack["root"]) / cards))
-    for path in [Path(plan["database"]) / name for name in DB_FILES] + ([Path(plan["source_path"])] if "source_path" in plan else []):
+    for path in [Path(plan["database"]) / name for name in DB_FILES] + ([Path(plan["source_path"])] if require_source and "source_path" in plan else []):
         if not path.is_file():
             raise FileNotFoundError(str(path))
     if case.get("audit", {}).get("source_art_check") and not Path(plan["cards_root"]).is_dir():

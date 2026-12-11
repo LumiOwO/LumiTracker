@@ -359,3 +359,111 @@ All measurements below were verified on this machine (16-core CPU, bundled Pytho
   - B2: Unit tests verifying each of the 5 safety valves individually (geometry change, confusable-cluster member ALWAYS runs fresh L2, L1 cosine `< 0.996` invalidates, low `l2`/`margin` never caches, `>= 0.15 s` forces refresh, backward clock jump resets cache).
 - **Full Host Acceptance**:
   - MSBuild Debug/Release x64, isolated `dotnet test -p:LumiTestBuild=true`, 4/4 Main/OB `--smoke-resources`, all Watcher Python test suites, 2x cold DB SHA-256 + `556/556` + `741/741` audit, Stage 1A `validate --all` (171 PASS) + `suite fast` (157 PASS / 0 FAIL / 0 XFAIL, incl. all 20 `center_cards`, 10 `digit`, 14 `round`), `suite all --benchmark` + `perf-compare`, full `BV19bCgzLEbo` (`19,578` frames) ON/OFF parity for both `dirty_roi_gating` and `stable_slot_l2_reuse`, 20/30/50 Hz cross-FPS invariance, and 300-sample 1080p/2K latency benchmarks vs Legacy BEFORE and Commit 1.
+
+---
+
+## 10. Phase 8 (Stage 1B): Remote Video Acquisition Extension for Offline Test Pipeline
+
+### 10.1 Design Principle: Minimal Extension on Existing `video` Cases (Zero Downstream Fork)
+- Rather than inventing a second `source` contract or hash-named cache hierarchy, `remote` is an **optional acquisition recipe** attached to any normal `kind == "video"` case that retains its canonical local `source: { "root": "...", "path": "..." }`.
+- When the resolved local `source_path` already exists, the pipeline reuses it directly; when missing, a main-process pre-flight step downloads the video into `source_path` before entering the existing worker/replay path.
+- **Zero changes** are needed in `sources.py`, `backend.py`, `checks.py`, `templates/viewer.html`, `apply_review`, `compare`, or `perf-compare`, and manual local file drop-in works offline with zero `yt-dlp` or cookie requirements.
+
+### 10.2 Case Schema & Pack Consistency (`watcher/test/pipeline/config.py`)
+- **`remote` field** (optional, allowed ONLY when `case["kind"] == "video"`):
+  ```json
+  "remote": {
+    "url": "https://www.bilibili.com/video/BV19bCgzLEbo",
+    "clip": null,
+    "quality": "1080p"
+  }
+  ```
+  - Allowed keys: `{"url", "clip", "quality"}` (reject unknown keys to catch typos early).
+  - `url`: required non-empty `str`; parsed via `urllib.parse.urlsplit`; MUST use scheme `https`, have no embedded username/password (`parsed.username is None and parsed.password is None`), and have a normalized lowercase hostname strictly equal to or a subdomain of:
+    - Bilibili (`provider = "bilibili"`): `bilibili.com`, `b23.tv`
+    - YouTube (`provider = "youtube"`): `youtube.com`, `youtu.be`
+  - `clip`: optional `None` (default = download full video) or `{"start": <number >= 0>, "end": <number > start>}` (finite `int`/`float` seconds, matching `replay.start` / `replay.end`; allowed keys `{"start", "end"}`). Note: when `clip` is omitted/`None`, `replay.start`/`replay.end` address the full source timeline; when `clip` is set, the cached file contains only that clipped segment starting at relative `0 s`.
+  - `quality`: optional `str`, default `"1080p"`, restricted to `{"720p", "1080p", "1440p", "best"}`. Because bundled OpenCV (`cicd/wheels/build_opencv_minimal.ps1`) uses Windows Media Foundation (`WITH_FFMPEG=OFF`), the `yt-dlp` format selector prioritizes H.264 (`avc1`) MP4 `<= max_height` via `-S "vcodec:h264,res:<H>,ext:mp4:m4a"` with `-f "bv*[vcodec^=avc1][height<=<H>]+ba[ext=m4a]/b[vcodec^=avc1][height<=<H>]/bv*[height<=<H>]+ba/b[height<=<H>]"` (or omit `height<=<H>` for `"best"`), `--merge-output-format mp4`, and `--remux-video mp4` (requiring `ffmpeg` when remux/merge/clip is needed), plus a post-download OpenCV `cv2.VideoCapture.isOpened()` readability check before publishing.
+- **Containment & Pack-Level Conflict Checks**:
+  - In `make_plan(pack, case, require_source=True)`:
+    - Resolve `source_path = (pack["roots"][root] / path).resolve()` and require that for `remote` cases, `source_path` remains strictly inside `pack["roots"][root].resolve()` (preventing `..` path traversal on download writes).
+    - Default `require_source=True` preserves existing behavior for all callers. `validate` passes `require_source=not bool(case.get("remote"))` so `validate --all` stays 100% offline and fast even before remote videos are downloaded.
+  - In `load_pack()`: verify that if multiple cases declare `remote` and resolve to the same `source_path`, their normalized `(provider, url, clip, quality)` specs are identical (fail fast with `ConfigError` on conflicting specs for one file path).
+- **Dedicated Remote Asset Root (`cards/testcases/pack.json`)**:
+  - Add `"remote_media": "media/remote"` to `asset_roots` in branch-local `cards/testcases/pack.json`. By default remote videos land inside already-gitignored `cards/testcases/media/remote/`; any machine or worktree wanting remote downloads stored elsewhere (e.g., a shared drive or `temp/`) overrides ONLY `"remote_media"` in gitignored `pack.local.json` without affecting `media/frames/` or `media/crops/`.
+  - Compatibility note: adding `video-bv-72-match` (`tags: ["video", "remote"]`, `enabled: true`) to `cards/testcases/cases/videos.json` automatically includes it in `suites/videos.json` and `suites/all.json` (while `suites/fast.json` remains 162 cases, zero videos). Existing `all`-suite baselines for `compare_runs.py` should be regenerated after adding the case (`OBSERVED` remains accepted by `verify.ps1`).
+
+### 10.3 Zero-Leak Local Privacy Config (`watcher/test/pipeline/remote_media.py`)
+- Modeled directly on Card Studio `cicd/card_studio/credentials.py`: **zero machine-local absolute paths or secrets in tracked files or `.remote.json`**, and **zero private acquisition configuration values** (`cookies_file` path/contents, `cookies_from_browser`, `proxy` URL/credentials, custom tool paths, `local_config.json` path) emitted in `doctor`, logs, errors, `report.json`, or `report.html` (while preserving existing frozen `runner.py`/`backend.py` fields such as `source_path`, `run_dir`, and `doctor.repo` untouched).
+- **Config File Resolution Precedence**:
+  1. Explicit CLI `--media-config <path>` (resolved before `os.chdir` in `run_pipeline.py`)
+  2. Environment variable `LUMITRACKER_TEST_CONFIG`
+  3. Default ignored path `temp/backend_tests/local_config.json` (if present; covered by root `.gitignore` `/temp`)
+- **Config JSON Schema** (shipped as zero-secret placeholder template `watcher/test/pipeline/local_config.example.json`):
+  ```json
+  {
+    "schema_version": 1,
+    "tools": {
+      "yt_dlp": "",
+      "ffmpeg": ""
+    },
+    "providers": {
+      "bilibili": {
+        "cookies_file": "",
+        "cookies_from_browser": "",
+        "proxy": ""
+      },
+      "youtube": {
+        "cookies_file": "",
+        "cookies_from_browser": "",
+        "proxy": ""
+      }
+    }
+  }
+  ```
+- **Per-Field Resolution**:
+  - `tools.yt_dlp` / `tools.ffmpeg`: local config value > env (`LUMITRACKER_YT_DLP` / `LUMITRACKER_FFMPEG`) > `shutil.which("yt-dlp")` / `shutil.which("ffmpeg")`.
+  - `providers.<p>.cookies_file`: local config value (relative paths resolved against `config_path.parent`, matching `pack.json`) > env (`LUMITRACKER_BILI_COOKIES` / `LUMITRACKER_YT_COOKIES`, relative paths resolved against `REPO`).
+  - `providers.<p>.cookies_from_browser`: local config value > env (`LUMITRACKER_BILI_COOKIES_BROWSER` / `LUMITRACKER_YT_COOKIES_BROWSER`). Used only when `cookies_file` is empty.
+  - `providers.<p>.proxy`: local config value > env (`LUMITRACKER_BILI_PROXY` / `LUMITRACKER_YT_PROXY`).
+- **Zero-Leak Reporting & Subprocess Output Isolation**:
+  - `describe_media_config(cfg)` (returned by `doctor`) emits ONLY non-secret booleans/sources (`yt_dlp_available`, `ffmpeg_available`, `config_loaded`, per-provider `cookies_configured`, `cookies_source`, `proxy_configured`) — never cookie contents, cookie/tool/config paths, or proxy URLs.
+  - All `yt-dlp` invocations MUST capture both stdout and stderr (`capture_output=True, text=True, encoding="utf-8", errors="replace"`) so downloader output can never contaminate `run_pipeline.py`'s JSON stdout (parsed by `verify.ps1`) and downloader warnings (which can echo malformed cookie lines) are never forwarded; similarly, wrap config-file I/O, cookie-file I/O, and subprocess launch exceptions in sanitized application-owned errors (never interpolating raw `local_config`, `cookies_file`, `proxy`, or tool paths into exception text that `error_result()` or top-level CLI error handling serializes).
+
+### 10.4 Atomic Download, Sidecar Freshness Guard & Runner Integration
+- **Sidecar Path**: `Path(str(target_path) + ".remote.json")` storing strictly non-secret metadata: `{"schema_version": 1, "complete": true, "provider", "url", "clip", "quality", "fetched_at"}`.
+- **`ensure_remote_video(target_path, remote, media_config, offline=False, refresh=False)`**:
+  1. If `target_path.is_file()` and not `refresh`:
+     - If sidecar exists: read it; if `complete is True` and `(provider, url, clip, quality)` matches `normalized_remote(remote)` -> return `{"status": "cached"}`. If `complete is not True` (interrupted prior update), refuse to treat as a valid cache hit or manual file (in online mode re-download cleanly; in offline mode raise `FileNotFoundError`). If `complete is True` and metadata mismatches -> raise `ConfigError` instructing `--refresh-media` or a distinct `source.path`.
+     - If sidecar does NOT exist: treat as manually provided local video -> return `{"status": "local"}`.
+  2. If `offline`: raise `FileNotFoundError` (so `required: false` cases `SKIP` and `required: true` cases `ERROR`).
+  3. Create destination directory `target_path.parent.mkdir(parents=True, exist_ok=True)` (after containment validation in `make_plan`).
+  4. Reject obvious standalone YouTube playlist URLs (`/playlist` path) during URL validation; reject `clip` combined with a `socks*://` proxy with an actionable sanitized `ConfigError` (since `yt-dlp`'s `FFmpegFD` section downloader does not support SOCKS proxies). Download via `subprocess.run(argv, shell=False, capture_output=True, text=True, encoding="utf-8", errors="replace")` into `tempfile.TemporaryDirectory(dir=target_path.parent, prefix=".fetch_")` using:
+     - `--ignore-config` (blocks ambient global/user `yt-dlp` configs from breaking downloads),
+     - `--no-playlist`, `--merge-output-format mp4`, `--remux-video mp4`, format/sort flags for `quality`, `-o <tmpdir>/video.%(ext)s`,
+     - `--ffmpeg-location <ffmpeg_path>` when `ffmpeg` is configured/available (requiring `ffmpeg` when `clip` is set, and failing cleanly if a selected merge/remux requires `ffmpeg` while missing),
+     - `--download-sections *{start}-{end} --force-keyframes-at-cuts` when `clip` is set,
+     - **disposable cookie copy**: when `cookies_file` is configured, verify it exists and copy it to `tmpdir / "cookies.txt"` via `shutil.copyfile` (wrapping any `OSError` in a sanitized exception), passing `--cookies <tmpdir>/cookies.txt` so `yt-dlp`'s cookie-jar save-on-close NEVER mutates the user's original cookie file (otherwise `--cookies-from-browser <browser>` if configured),
+     - `--proxy <proxy>` if configured, and `-- <url>`.
+  5. Verify **exactly one** non-empty output `.mp4` exists inside `tmpdir` AND decodes at least one non-empty frame with `cv2.VideoCapture` (`cap.isOpened()` and `ok, frame = cap.read()` with `ok and frame is not None and frame.size > 0`, always calling `cap.release()` in `finally` before file replacement on Windows), then publish with consistent sidecar bracketing:
+     - Write `<target>.remote.json` atomically with `"complete": False` (staging marker so an interruption between replacements can never be misread as either the old recipe or a manual drop-in),
+     - Atomically `os.replace(downloaded, target_path)`,
+     - Write final `<target>.remote.json` atomically with `"complete": True` and `(provider, url, clip, quality, fetched_at)`.
+     - `TemporaryDirectory` cleanup guarantees zero stray `.part`, `.m4s`, or disposable `cookies.txt` files on success or failure.
+- **CLI & Runner Lifecycle (`runner.py`, `run_pipeline.py`)**:
+  - Add `--media-config PATH` to `doctor`, `validate`, `fetch`, and `run`; add `--offline` and `--refresh-media` to `run`; add `fetch` subcommand (`--pack`, selection flags, `--media-config`, `--refresh-media`).
+  - In `run_cases()`:
+    1. First build a source-optional plan (`make_plan(pack, case, require_source=False)`) inside the per-case exception boundary so containment, schema, profile, and expectations are validated **before** any directory creation or download;
+    2. Next, deduplicate valid enabled remote cases by resolved `source_path` and run `ensure_remote_video(...)` once per unique target in the main process inside a per-target `try/except`, caching any exception in `fetch_errors[source_path]`;
+    3. Finally, for every case, translate any `fetch_errors[source_path]` through `error_result(case, pack["pack_id"], exc)` (preserving `SKIP` for `required=False` `FileNotFoundError` and `ERROR` otherwise) or finalize `make_plan(..., require_source=True)` and dispatch to the untouched `execute_case()` -> `VideoSource` pipeline (keeping network I/O outside `ProcessPoolExecutor` and outside `timing.backend`).
+  - In `validate`: pass `require_source=not bool(case.get("remote"))` and include `"remote_cached": bool` for remote cases without making network calls.
+  - Register `video-bv-72-match` (`https://www.bilibili.com/video/BV19bCgzLEbo`, `quality: "1080p"`, `tags: ["video", "remote"]`, `profile: "current"`, `source: {"root": "remote_media", "path": "BV19bCgzLEbo_1080p.mp4"}`) in branch-local `cards/testcases/cases/videos.json`.
+
+### 10.5 Phase 8 Verification Plan
+- **Offline Unit Tests** (mocked `subprocess.run`, zero network, wired into `verify.ps1`):
+  - Schema validation: `remote` rejected on non-`video` cases, URL scheme/host/credential whitelist (`bilibili.com`, `b23.tv`, `youtube.com`, `youtu.be` allowed; `http://`, `file://`, embedded creds, unknown hosts rejected), `clip` bounds, `quality` preset, unknown keys, path traversal containment (verified BEFORE any mkdir/download), pack-level conflicting `remote` on shared `source_path`.
+  - Privacy & subprocess safety: config precedence (`--media-config` > `LUMITRACKER_TEST_CONFIG` > default `temp/backend_tests/local_config.json` > env > `PATH`), relative path resolution, `describe_media_config()` and download error sanitization never leak cookies/proxy/paths/raw `yt-dlp` stderr, `--ignore-config` passed, `capture_output=True` set, and original `cookies_file` verified byte-for-byte unchanged even when mocked `yt-dlp` rewrites its `--cookies` argument.
+  - Acquisition & runner: missing destination parent auto-created after containment check, cache hit (`cached`), manual file without sidecar (`local`), sidecar mismatch raises `ConfigError`, interrupted replacement (`complete: False` between video/sidecar swap) rejected as neither cache hit nor manual drop-in, `--refresh-media` overwrites cleanly, `--offline` yields `SKIP` (`required=False`) / `ERROR` (`required=True`) per case without aborting the batch, missing `ffmpeg` rejected when `clip` set, OpenCV unreadable-video check rejects corrupt output before replacing target, deduplication by resolved `source_path` (1 fetch for two cases sharing one destination; 2 fetches for one URL targeting two distinct destinations/clips), `validate` offline behavior, and `fetch` subcommand output.
+- **Host End-to-End Acceptance**:
+  - `validate --all` passes offline (`172 PASS`, exit 0); `suite fast` stays 0-video / 0-network (`162 cases`: `157 PASS / 5 OBSERVED / 0 FAIL`).
+  - Configure gitignored `temp/backend_tests/local_config.json` pointing to existing gitignored `agent/temp/bili_cookies.txt` and verify: real `doctor` (zero secret paths), `fetch --case video-bv-72-match` (fresh download + `.remote.json` + OpenCV openable + `bili_cookies.txt` SHA-256 unchanged), full replay `run --case video-bv-72-match --visualization` (verifying `VideoSource` exact-EOF `diff=0` and clean `OBSERVED` report/HTML), cached `--offline` hit, and strict privacy scan of `git diff --cached`, `git -C cards diff --cached`, `doctor`, `report.json`, and `report.html`.

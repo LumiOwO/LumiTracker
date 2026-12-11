@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from .checks import aggregate, evaluate, median_timings, perf_compare
 from .config import DB_FILES, DEFAULT_PACK, REPO, RUNS, apply_review, json_text, load_pack, make_plan, read_json, require, select_cases, write_json
+from .remote_media import cached_status, describe_media_config, ensure_remote_video, load_media_config
 
 _session = None
 
@@ -81,18 +82,59 @@ def print_summary(report):
         sys.stderr.write("HTML: " + report["html"] + "\n")
 
 
-def run_cases(pack, cases, args):
-    visualization = args.visualization if args.visualization is not None else pack.get("visualization", False) and not args.benchmark
-    options = {"repeat": args.repeat, "benchmark": args.benchmark, "observe": args.observe, "overlays": visualization}
-    results, work = [], []
+def prepare_media(pack, cases, args):
+    results, plans, targets = [], [], {}
     for case in cases:
         if not case.get("enabled", True):
             results.append({"id": pack["pack_id"] + ":" + case["case_id"], "status": "SKIP", "reason": "Disabled"})
             continue
         try:
-            work.append((make_plan(pack, case), options))
+            plan = make_plan(pack, case, require_source=False)
+            plans.append(plan)
+            if case.get("remote"):
+                targets.setdefault(os.path.normcase(plan["source_path"]), (plan["source_path"], case["remote"]))
         except (OSError, ValueError, TypeError, KeyError) as exc:
             results.append(error_result(case, pack["pack_id"], exc))
+    fetched, fetch_errors = {}, {}
+    cfg, config_error = None, None
+    for key, (target, remote) in targets.items():
+        try:
+            status = None if args.refresh_media else cached_status(Path(target), remote)
+            if status:
+                fetched[key] = status
+                continue
+            if getattr(args, "offline", False):
+                raise FileNotFoundError("Remote video unavailable offline; fetch it first")
+            if cfg is None and config_error is None:
+                try:
+                    cfg = load_media_config(getattr(args, "media_config", None))
+                except (OSError, ValueError, TypeError, KeyError) as exc:
+                    config_error = exc
+            if config_error is not None:
+                raise config_error
+            fetched[key] = ensure_remote_video(target, remote, cfg, refresh=args.refresh_media)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            fetch_errors[key] = exc
+    valid = []
+    for plan in plans:
+        key = os.path.normcase(plan.get("source_path", ""))
+        if key in fetch_errors:
+            results.append(error_result(plan["case"], pack["pack_id"], fetch_errors[key]))
+        else:
+            valid.append(plan)
+    return valid, results, fetched
+
+
+def run_cases(pack, cases, args):
+    visualization = args.visualization if args.visualization is not None else pack.get("visualization", False) and not args.benchmark
+    options = {"repeat": args.repeat, "benchmark": args.benchmark, "observe": args.observe, "overlays": visualization}
+    plans, results, _ = prepare_media(pack, cases, args)
+    work = []
+    for plan in plans:
+        try:
+            work.append((make_plan(pack, plan["case"], require_source=True), options))
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            results.append(error_result(plan["case"], pack["pack_id"], exc))
     if args.jobs == 1:
         for item in work:
             try:
@@ -130,22 +172,26 @@ def visualization_flags(cli):
 def parser():
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="command", required=True)
-    for command in ("list", "validate", "run"):
+    for command in ("list", "validate", "fetch", "run"):
         child = sub.add_parser(command)
         child.add_argument("--pack", default=str(DEFAULT_PACK))
         if command != "list":
+            child.add_argument("--media-config")
             select = child.add_mutually_exclusive_group()
             select.add_argument("--suite")
             select.add_argument("--case")
             select.add_argument("--tag")
             select.add_argument("--all", dest="all_cases", action="store_true")
+        if command in ("fetch", "run"):
+            child.add_argument("--refresh-media", action="store_true")
         if command == "run":
+            child.add_argument("--offline", action="store_true")
             child.add_argument("--observe", action="store_true")
             child.add_argument("--benchmark", action="store_true")
             child.add_argument("--repeat", type=int, default=1)
             child.add_argument("--jobs", type=int, default=1)
             visualization_flags(child)
-    sub.add_parser("doctor")
+    sub.add_parser("doctor").add_argument("--media-config")
     child = sub.add_parser("compare")
     child.add_argument("--run", required=True)
     child.add_argument("--expectations", required=True)
@@ -175,6 +221,10 @@ def main(argv=None):
             output = {"python": sys.executable, "version": sys.version, "opencv": cv2.__version__, "numpy": numpy.__version__,
                       "repo": str(REPO), "database_available": all((REPO / "assets/database" / name).is_file() for name in DB_FILES),
                       "default_pack_available": DEFAULT_PACK.is_file()}
+            try:
+                output["remote_media"] = describe_media_config(load_media_config(args.media_config))
+            except (OSError, ValueError) as exc:
+                output["remote_media"] = {"status": "ERROR", "reason": str(exc)}
         elif args.command == "perf-compare":
             output = {"cases": perf_compare(read_report(args.base), read_report(args.target))}
             sys.stderr.write("Case / state                              mean delta ms   p95 delta ms\n")
@@ -202,12 +252,27 @@ def main(argv=None):
                 if args.command == "run":
                     require(args.repeat > 0 and args.jobs > 0, "repeat and jobs must be positive")
                     output = run_cases(pack, cases, args)
+                elif args.command == "fetch":
+                    plans, results, fetched = prepare_media(pack, cases, args)
+                    for plan in plans:
+                        result = {"id": plan["id"], "status": "PASS" if plan["case"].get("remote") else "SKIP"}
+                        if plan["case"].get("remote"):
+                            result["remote_media"] = fetched[os.path.normcase(plan["source_path"])]
+                        else:
+                            result["reason"] = "No remote recipe"
+                        results.append(result)
+                    order = {pack["pack_id"] + ":" + c["case_id"]: i for i, c in enumerate(cases)}
+                    results.sort(key=lambda r: order[r["id"]])
+                    output = {"results": results, "summary": aggregate(results)}
                 else:
                     results = []
                     for case in cases:
                         try:
-                            make_plan(pack, case)
-                            results.append({"id": pack["pack_id"] + ":" + case["case_id"], "status": "PASS" if case.get("enabled", True) else "SKIP"})
+                            plan = make_plan(pack, case, require_source=not bool(case.get("remote")))
+                            result = {"id": pack["pack_id"] + ":" + case["case_id"], "status": "PASS" if case.get("enabled", True) else "SKIP"}
+                            if case.get("remote"):
+                                result["remote_cached"] = bool(cached_status(Path(plan["source_path"]), case["remote"]))
+                            results.append(result)
                         except (OSError, ValueError, TypeError, KeyError) as exc:
                             results.append(error_result(case, pack["pack_id"], exc))
                     output = {"results": results, "summary": aggregate(results)}

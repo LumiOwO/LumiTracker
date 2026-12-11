@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "tools": {
+    "yt_dlp": "",
+    "ffmpeg": ""
+  },
+  "providers": {
+    "bilibili": {
+      "cookies_file": "",
+      "cookies_from_browser": "",
+      "proxy": ""
+    },
+    "youtube": {
+      "cookies_file": "",
+      "cookies_from_browser": "",
+      "proxy": ""
+    }
+  }
+}

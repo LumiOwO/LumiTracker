@@ -132,6 +132,7 @@ try {
     $python = Join-Path $repoRoot 'python\python.exe'
     $pipeline = 'src\LumiTracker.Watcher\watcher\test\run_pipeline.py'
     Invoke-Checked $python @('-E', '-B', 'src\LumiTracker.Watcher\watcher\test\pipeline\test_pipeline.py')
+    Invoke-Checked $python @('-E', '-B', 'src\LumiTracker.Watcher\watcher\test\pipeline\test_remote_media.py')
     foreach ($extraTest in @(
         'src\LumiTracker.Watcher\watcher\test\test_protocol.py',
         'src\LumiTracker.Watcher\watcher\test\test_runtime.py',
