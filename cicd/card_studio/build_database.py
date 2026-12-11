@@ -28,17 +28,10 @@ import numpy as np
 
 from watcher.config import LoadConfig, LogDebug, LogWarning
 from watcher.enums import EActionCardType, EAnnType, ECostType, ECtrlType, EElementType, ELanguage
-from watcher.cv_recognition import descriptor_metadata, extract_l1, extract_l2, safe_mask
-from watcher.feature import (
-    CropBox,
-    ExtractFeature_Control,
-    ExtractFeature_Control_Single,
-    ExtractFeature_Digit,
-    FeatureDistance,
-    ImageHash,
-)
-from watcher.image_io import LoadImage, SaveImage
-from watcher.text_cv import ExtractDigitGlyph, ExtractControlStrip, MakeSyntheticChevron, normalize
+from watcher.cv.recognition import descriptor_metadata, extract_l1, extract_l2, safe_mask
+from watcher.cv.feature import CropBox, ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit, FeatureDistance, ImageHash
+from watcher.cv.image_io import LoadImage, SaveImage
+from watcher.cv.text import ExtractDigitGlyph, ExtractControlStrip, MakeSyntheticChevron, normalize
 
 
 def check_write(path, allow_shared_write=False):

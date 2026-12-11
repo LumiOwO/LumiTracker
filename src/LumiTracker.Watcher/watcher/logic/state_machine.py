@@ -1,14 +1,22 @@
 """Deterministic temporal game arbitration over scalar observations."""
 
 from collections import Counter
+from enum import IntEnum
+
+
+class EGameState(IntEnum):
+    GameNotStarted = 0
+    StartingHand = 1
+    ActionPhase = 2
+    NatureAndWisdom = 3
+
 from datetime import datetime, timedelta
 
-from ..config import cfg as default_cfg
-from ..enums import EActionCard, EGameEvent, ETurn
-from ..stream_filter import (StreamFilter, DEFAULT_PROFILE, FAST_PROFILE, CARD_PLAYED_PROFILE,
-                             CHAR_IN_GAME_FALLBACK_PROFILE, TURN_PROFILE, ROUND_PROFILE, PHASE_PROFILE)
-from .card_flow import CardFlowLogic
-from .observation import EmittedEvent, SensorDirective, DepartureDirective
+from watcher.config import cfg as default_cfg
+from watcher.enums import EActionCard, EGameEvent, ETurn
+from watcher.logic.stream_filter import StreamFilter, DEFAULT_PROFILE, FAST_PROFILE, CARD_PLAYED_PROFILE, CHAR_IN_GAME_FALLBACK_PROFILE, TURN_PROFILE, ROUND_PROFILE, PHASE_PROFILE
+from watcher.logic.card_flow import CardFlowLogic
+from watcher.logic.observation import EmittedEvent, SensorDirective, DepartureDirective
 
 
 class _ObservationClock:
@@ -127,13 +135,14 @@ class _Played:
         return self.card_id_signal
 
 
-class GameLogicEngine:
-    def __init__(self, observer_mode="auto", cfg=None, logger=None):
+class GameStateMachine:
+    def __init__(self, observer_mode="auto", cfg=None, logger=None, error_logger=None):
         if observer_mode not in ("auto", "self", "observer"):
             raise ValueError("observer_mode must be auto, self, or observer")
         self.cfg = cfg or default_cfg
         self.clock = _ObservationClock()
         self.logger = logger
+        self.error_logger = error_logger
         self.observer_mode = observer_mode
         self.state_name = "GameNotStarted"
         self.reset_epoch = 0
@@ -163,7 +172,10 @@ class GameLogicEngine:
             self.logger(**payload)
 
     def LogError(self, **payload):
-        self.LogDebug(**payload)
+        if self.error_logger:
+            self.error_logger(**payload)
+        else:
+            self.LogDebug(**payload)
 
     def _ResetComponents(self):
         self.game_over_filter = StreamFilter("Null", ctx=self, **DEFAULT_PROFILE)
@@ -282,6 +294,7 @@ class GameLogicEngine:
             self._ignore_mid_match_until = self._last_recovery_poll_t = float("-inf")
             self.round = 0
             self.turn = self.first_turn = ETurn.Null
+            self.mid_match_join = False
             self.history_capture_armed = False
             self.my_card_back_ready = self.op_card_back_ready = False
             directive.clear_card_backs = True

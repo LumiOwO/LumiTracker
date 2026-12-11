@@ -147,7 +147,8 @@ try {
         'src\LumiTracker.Watcher\watcher\test\test_center_layout.py',
         'src\LumiTracker.Watcher\watcher\test\test_cv_tasks.py',
         'src\LumiTracker.Watcher\watcher\test\test_logic_pipeline_v2.py',
-        'src\LumiTracker.Watcher\watcher\test\test_logic_engine_pure.py'
+        'src\LumiTracker.Watcher\watcher\test\test_logic_engine_pure.py',
+        'src\LumiTracker.Watcher\watcher\test\test_v23_architecture.py'
     )) {
         if (Test-Path -LiteralPath (Join-Path $repoRoot $extraTest)) {
             Invoke-Checked $python @('-E', '-B', $extraTest)

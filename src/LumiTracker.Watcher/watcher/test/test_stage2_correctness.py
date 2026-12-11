@@ -13,13 +13,14 @@ os.chdir(REPO)
 
 import cv2
 import numpy as np
-from watcher.clock import VirtualClock
-from watcher.context import RuntimeContext
+from watcher.engine.clock import VirtualClock
+from watcher.engine.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
-from watcher.enums import EGameEvent, ERegionType, ERatioType
-from watcher.feature import CropBox
-from watcher.states.base import EGameState
-from watcher.tasks.card_flow import CardFlowTask
+from watcher.enums import EGameEvent, ERegionType, ERatioType, ETurn
+from watcher.cv.feature import CropBox
+from watcher.logic import EGameState, FrameObservation, SensorDirective
+from sensor_test_support import flush_events
+from watcher.logic.card_flow import CardFlowLogic
 from pipeline.test_pipeline import fake_database
 
 
@@ -31,7 +32,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
 
     def MakeFlow(self):
         manager = self.MakeManager()
-        task = CardFlowTask(manager, need_deck=False, need_dump=False)
+        task = CardFlowLogic(manager.logic, need_dump=False)
         task.filter = Mock(window_time=1.0, min_frames=3, max_dt=0.10)
         task.filter.Filter.return_value = 0
         task.filter.PrevSignalHasLeft.return_value = False
@@ -40,83 +41,83 @@ class Stage2CorrectnessTests(unittest.TestCase):
 
     def Detect(self, manager, task, when, detections):
         manager.ctx.clock.AdvanceTo(when)
-        task.SetFrameBuffer(np.zeros((40, 40, 4), np.uint8))
-        boxes = [CropBox(0, 0, 10, 20) for _ in detections]
-        with patch.object(task, "DetectCenterCards", return_value=(boxes, [0] * len(boxes))), \
-                patch("watcher.tasks.card_flow.ActionCardHandler") as handler:
-            handler.UpdateBatch.return_value = [(card, dist, []) for card, dist in detections]
-            task._DetectCards()
+        engine = manager.logic
+        if when < engine.clock.t:
+            task.Reset()
+        obs = FrameObservation(when, center_count=len(detections),
+                               center_slots=[(card, dist, None) for card, dist in detections])
+        engine.clock.Update(obs)
+        task.Observe(obs)
+
 
     def TestActionPhaseKeepsMissingCardBackThroughRoundOne(self):
         manager = self.MakeManager()
-        state = manager.states[EGameState.ActionPhase.value]
-        back = manager.task_registry.CardBack
-        for round_number in (0, 1):
+        manager.state = EGameState.ActionPhase
+        for round_number in (0, 1, 2):
             manager.round = round_number
-            for my_missing, op_missing in ((True, True), (True, False), (False, True)):
-                manager.my_card_back = np.zeros((0,)) if my_missing else np.ones((3, 3))
-                manager.op_card_back = np.zeros((0,)) if op_missing else np.ones((3, 3))
-                with self.subTest(round=round_number, my=my_missing, op=op_missing):
-                    self.assertEqual(state.CollectTasks().count(back), 1)
-            manager.my_card_back = np.ones((3, 3))
-            manager.op_card_back = np.ones((3, 3))
-            self.assertNotIn(back, state.CollectTasks())
-        manager.my_card_back = np.zeros((0,))
-        manager.round = 2
-        self.assertIn(back, state.CollectTasks())
+            for my_missing, op_missing in ((True, True), (True, False), (False, True), (False, False)):
+                manager.logic.my_card_back_ready = not my_missing
+                manager.logic.op_card_back_ready = not op_missing
+                directive = manager.logic._Directive(SensorDirective())
+                self.assertEqual(directive.need_card_back, my_missing or op_missing)
+                self.assertEqual(manager.sensors._sensors.count(manager.sensors.card_back), 1)
+            self.assertFalse(manager.logic._Directive(SensorDirective()).need_card_back)
+
 
     def TestMissingCardBackWarnsOnceOnlyAfterRoundOne(self):
         manager = self.MakeManager()
-        task = manager.task_registry.CardFlow
-        with patch.object(manager.ctx, "LogError") as error:
+        task = manager.sensors.deck
+        flow = manager.logic.card_flow
+        with patch.object(manager.logic, "LogError") as error:
             for round_number in (0, 1):
                 manager.round = round_number
                 self.assertFalse(task._IsCardBackValid(False))
                 self.assertFalse(task._IsCardBackValid(True))
+                flow.Observe(FrameObservation(0))
             error.assert_not_called()
-            self.assertFalse(task.invalid_card_back_notified)
+            self.assertFalse(flow.invalid_card_back_notified)
             manager.round = 2
             for _ in range(2):
                 self.assertFalse(task._IsCardBackValid(False))
                 self.assertFalse(task._IsCardBackValid(True))
+                flow.Observe(FrameObservation(0))
             error.assert_called_once()
         task.scale = 1.0
         manager.my_card_back = np.ones((3, 3), np.uint8)
         self.assertTrue(task._IsCardBackValid(False))
 
+
     def TestCharacterCompletionOrdersEmitExactlyOnce(self):
         for first_side in ("my", "op", "both"):
             with self.subTest(first_side=first_side):
                 manager = self.MakeManager()
-                task = manager.task_registry.AllCharacters
-                for single in task.tasks:
-                    single.TickVS = Mock()
+                engine = manager.logic
                 first_indices = range(3) if first_side == "my" else range(3, 6)
                 if first_side == "both":
                     first_indices = range(6)
                 for index in first_indices:
-                    task.tasks[index].card_id = index
+                    engine.characters[index] = index
                 with patch.object(manager.ctx, "EmitEvent") as emit, \
-                        patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch",
-                              side_effect=lambda handlers, *args: [(-1, 100, []) for _ in handlers]), \
-                        patch("watcher.tasks.characters.ChracterName", side_effect=lambda card, db: str(card)):
-                    task.TickVS()
+                        patch("watcher.engine.frame_manager.ChracterName", side_effect=lambda card, db: str(card)):
+                    engine._Characters(FrameObservation(0))
+                    flush_events(manager)
                     if first_side == "op":
                         self.assertEqual(manager.op_characters, [3, 4, 5])
                         emit.assert_not_called()
-                    for index in range(6):
-                        task.tasks[index].card_id = index
-                    task.TickVS()
-                    task.TickVS()
+                    engine.characters = list(range(6))
+                    engine._Characters(FrameObservation(0))
+                    engine._Characters(FrameObservation(0))
+                    flush_events(manager)
                     self.assertEqual([call.args[0] for call in emit.call_args_list],
                                      [EGameEvent.MyCharacters, EGameEvent.OpCharacters])
                     self.assertEqual(emit.call_args_list[0].kwargs["cards"], [0, 1, 2])
                     self.assertEqual(emit.call_args_list[1].kwargs["cards"], list(range(6)))
                     self.assertEqual(emit.call_args_list[1].kwargs["names"], ["3", "4", "5"])
-                task.Reset()
-                self.assertFalse(task.my_emitted)
-                self.assertFalse(task.op_emitted)
-                self.assertEqual([single.card_id for single in task.tasks], [-1] * 6)
+                engine.StartNewGame()
+                self.assertFalse(engine.my_characters_emitted)
+                self.assertFalse(engine.op_characters_emitted)
+                self.assertEqual(engine.characters, [-1] * 6)
+
 
     def TestCardFlowUsesQualityVotesAndRejectsWeakSingleFrame(self):
         manager, task = self.MakeFlow()
@@ -150,7 +151,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
         votes = list(task.card_recorder[1][0])
         self.Detect(manager, task, 0.35, [(-1, 100)])
         self.assertEqual(task.signaled_num_cards, 1)
-        self.assertEqual(task.signaled_timestamp, 0.35)
+        self.assertEqual(task._active_info.t_begin, 0.35)
         self.assertEqual(list(task.card_recorder[1][0]), votes)
         self.assertEqual(len(votes), 6)
         self.assertEqual(votes[-1][0], 0.30)
@@ -220,7 +221,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
         self.Detect(manager, task, 0.0, [(2, 0)])
         task.signaled_num_cards = 1
         task.signaled_timestamp = 0.0
-        task._active_info = CardFlowTask.SignalInfo(1, 0.0, 0.0, [2], True)
+        task._active_info = CardFlowLogic.SignalInfo(1, 0.0, 0.0, [2], True)
         self.Detect(manager, task, 5.0, [])
         self.assertEqual(task.GetRecordedCards(1), ([2], True))
         task.filter.PrevSignalHasLeft.return_value = True
@@ -236,7 +237,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
         self.Detect(manager, task, 10.0, [(2, 0)])
         task.signaled_num_cards = 1
         task.signaled_timestamp = 10.0
-        task.signal_queue.append(CardFlowTask.SignalInfo(1, 9.0, 10.0, [2], True))
+        task.signal_queue.append(CardFlowLogic.SignalInfo(1, 9.0, 10.0, [2], True))
         task.my_deck_queue.append(10.0)
         task.op_deck_queue.append(10.0)
         self.Detect(manager, task, 0.0, [(1, 0)])
@@ -249,19 +250,18 @@ class Stage2CorrectnessTests(unittest.TestCase):
 
     def TestNatureAndWisdomConsumptionClearsEpisodeVotes(self):
         manager = self.MakeManager()
-        state = manager.states[EGameState.NatureAndWisdom.value]
-        state.stage = state.EStage.Count
-        state.drawn_card = 2
-        task = manager.task_registry.NatureAndWisdom_Count
+        state = manager.logic
+        state.state_name, state.stage, state.drawn_card = "NatureAndWisdom", "Count", 2
+        task = state.nature_count
         task.signaled_num_cards = 1
         task.card_recorder = {1: [deque([(0.0, 2, 3.0, 0)])]}
-        with patch("watcher.states.nature_and_wisdom.CardName", return_value="card"), \
-                patch.object(manager.task_registry.NatureAndWisdom_Select, "_Reset") as select:
-            state.HandleCountStage()
+        with patch.object(task, "Observe"), patch.object(state.nature_select, "Reset") as select:
+            state._Nature(FrameObservation(0), ETurn.Null, SensorDirective())
         select.assert_called_once_with(1, [2])
-        self.assertEqual(state.stage, state.EStage.Select)
+        self.assertEqual(state.stage, "Select")
         self.assertEqual(task.card_recorder, {})
         self.assertEqual(task.signaled_num_cards, 0)
+
 
     def TestWemeetResizesCardBacksOncePerEffectiveSize(self):
         manager = self.MakeManager("WeMeet")
@@ -272,8 +272,8 @@ class Stage2CorrectnessTests(unittest.TestCase):
         manager.FindContentBox = lambda frame: setattr(manager, "content_box", (40, 20, 680, 380))
         frame = np.zeros((420, 760, 4), np.uint8)
         with patch.object(manager, "_ResizeCardBacks", wraps=manager._ResizeCardBacks) as resize_backs, \
-                patch.object(manager.task_registry, "OnResize", wraps=manager.task_registry.OnResize) as resize_tasks, \
-                patch("watcher.engine.frame_manager.cv2.resize", wraps=cv2.resize) as resize_image:
+                patch.object(manager.sensors, "OnResize", wraps=manager.sensors.OnResize) as resize_tasks, \
+                patch("watcher.sensors.card_back_store.cv2.resize", wraps=cv2.resize) as resize_image:
             manager.Resize(720, 400)
             resize_backs.assert_not_called()
             manager.OnFrameArrived(frame)

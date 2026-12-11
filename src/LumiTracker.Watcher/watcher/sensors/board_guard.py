@@ -3,12 +3,13 @@
 import cv2
 import numpy as np
 
-from ..regions import AuxiliaryRegion
+from watcher.cv.regions import AuxiliaryRegion
+from .base import VisualSensor
 
 
-class BoardGuard:
+class BoardGuard(VisualSensor):
     def __init__(self, ctx):
-        self.ctx = ctx
+        super().__init__(ctx)
         self._coordinates = None
         self.Reset()
 
@@ -16,13 +17,19 @@ class BoardGuard:
     def is_calibrated(self):
         return self.normal_board_ema is not None
 
-    def Reset(self):
+    def Reset(self, scope="all"):
         self.normal_board_ema = None
         self.board_v = 0.0
         self.is_dimmed = False
         self._last_t = None
         self._dim_t = None
         self._warned = False
+
+    def Sense(self, frame, t, directive, obs):
+        self.Tick(frame, directive.need_tuning_chevron and self.is_dimmed)
+        obs.board_calibrated = bool(self.is_calibrated)
+        obs.board_dimmed = bool(self.is_dimmed)
+        obs.board_v = float(self.board_v)
 
     def OnResize(self, width, height, ratio_type):
         self.Reset()

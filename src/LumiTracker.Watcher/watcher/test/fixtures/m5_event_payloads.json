@@ -1,7 +1,6 @@
 [
   {
     "site": "engine/frame_manager.py",
-    "index": 0,
     "payload": {
       "type": "CaptureTest",
       "filename": "capture.png",
@@ -11,15 +10,13 @@
   },
   {
     "site": "engine/frame_manager.py",
-    "index": 2,
     "payload": {
       "type": "LogFps",
       "fps": "24.0"
     }
   },
   {
-    "site": "regions.py",
-    "index": 0,
+    "site": "cv/regions.py",
     "payload": {
       "type": "UnsupportedRatio",
       "client_width": 500,
@@ -27,8 +24,7 @@
     }
   },
   {
-    "site": "tasks/card_flow.py",
-    "index": 0,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "MyDrawn",
       "cards": [
@@ -50,8 +46,7 @@
     }
   },
   {
-    "site": "tasks/card_played.py",
-    "index": 0,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "MyPlayed",
       "card_id": 10,
@@ -59,8 +54,7 @@
     }
   },
   {
-    "site": "tasks/card_select.py",
-    "index": 0,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "MyDrawn",
       "cards": [
@@ -74,8 +68,7 @@
     }
   },
   {
-    "site": "tasks/card_select.py",
-    "index": 1,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "MyCreateDeck",
       "cards": [
@@ -88,8 +81,7 @@
     }
   },
   {
-    "site": "tasks/characters.py",
-    "index": 0,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "MyCharacters",
       "cards": [
@@ -105,8 +97,7 @@
     }
   },
   {
-    "site": "tasks/characters.py",
-    "index": 1,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "OpCharacters",
       "cards": [
@@ -125,8 +116,7 @@
     }
   },
   {
-    "site": "tasks/characters.py",
-    "index": 2,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "ActiveIndices",
       "my": 1,
@@ -138,8 +128,7 @@
     }
   },
   {
-    "site": "tasks/game_over.py",
-    "index": 0,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "GameOver",
       "info": "Game Over, last dist in window = 8",
@@ -160,16 +149,14 @@
     }
   },
   {
-    "site": "tasks/game_start.py",
-    "index": 0,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "GameStart",
       "info": "Game Started, last dist in window = 7"
     }
   },
   {
-    "site": "tasks/round.py",
-    "index": 0,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "Round",
       "info": "Found Round Text",
@@ -177,8 +164,7 @@
     }
   },
   {
-    "site": "tasks/elemental_tuning.py",
-    "index": 0,
+    "site": "engine/frame_manager.py",
     "payload": {
       "type": "MyDiscard",
       "cards": [

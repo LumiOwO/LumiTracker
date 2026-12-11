@@ -7,7 +7,7 @@ from collections import OrderedDict
 
 from .schema import COMMANDS, Envelope, ProtocolError
 from .command_server import CommandServer
-from ..clock import VirtualClock
+from watcher.engine.clock import VirtualClock
 
 
 class SessionController:

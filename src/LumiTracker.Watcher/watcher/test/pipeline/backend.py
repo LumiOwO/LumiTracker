@@ -96,7 +96,6 @@ class Observer:
         self.frame = None
 
 
-
 def enum_name_for(family, identity):
     if not isinstance(identity, int) or identity < 0:
         return None
@@ -122,7 +121,7 @@ def extract_catalog_names(db):
 
 
 def check_geometry(frame, manager):
-    from watcher.feature import CropBox
+    from watcher.cv.feature import CropBox
     height, width = frame.shape[:2]
     require(any(abs(width / height - ratio) < .005 for ratio in (16 / 9, 16 / 10, 64 / 27, 43 / 18, 12 / 5)),
             "Unsupported frame ratio; supply an explicit content ROI")
@@ -136,14 +135,15 @@ def check_geometry(frame, manager):
                         "Invalid resized geometry: " + type(task).__name__ + "." + key)
         if hasattr(task, "card_handler"):
             validate_handler(task.card_handler, width, height)
-        for child in getattr(task, "tasks", []):
+        for child in getattr(task, "slots", []):
             check_task(child)
 
-    manager.task_registry.ForEach(check_task)
+    for sensor in manager.sensors._sensors:
+        check_task(sensor)
 
 
 def validate_handler(handler, width, height):
-    from watcher.feature import CropBox
+    from watcher.cv.feature import CropBox
     crop = handler.crop_box
     require(crop.width > 0 and crop.height > 0 and crop.Inside(CropBox(0, 0, width, height)),
             "Card crop outside input pixels")
@@ -153,7 +153,7 @@ def validate_handler(handler, width, height):
 
 
 def observe_image(plan, manager, frame, observer, geometry_ready=False):
-    from watcher import feature
+    from watcher.cv import feature as feature
     cfg = manager.ctx.cfg
     from watcher.enums import EAnnType, ECtrlType, EGameEvent, ETurn
     case = plan["case"]
@@ -186,10 +186,10 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
         check_geometry(frame, manager)
     elif crop_mode and adapter not in {"game_start", "game_over", "game_phase", "round", "control", "inline_control", "digit"}:
         require(False, "This detector requires a full frame, not a control crop")
-    tasks = {"game_start": manager.task_registry.GameStart, "game_over": manager.task_registry.GameOver, "game_phase": manager.task_registry.GamePhase,
-             "round": manager.task_registry.Round, "card_back": manager.task_registry.CardBack, "center_cards": manager.task_registry.CardFlow,
-             "characters": manager.task_registry.AllCharacters,
-             "card_played": manager.task_registry.OpPlayed if context.get("side") == "op" else manager.task_registry.MyPlayed}
+    tasks = {"game_start": manager.sensors.game_start, "game_over": manager.sensors.game_over, "game_phase": manager.sensors.game_phase,
+             "round": manager.sensors.round_turn, "card_back": manager.sensors.card_back, "center_cards": manager.sensors.center,
+             "characters": manager.sensors.characters,
+             "card_played": manager.sensors.op_played if context.get("side") == "op" else manager.sensors.my_played}
     task = tasks.get(adapter)
     if task:
         if crop_mode:
@@ -197,7 +197,7 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
         task.SetFrameBuffer(frame)
     if adapter == "card_played":
         manager.turn = ETurn[context.get("turn", "Null")]
-        identity, distance = task.DetectCard()
+        identity, distance = task.SenseCard()
         return {"identity": int(identity), "identity_name": enum_name_for("action", int(identity)),
                 "distance": float(distance), "present": identity >= 0}
     if adapter == "center_cards":
@@ -206,7 +206,7 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
                 "costs": [int(c) for c in costs], "count": len(boxes)}
     if adapter == "characters":
         identities = []
-        handlers = [child.handler for child in task.tasks]
+        handlers = [child.handler for child in task.slots]
         for identity, distance, _ in feature.CharacterCardHandler.UpdateBatch(handlers, frame, manager.db):
             identities.append({"identity": int(identity), "identity_name": enum_name_for("character", int(identity)),
                                "distance": float(distance)})
@@ -244,7 +244,7 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
         return {"present": present, "identity": resolved, "identity_name": enum_name_for("inline_control", resolved),
                 "distances": distances}
     import cv2
-    from watcher.text_cv import MatchDigit, MatchControlBanner
+    from watcher.cv.text import MatchDigit, MatchControlBanner
     gray = cv2.cvtColor(buffer, cv2.COLOR_BGR2GRAY)
     if adapter == "digit":
         outlined = context.get("digit_style", "solid") == "outlined"
@@ -268,9 +268,8 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
     return out
 
 
-
 def load_catalog(db):
-    from watcher.cv_recognition import L1_SIZE, safe_mask
+    from watcher.cv.recognition import L1_SIZE, safe_mask
     data = db.data
     for key in ("actions", "characters", "extras", "ctrls", "share_to_internal"):
         require(isinstance(data.get(key), list), "Invalid database mapping: " + key)
@@ -296,7 +295,7 @@ def load_catalog(db):
     require(len(set(share_chars)) == len(share_chars) and set(share_chars) == set(range(characters)),
             "Character share mapping is incomplete or duplicated")
     require(len(share_actions) <= actions, "Shareable actions exceed catalog size")
-    from watcher.text_cv import V2_ARRAYS
+    from watcher.cv.text import V2_ARRAYS
     features = dict(db.templates)
     for name, (dtype, shape) in V2_ARRAYS.items():
         values = features[name]
@@ -319,7 +318,7 @@ def load_catalog(db):
                 and np.isin(values, [0, 1]).all(), "Invalid binary descriptors: " + kind)
     require(len(data["ctrls"]) == 4 and all(isinstance(h, str) and len(h) * 4 == dimensions for h in data["ctrls"]),
             "Inline control hash contract mismatch")
-    from watcher.feature import HashToFeature
+    from watcher.cv.feature import HashToFeature
     features["inline_controls"] = np.array([HashToFeature(h) for h in data["ctrls"]])
     return data, features, len(share_actions)
 
@@ -360,7 +359,7 @@ def audit_database(plan, db, catalog):
 
 
 def card_pair_separation(data, features, kind, left, right, identities):
-    from watcher.cv_recognition import safe_mask, score_l2, score_patch
+    from watcher.cv.recognition import safe_mask, score_l2, score_patch
     a, b = features[kind + "_l2"][[left, right]]
     mask = safe_mask(kind)
     similarity, aligned, _ = score_l2(a, b, kind)
@@ -378,12 +377,11 @@ def card_pair_separation(data, features, kind, left, right, identities):
 
 def check_source_art(plan, db, catalog):
     from watcher.config import LoadConfig
-    from watcher.context import RuntimeContext
+    from watcher.engine.context import RuntimeContext
     ctx = RuntimeContext(cfg=LoadConfig())
-    from watcher.feature import (ActionCardHandler, CharacterCardHandler, CropBox,
-                                 ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit)
+    from watcher.cv.feature import ActionCardHandler, CharacterCardHandler, CropBox, ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit
     from watcher.enums import ECtrlType
-    from watcher.cv_recognition import extract_l1, extract_l2
+    from watcher.cv.recognition import extract_l1, extract_l2
     begin = time.perf_counter()
     data, features, sharables = catalog
     root, assets = Path(plan["cards_root"]), []
@@ -472,7 +470,7 @@ class BackendSession:
 
     def GetDatabase(self, directory):
         from watcher.config import LoadConfig
-        from watcher.context import RuntimeContext
+        from watcher.engine.context import RuntimeContext
         from watcher.db import CardDatabase
         key = str(Path(directory).resolve())
         if key not in self.databases:
@@ -491,10 +489,10 @@ class BackendSession:
 
     def Execute(self, plan, collect_overlays=False):
         from watcher.config import LoadConfig
-        from watcher.context import RuntimeContext
-        from watcher.regions import RegionTable
+        from watcher.engine.context import RuntimeContext
+        from watcher.cv.regions import RegionTable
         from watcher.engine.frame_manager import FrameManager
-        from watcher.states.base import EGameState
+        from watcher.logic import EGameState
         case = plan["case"]
         result = {"id": plan["id"], "kind": case["kind"], "adapter": case["adapter"], "description": case["description"],
                   "status": "OBSERVED", "source_path": plan.get("source_path"), "profile": plan.get("profile"),

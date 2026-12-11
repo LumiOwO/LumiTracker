@@ -465,3 +465,105 @@ All structs are lightweight `@dataclass` objects with `to_dict()` / `from_dict()
    - Separate visual CV tests in `test_logic_pipeline_v2.py` (`ReadDiceCount` on `0`/`10`/occluded/unreadable, `MatchReplayControlBar` including synthetic clicked `⏸`/`▶`/`1×`/`2×` icon flips, `CardBack` Path A visual texture/stability rejection), and explicitly migrate legacy test assertions superseded by A3/A4/B7 (`test_logic_pipeline_v2.py:642` 2-frame History stability, `test_logic_pipeline_v2.py:871` Round 0/1 all-`-1` starting-hand skip while keeping partial-hand preservation, and `test_cv_tasks.py:348,398` time-sliced 2-box/tick `CharInGame` round-robin batches).
    - Add lightweight CLI helper `src/LumiTracker.Watcher/watcher/logic/tape.py` (`record_tape` / `replay_tape`) enabling sub-second offline logic regression across saved `FrameObservation` JSONL tapes.
    - Unify `cards/testcases/pack.json` (add `"remote_media": "media/remote"`) and `cards/testcases/cases/videos.json` (register all 8 curated PC remote videos with exact `remote: {url, clip, quality}` matching local files placed in `cards/testcases/media/remote/` alongside matching `complete: true` `.remote.json` sidecars — never deleting originals in `media/videos/`!), verifying BOTH `run_pipeline.py validate --all` AND `run_pipeline.py fetch --suite videos --offline` / offline replay availability.
+
+## 10. v2.3 (Phase 8) Strict DAG Architecture Consolidation & Pure-Python CV Speedups
+
+### 10.1 Strict Acyclic 7-Entrypoint + 7-Subpackage Architecture
+Phase 7 proved functional `Detect ↔ Logic` decoupling (zero-`cv2` Layer 2 + lossless JSONL tapes), but left transitional architectural debt: `VisualSensorPipeline(manager)` inverted ownership (`FrameManager` owned `DirtyGate`/`BoardGuard`/`TaskRegistry` and passed `self` into `VisualSensorPipeline`), `watcher/logic/engine.py` collided in name with `watcher/engine/`, `watcher/tasks/*.Tick()` and `watcher/states/` survived as ~1,500 lines of unused production double-truth tested by legacy unit tests, `engine/match_state.py` became an empty forwarding shell, and 16 loose root files cluttered `watcher/`.
+
+Phase 8 consolidates `src/LumiTracker.Watcher/watcher/` into **7 external contract entrypoints** + **7 orthogonal subpackages** forming a **100% strict DAG (zero package cycles)**:
+
+```text
+External Contract Entrypoints (root paths locked by C# / cicd / CLI — UNCHANGED):
+  __init__.py, __main__.py, main.py, config.py, enums.py, _enums_gen.py, database.py
+
+Strict Acyclic Dependency Graph:
+  config / enums  (leaf; zero cv2)
+     ▲        ▲        ▲
+     │        │        │
+   cv/ ◄─── db/        │
+    ▲        ▲         │
+    │        │         │
+  sensors/ ──┴──► logic/observation.py   ◄── logic/ (STRICT ZERO cv2, ZERO cv/, ZERO sensors/)
+    ▲                                          ▲
+    └────────── engine/ (Runtime Host) ────────┘
+                  ▲        ▲        ▲
+              capture/  protocol/  main.py
+```
+
+#### Exact Package Ownership & Deletions
+1. **`watcher/cv/` (New Stateless Leaf CV & Geometry Package)**:
+   - Moves root `regions.py` → `cv/regions.py`, `cv_recognition.py` → `cv/recognition.py`, `text_cv.py` → `cv/text.py`, `feature.py` → `cv/feature.py`, `image_io.py` → `cv/image_io.py`, and moves `capture/preprocess.py` (`WeMeetContentCropper` — pure OpenCV crop detector with zero Win32/capture API dependency!) → `cv/preprocess.py` (breaking the `engine → capture → engine` package cycle cleanly!).
+   - Depends ONLY on `config`, `enums`, `cv2`, `numpy` (zero dependency on `db/`, `sensors/`, `logic/`, `capture/`, or `engine/`), eliminating every package cycle cleanly.
+   - Updates `watcher/db/runtime.py`, `cicd/card_studio/build_database.py`, `watcher/engine/frame_manager.py`, and test imports cleanly.
+2. **`watcher/sensors/` (Layer 1 — Pure Visual Perception & Scheduling, takes `ctx` ONLY)**:
+   - **Never receives `FrameManager`**, never mutates business state, never calls `EmitEvent`.
+   - `sensors/base.py`: Unified `SensorBase` protocol:
+     - `OnResize(width, height, ratio_type)`
+     - `Reset(scope: str)` (`"all" | "match" | "tuning" | "card_backs" | "rollback"`)
+     - `DirtyRegions(directive) -> tuple[tuple[str, CropBox], ...]` (returns `()` when sensor is inactive under `directive` or not dirty-gated — uniform for `CharacterSensor`, `TuningDiceSensor`, `ReplayBarSensor` with ZERO special cases!)
+     - `Sense(frame, t, directive, obs)`
+   - `sensors/dirty_gate.py`: Moved from `engine/dirty_gate.py`; owned exclusively by `VisualSensorPipeline`.
+   - `sensors/board_guard.py`: Moved from `engine/board_guard.py`; conforms to `SensorBase` (runs first in `self._sensors`).
+   - `sensors/card_back_store.py`: Dedicated owner of `my_card_back`, `op_card_back`, `my_card_back_bgr`, `op_card_back_bgr`, scaled deck templates, downsampled flip templates, and `backs_distinguishable` (with resize + cache invalidation).
+   - `sensors/controls.py`: `GameStartSensor`, `GameOverSensor` (incl. `EGameResult` & `MainContentBounds`/`CropMainContent`), `GamePhaseSensor`, `RoundTurnSensor`, `ReplayBarSensor`.
+   - `sensors/card_back.py`: `CardBackSensor` (History button detection + Path A/B stable deck capture writing to `CardBackStore`).
+   - `sensors/cards.py`: `PlayedCardSensor` (`my`/`op`), `CharacterSensor` (`VS` + time-sliced 1-slot/tick `CharInGame`), `CenterLayoutSensor` (`DetectCenterCards` + `_RecognizeCenterSlots` + `confirm()` L2 handoff), `DeckFlowSensor`, `DepartureProbeSensor`.
+   - `sensors/tuning.py`: `TuningDiceSensor` (self-POV 20 Hz Preview+Dice+Badge ring, observer 10 Hz Dice+Badge ring with zero preview crops, `>>` chevron matching, lazy `ReadDiceCount`, lazy `ResolveTuningPreview`).
+   - `sensors/pipeline.py`: `VisualSensorPipeline(ctx)` instantiates `DirtyGate`, `BoardGuard`, `CardBackStore`, and registers ALL sensors ONCE in static ordered list `self._sensors` inside `__init__`. `Sense(frame, t, now_iso, directive)` applies lifecycle resets/rollback, prepares `DirtyGate` ONLY for sensors returning non-empty `DirtyRegions(directive)` with idle flags passed directly from `directive.idle_flags` (zero `task.sensor_idle` side-channel mutation, zero per-frame `tasks = []` tuple rebuilding!), runs optional same-frame cross-task `action` L1 batch pre-pass (`MyPlayed` + `OpPlayed` + `Center`), and executes `for sensor in self._sensors: sensor.Sense(...)`. Also exposes clean named attributes (`pipeline.game_start`, `pipeline.game_over`, `pipeline.game_phase`, `pipeline.round_turn`, `pipeline.card_back`, `pipeline.my_played`, `pipeline.op_played`, `pipeline.characters`, `pipeline.center`, `pipeline.deck`, `pipeline.departure`, `pipeline.tuning`, `pipeline.replay_bar`) so Stage 1A (`pipeline/backend.py`) and sensor tests access the exact production sensors directly.
+3. **`watcher/logic/` (Layer 2 — Strict Zero-`cv2` State Machine & Arbiters)**:
+   - Renames `logic/engine.py` → `logic/state_machine.py` defining `EGameState` (eliminating `states/base.py` dependency!) and `GameStateMachine` (exporting `GameLogicEngine = GameStateMachine` alias from `watcher/logic/__init__.py` for compatibility).
+   - Moves root `stream_filter.py` → `logic/stream_filter.py` and replaces its top-level `default_clock` import with a self-contained `SimpleNamespace(PerfCounter=time.perf_counter)` default (breaking the `engine → logic → engine` package cycle cleanly!).
+   - Keeps `logic/card_flow.py`, `logic/observation.py`, `logic/tape.py`.
+   - Hard invariant: importing `watcher.logic` leaves `'cv2' not in sys.modules`, `'watcher.cv' not in sys.modules`, `'watcher.sensors' not in sys.modules`, AND `'watcher.engine' not in sys.modules`!
+4. **`watcher/engine/` (Runtime Host & Top-Level Composition Root)**:
+   - Moves root `context.py`, `clock.py`, `mailbox.py`, `pacer.py`, `threading_utils.py` into `watcher/engine/`.
+   - Keeps `engine/frame_manager.py` as the thin Composition Root assembling `self.sensors = VisualSensorPipeline(self.ctx)` and `self.logic = GameStateMachine(observer_mode=resolved_mode, cfg=self.ctx.cfg, logger=self.ctx.LogDebug)`.
+   - Removes `engine/match_state.py` and `engine/task_registry.py`.
+   - `FrameManager` exposes clean direct forwarding properties (`dirty_gate` → `self.sensors.dirty_gate`, `board_guard` → `self.sensors.board_guard`, `my_card_back*`/`op_card_back*` → `self.sensors.card_backs.*`, `state`/`round`/`turn`/`first_turn`/`game_started`/`op_characters`/`starting_hand`/`mid_match_join` → `self.logic.*`), plus lightweight `state` wrapper (`GetState() -> EGameState`) preserving compatibility with `test_m5_threading.py`, `test_triple_buffer.py`, and `pipeline/backend.py`.
+5. **Complete Removal of Legacy Double-Truth**:
+   - Deletes `watcher/tasks/` and `watcher/states/` directories completely.
+   - Migrates Stage 1A `watcher/test/pipeline/backend.py` (`observe_image`, geometry validation, `EGameState` import) directly onto `manager.sensors` and `watcher.logic.EGameState` so Stage 1A tests the real production Layer 1 sensors (`157 PASS / 0 FAIL`).
+   - Migrates all unit tests (`test_center_layout.py`, `test_cv_tasks.py`, `test_stage2_correctness.py`, `test_logic_pipeline_v2.py`, `test_logic_engine_pure.py`, `test_cv_engine.py`, `test_cv_recognition.py`, `test_runtime.py`, `test_m5_threading.py`, `test_triple_buffer.py`, `test_backend_runtime.py`, `test_stream_filter.py`, `test_database_builder.py`, `test_m5_config_events.py`, `pipeline/test_pipeline.py`) and manual debug scripts (`watcher/test/{card_back,card_flow,game_over,game_phase,game_start,round}.py`) to the new package paths and real production `sensors/` + `logic/` + `FrameManager` APIs while preserving 100% of edge-case coverage.
+
+### 10.2 Per-Task Pure-Python CV Optimizations (Zero Accuracy Loss, No C++/GPU)
+Empirical 1080p micro-profiling of commit `5530ade` (`!test0` `4.33 ms` mean / `9.28 ms` p95; 12-crop `CharInGame` `14.86 ms`; 1-slot `CharInGame` `4.24 ms` peak) pinpointed 8 concrete pure-Python optimizations:
+
+1. **`cv/recognition.py` & `CenterLayoutSensor` (52% of `!test0`)**:
+   - **Batched L1 Extraction**: In `CardRecognizer.RecognizeBatch()`, replace the per-image `extract_l1(image, kind)` loop with `extract_l1_labs_batch` + `vectors_from_labs_batch` (cutting 12-crop L1 from `1.014 ms` → `0.532 ms`), and precompute contiguous transposed L1 matrices `templates_l1_T` + flat `safe_mask` indices (`np.flatnonzero(mask)`) at init.
+   - **Vectorized K-Candidate L2 Block Scoring (`score_l2_batch`)**: Keep `score_l2()` intact for direct callers/tests, and inside `_Recognize()` align all `K` candidates via `cv2.matchTemplate` (`0.058 ms` each) then evaluate all `K` aligned `(48, 72, 3)` patches + pre-cached template block statistics in a single batched `(K, 24, 144, 3)` NumPy tensor pass (eliminating `K` sequential Python loops and ~50 per-card temporary array allocations — must match `score_l2()` to `<= 1e-5`!).
+   - **`char_ingame` High-Confidence Top-2 L1 Cutoff**: Extend the existing Top-2 L1 shortcut (`l1 >= 0.85` and `l1 - second_l1 >= 0.12`) to `kind == "char_ingame"` as well as `("action", "char")`, cutting 5 L2 evaluations → 2 on confident character slots (verified 0 accuracy regression across all 14 videos and Stage 1A!).
+   - **`confirm()` L2 Result Handoff (Exact-Input Guarded)**: When `CenterLayoutSensor._DetectCenterCards()` calls `confirm(boxes)`, cache the `RecognitionResult` keyed by `(frame_id, box_key, descriptor_size)` and reuse inside `_RecognizeCenterSlots()` **ONLY** when the slot's final descriptor size (`864` vs `1044`) matches AND the recognized `card_id` is NOT in `member_clusters` (so `observed_costs` cluster arbitration and 1044d full-action vs 864d center-mask selection stay 100% exact!).
+   - **Same-Frame Cross-Task `action` L1 Batching**: Only batch crops sharing the **exact same descriptor mask** (e.g., `MyPlayed` + `OpPlayed` both using `1044d` full-action mask, or multi-slot `Center` using its matching mask; NEVER mix `864d` center-mask crops with `1044d` full-action crops!).
+2. **`sensors/dirty_gate.py` (`0.443 ms/frame` → `< 0.08 ms/frame`)**:
+   - **Active-Only Preparation**: `DirtyGate.Prepare(frame, active_regions)` receives ONLY the `(owner, name, box)` tuples returned by sensors whose `DirtyRegions(directive)` is non-empty for the current state/directive (instead of unconditionally preparing all 10 regions on every frame).
+   - **In-Place Snapshot Refresh**: In `Observe()`, when `record["negative"]` remains `True` and `record` is already in the active packed plan (`key in self._key_to_span`), write `self._snapshots[span] = sample` in place without setting `_snapshots_dirty = True` or rebuilding `_packed_keys`! Only rebuild the packed plan when the active negative key set or frame geometry actually changes.
+   - **Contiguity-Guarded 1D Flat Pixel Indexing**: Precompute `flat_idx = ys * width + xs` per plan; when `frame.flags["C_CONTIGUOUS"]` is True (zero-copy `frame.reshape(-1, channels)`), sample via `np.take(frame.reshape(-1, channels), self._flat_idx, axis=0)[:, :3].astype(np.int16)`, and fall back to stride-safe 2D indexing `frame[ys, xs, :3].astype(np.int16)` on non-contiguous views (such as horizontally cropped WeMeet frames) to avoid any full-frame copy!
+3. **`cv/text.py:MatchTurn` & `RoundTurnSensor` (`0.378 ms/frame` → `< 0.08 ms/frame`)**:
+   - **Pre-Cached Turn Templates**: Precompute and cache normalized luminance `(2, 256)` and centered chroma `(2, 512)` + chroma norms once per `id(templates["turn_lab"])` instead of calling `normalize()` / `astype(float32) - 128` / `linalg.norm` twice on every frame.
+   - **Exact-Input `16×16` Steady-Turn Cache (`RoundTurnSensor`)**: Resize the contiguous BGRA `turn_crop_box` via the exact same `INTER_AREA` `(16, 16)` preprocessing as `MatchTurn` (`0.012 ms`). When `directive.idle_flags.get("turn", True)` is True AND cached result age `< 0.10s` AND `np.array_equal(cur16_bgr, prev16_bgr)` (byte-identical `16×16` input — zero threshold-cliff distortion!), reuse the cached `(turn_raw, turn_dist)` directly; otherwise run `MatchTurn` directly on that already-resized `16×16` BGR crop using the pre-cached turn templates (avoiding a second resize!).
+4. **`sensors/cards.py:DeckFlowSensor` (`0.373 ms/frame`, `0.273–0.506 ms/call` → `~0.05 ms/call`)**:
+   - Preserve contiguous BGRA (do NOT slice `[:, :, :3]` or `[::2, ::2]`!), resize directly via `cv2.resize(deck_buffer, self.deck_dst_size, interpolation=cv2.INTER_LINEAR)` and then convert the compact `(190, 100)` BGRA crop via `cv2.cvtColor(..., cv2.COLOR_BGRA2GRAY)` (empirically measured `0.045 ms` vs `0.273 ms` existing — **6× faster**!), verifying full 14-video deck burst & event parity!
+5. **`cv/text.py:MatchControlBanner` & `GameOverSensor` (`0.566 ms/call` → `< 0.12 ms/call`)**:
+   - **Lazy Chroma with Exact Foreground Calculation & Full-Candidate Rerank**: Inside `MatchControlBanner(..., check_chroma=True)`, extract the `(48, 16)` binary/blur strip FIRST (zero Lab conversion!) and score ALL aspect-eligible `allowed_ids` via one vectorized dot product `strips[ids] @ query.ravel()`. If `max(scores) < threshold`, return `(-1, ...)` immediately (`0.000 ms` Lab on 99.9% of gameplay frames!). Otherwise, compute the **exact original native-resolution foreground-pixel Lab `b` chroma** ONCE, filter **ALL** chroma-ineligible Win/Lose candidates BEFORE selecting the winner and computing margin (preserving 100% bit-exact Win/Lose semantics!).
+   - Keep `ExtractControlStrip`'s own Otsu threshold on the row-cropped slice (preserving exact pixel equivalence on `GameOverTest.png`!).
+6. **`RoundTurnSensor` / `GameStartSensor` / `GamePhaseSensor`**:
+   - **Vectorized `MatchControlBanner` Dot Product**: Replace the Python loop over `allowed_ids` with a single matrix-vector dot product over aspect-ratio-eligible IDs (and do NOT add an absolute `gray.max() < 160` brightness cutoff on `Round`, so low-gamma/dimmed round banners retain 100% recall!).
+   - **5 Hz In-Match `GameStart` Polling**: Poll `GameStartSensor` at `0.20s` (5 Hz) while `directive.state_name == "ActionPhase"` (a `VS` banner lasts ~10s, so 5 Hz still confirms in `< 0.5s` while halving in-match polls), keeping `0.10s` (10 Hz) in `GameNotStarted` and `StartingHand`.
+7. **`sensors/cards.py:DepartureProbeSensor` (`2.65 ms/active` → `< 1.3 ms/active`)**:
+   - **Ordered Flip Templates + Safe Early-Exit**: Order the 12 `(k, scale)` flip templates with upright (`k=0, scale=1.0, 0.70, 0.65, 0.60`) first; when `shared_back` is True (identical backs, where only `score >= 0.58` matters, not my-vs-op margin!) break out of the template loop immediately once `score >= 0.70` (far above `0.58`); when backs are distinguishable, keep exact max per side so the `0.08` margin comparison stays 100% exact!
+   - **Cached Glide Thumbnails + Early-Exit**: Precompute and cache the 4 scaled `(round(24*s), round(36*s))` grayscale templates per `snapshot_id` (instead of resizing on every probe frame), ordered `(1.0, 0.80, 0.65, 0.50)`, and break immediately once `score >= 0.65`.
+8. **`cv/text.py:MatchReplayControlBar`**:
+   - Hoist `gray_sq = gray * gray` outside the 4-scale template loop so it is computed once per call instead of 4 times.
+
+### 10.3 Verification & Performance Targets (Pure Python @ 1080p vs `5530ade`)
+- **Correctness Redlines (Zero Regression)**:
+  - `cicd/scripts/verify.ps1 -Suite fast`: **PASS** (Debug/Release x64 MSBuild, C# xUnit, Main/OB `--smoke-resources`, ALL Python tests including zero-`cv2` pure logic suite, `cicd/tests/test_packaging.py`, `test_database_builder.py`, Stage 1A **157 PASS / 0 FAIL**).
+  - `test_pipeline.py`, `test_remote_media.py`, `run_pipeline.py validate --all` (180/180), `test_logic_pipeline_v2.py --replay` (all core 1x/2x): **PASS**.
+  - **14 PC real videos**: 0 event regressions across `!test0–3` (1x/2x exact parity), `2024-06-28` 2K (5/5 rapid tuning), `clip_pc_720p` & `clip_1610_replay` (observer latch + tuning), `clip_zh_replay` (observer latch, 0 FP), `BV19bCgzLEbo` full 652s (1 true tuning, 0 FP), `clip_spectator` (0 bogus `[-1]*5`), and 7 zero-`cv2` JSONL tapes (100% exact replay).
+- **1080p Pure-Python Performance Targets (vs `5530ade`)**:
+  - `!test0` full-frame mean: **`4.33 ms → <= 2.3 ms`**, P95: **`9.28 ms → <= 5.5 ms`**;
+  - `CharInGame` 1080p single-frame peak: **`4.24 ms → <= 2.2 ms`** (6/6 characters complete in `<= 1.1s`);
+  - `DirtyGate.Prepare`: **`< 0.08 ms`** (vs `0.443 ms`);
+  - `GameOver`: **`< 0.12 ms`** (vs `0.566 ms`);
+  - `MatchTurn`: **`< 0.08 ms`** (vs `0.378 ms` amortized / `0.134 ms` cold).

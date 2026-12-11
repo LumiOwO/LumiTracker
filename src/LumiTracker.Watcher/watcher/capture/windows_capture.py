@@ -6,7 +6,7 @@ import windows_capture
 from windows_capture import InternalCaptureControl
 
 from ..config import override, LogDebug
-from ..mailbox import FrameSlot
+from watcher.engine.mailbox import FrameSlot
 from .base import PushCaptureBase
 
 

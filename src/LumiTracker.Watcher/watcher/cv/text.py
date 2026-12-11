@@ -6,7 +6,7 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-from .enums import ECtrlType, ETurn
+from watcher.enums import ECtrlType, ETurn
 
 
 V2_ARRAYS = {
@@ -69,38 +69,70 @@ def MatchDigit(binary, templates, is_cost=False):
     return (int(order[0]) if accepted else -1), max(0.0, (1.0 - best) * 100.0)
 
 
-def MatchControlBanner(bgr_crop, gray_crop, templates, allowed_ids, check_chroma=False):
-    query, meta = ExtractControlStrip(bgr_crop, gray_crop, check_chroma)
-    candidates = []
-    for identity in allowed_ids:
-        identity = identity.value if isinstance(identity, ECtrlType) else identity
-        if abs(float(meta[0] - templates["ctrls_meta"][identity, 0])) > 0.45:
-            continue
-        if check_chroma and ((ECtrlType.IsGameWin(identity) and meta[1] <= -2.0)
-                             or (ECtrlType.IsGameLose(identity) and meta[1] >= 2.0)):
-            continue
-        candidates.append((float(np.sum(query * templates["ctrls_strips"][identity])), identity))
-    candidates.sort(reverse=True)
-    if not candidates:
+def MatchControlBanner(bgr_crop, gray_crop, templates, allowed_ids, check_chroma=False, precomputed_binary=None):
+    if precomputed_binary is None:
+        gray = cv2.cvtColor(bgr_crop[:, :, :3], cv2.COLOR_BGR2GRAY) if gray_crop is None else gray_crop
+        binary, (x, y, w, h) = foreground(gray)
+    else:
+        binary = precomputed_binary
+        x, y, w, h = cv2.boundingRect(binary)
+    if w <= 8 or h <= 6:
         return -1, 100.0
-    score, identity = candidates[0]
-    margin = score - candidates[1][0] if len(candidates) > 1 else 1.0
+    ids = np.asarray([i.value if isinstance(i, ECtrlType) else i for i in allowed_ids], dtype=np.intp)
+    ids = ids[np.abs(math.log(w / h) - templates["ctrls_meta"][ids, 0]) <= 0.45]
+    if not len(ids):
+        return -1, 100.0
+    strip = cv2.resize(binary[y:y+h, x:x+w], (48, 16), interpolation=cv2.INTER_AREA)
+    query = normalize(cv2.blur(strip.astype(np.float32), (3, 3)))
+    scores = templates["ctrls_strips"][ids].reshape(len(ids), -1) @ query.ravel()
     threshold = 0.76 if len(allowed_ids) == 1 else 0.72
+    best = float(np.max(scores))
+    if best < threshold:
+        return -1, max(0.0, (1.0 - best) * 100.0)
+    if check_chroma:
+        lab = cv2.cvtColor(bgr_crop[y:y+h, x:x+w, :3], cv2.COLOR_BGR2LAB)
+        chroma = float(lab[:, :, 2][binary[y:y+h, x:x+w] > 0].mean()) - 128.0
+        eligible = np.asarray([not ((ECtrlType.IsGameWin(int(i)) and chroma <= -2.0)
+                                   or (ECtrlType.IsGameLose(int(i)) and chroma >= 2.0)) for i in ids])
+        ids, scores = ids[eligible], scores[eligible]
+    if not len(ids):
+        return -1, 100.0
+    order = np.lexsort((-ids, -scores))
+    score, identity = float(scores[order[0]]), int(ids[order[0]])
+    margin = score - float(scores[order[1]]) if len(order) > 1 else 1.0
     return (identity if score >= threshold and margin >= 0.06 else -1), max(0.0, (1.0 - score) * 100.0)
 
 
+_turn_cache = None
+
+
+def _turn_templates(bank):
+    global _turn_cache
+    key = (id(bank), bank.shape, bank.dtype.str, bank.tobytes())
+    if _turn_cache is None or _turn_cache[0] != key:
+        # Double accumulation keeps dot-product rounding within scalar tolerance.
+        luminance = np.stack([normalize(template[:, :, 0]).ravel() for template in bank]).astype(np.float64)
+        chroma = (bank[:, :, :, 1:].astype(np.float32) - 128.0).reshape(2, -1)
+        _turn_cache = (key, luminance, chroma, np.linalg.norm(chroma, axis=1))
+    return _turn_cache[1:]
+
+
 def MatchTurn(bgr_crop, templates):
-    lab = cv2.cvtColor(cv2.resize(bgr_crop[:, :, :3], (16, 16), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)
-    if float(lab[:, :, 0].mean()) < 55.0:
+    bgr = bgr_crop
+    if bgr.shape[:2] != (16, 16):
+        bgr = cv2.resize(bgr, (16, 16), interpolation=cv2.INTER_AREA)
+    lab = cv2.cvtColor(bgr[:, :, :3], cv2.COLOR_BGR2LAB)
+    light_mean = float(lab[:, :, 0].sum()) * (1.0 / 256.0)
+    if light_mean < 55.0:
         return ETurn.Null, 100.0
-    scores = []
-    for template in templates["turn_lab"]:
-        luminance = float(np.sum(normalize(lab[:, :, 0]) * normalize(template[:, :, 0])))
-        chroma = lab[:, :, 1:].astype(np.float32) - 128.0
-        reference = template[:, :, 1:].astype(np.float32) - 128.0
-        chroma_score = float(np.sum(chroma * reference) / max(np.linalg.norm(chroma) * np.linalg.norm(reference), 1e-8))
-        scores.append(0.60 * luminance + 0.40 * chroma_score)
-    b_signed = float(lab[:, :, 2].mean()) - 128.0
+    luminance, reference, reference_norm = _turn_templates(templates["turn_lab"])
+    query_l = lab[:, :, 0].astype(np.float32).ravel() - light_mean
+    query_l /= max(math.sqrt(float(query_l @ query_l)), 1e-8)
+    chroma = (lab[:, :, 1:].astype(np.float32) - 128.0).ravel()
+    light_scores = luminance @ query_l
+    chroma_scores = (reference @ chroma) / np.maximum(math.sqrt(float(chroma @ chroma)) * reference_norm, 1e-8)
+    scores = [0.60 * float(light) + 0.40 * float(color) for light, color in zip(light_scores, chroma_scores)]
+    b_signed = float(lab[:, :, 2].sum()) * (1.0 / 256.0) - 128.0
     index = int(np.argmax(scores))
     accepted = scores[index] >= 0.62 and scores[index] > scores[1-index]
     accepted = accepted and (b_signed >= 12.0 if index == 0 else b_signed <= 3.0)
@@ -144,13 +176,16 @@ def _replay_templates():
 def MatchReplayControlBar(bgr_crop):
     if bgr_crop is None or not bgr_crop.size:
         return False, 0.0, 0.0
-    gray = bgr_crop if bgr_crop.ndim == 2 else cv2.cvtColor(bgr_crop[:, :, :3], cv2.COLOR_BGR2GRAY)
-    gray = cv2.resize(gray, (68, 31), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    resized = cv2.resize(bgr_crop, (68, 31), interpolation=cv2.INTER_LINEAR)
+    gray = resized if resized.ndim == 2 else cv2.cvtColor(
+        resized, cv2.COLOR_BGRA2GRAY if resized.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
+    gray = gray.astype(np.float32)
     best = (False, 0.0, 0.0)
+    gray_sq = gray * gray
     for target, mask, rings, background, energy in _replay_templates():
         count = float(mask.sum())
         total = cv2.matchTemplate(gray, mask, cv2.TM_CCORR)
-        squared = cv2.matchTemplate(gray * gray, mask, cv2.TM_CCORR)
+        squared = cv2.matchTemplate(gray_sq, mask, cv2.TM_CCORR)
         numerator = cv2.matchTemplate(gray, target, cv2.TM_CCORR)
         variance = np.maximum(squared - total * total / count, 0.0)
         scores = np.divide(numerator, np.sqrt(np.maximum(variance * energy, 1e-6)),

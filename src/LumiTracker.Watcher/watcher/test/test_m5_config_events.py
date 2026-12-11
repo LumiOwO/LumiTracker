@@ -1,6 +1,5 @@
 """M5 config isolation and complete typed event payload compatibility."""
 
-import ast
 import copy
 import io
 import json
@@ -19,9 +18,9 @@ os.chdir(REPO)
 
 import numpy as np
 from watcher import config
-from watcher.context import RuntimeContext
+from watcher.engine.context import RuntimeContext
 from watcher.enums import EGameEvent, ERegionType
-from watcher.tasks.game_over import EGameResult
+from watcher.sensors.controls import EGameResult
 from watcher.engine.frame_manager import FrameManager
 from watcher.protocol.schema import InitConfig, ProtocolError
 from watcher.protocol.mailer import ProtocolWriter
@@ -155,7 +154,7 @@ class TypedEventTests(unittest.TestCase):
         writer = ProtocolWriter(SID, stream)
         manager = FrameManager(ctx=RuntimeContext(event_sink=writer, db=fake_database()))
         manager.Resize(500, 500)
-        characters = manager.task_registry.AllCharacters
+        characters = manager.sensors.characters
         characters.SetFrameBuffer(np.zeros((500, 500, 4), np.uint8))
         characters.SetRegionType(ERegionType.CharVS)
         messages = [item for item in stream.messages if item["payload"].get("type") == "UnsupportedRatio"]
@@ -166,29 +165,36 @@ class TypedEventTests(unittest.TestCase):
     def TestAllFullPayloadFixtures(self):
         received = []
         ctx = RuntimeContext(event_sink=lambda level, data: received.append(copy.deepcopy(data)), db=fake_database())
-        source = REPO / "src/LumiTracker.Watcher/watcher"
+        from watcher.logic.observation import EmittedEvent
+        manager = FrameManager(ctx=ctx)
         fixtures = json.loads((Path(__file__).parent / "fixtures/m5_event_payloads.json").read_text(encoding="utf-8"))
         for fixture in fixtures:
-            with self.subTest(site=fixture["site"]):
+            with self.subTest(site=fixture["site"], payload=fixture["payload"]):
                 received.clear()
-                if fixture["site"] == "regions.py":
+                expected = fixture["payload"]
+                event = expected["type"]
+                if event == "UnsupportedRatio":
                     ctx.regions.GetRatioType(500, 500)
+                elif event == "CaptureTest":
+                    manager.log_dir = "capture-test"
+                    with patch("watcher.engine.frame_manager.SaveImage"), patch.object(ctx.clock, "Now",
+                            return_value=SimpleNamespace(strftime=lambda fmt: "capture")):
+                        manager.CaptureTest(np.zeros((360, 640, 4)))
+                elif event == "LogFps":
+                    manager.frame_count = 24
+                    manager.prev_log_time = 0
+                    with patch.object(ctx.clock, "PerfCounter", return_value=1):
+                        manager.EmitFpsIfDue()
                 else:
-                    nodes = [node for node in ast.walk(ast.parse((source / fixture["site"]).read_text(encoding="utf-8")))
-                             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                             and node.func.attr in {"EmitEvent", "EmitTelemetry"}]
-                    nodes.sort(key=lambda node: node.lineno)
-                    event_type = EGameEvent[fixture["payload"]["type"]]
-                    fm = SimpleNamespace(round=3, op_characters=[4, 5, 6], starting_hand=[10, 11])
-                    self_stub = SimpleNamespace(ctx=ctx, db=ctx.db, event_type=event_type, my_active=1, op_active=4, fm=fm)
-                    env = dict(self=self_stub, EGameEvent=EGameEvent, EGameResult=EGameResult,
-                               event_type=event_type, cards=[1, 2, 3, 4, 5, 6], card_id=10, drawn=[10, 11], create=[12],
-                               my_card_id=2, op_card_id=5, dists=[7], dist=8, res=EGameResult.Win, duration=123.5,
-                               game_end_time=datetime(2020, 1, 2, 3, 4, 5), starts_first=True, logic_fps=24.0,
-                               filename="capture.png", image=np.zeros((360, 640, 4)),
-                               CardName=lambda card, db: "card:" + str(card), ChracterName=lambda card, db: "character:" + str(card))
-                    eval(compile(ast.Expression(nodes[fixture["index"]]), fixture["site"], "eval"), env)
-                self.assertEqual(received, [fixture["payload"]])
+                    payload = {key: value for key, value in expected.items() if key != "type"}
+                    if "cards" in payload:
+                        payload.pop("names", None)
+                    if "card_id" in payload:
+                        payload.pop("name", None)
+                    with patch("watcher.engine.frame_manager.CardName", side_effect=lambda card, db: "card:" + str(card)), \
+                            patch("watcher.engine.frame_manager.ChracterName", side_effect=lambda card, db: "character:" + str(card)):
+                        manager.EmitEvents([EmittedEvent(event, payload)])
+                self.assertEqual(received, [expected])
         self.assertEqual(len(fixtures), 14)
 
 

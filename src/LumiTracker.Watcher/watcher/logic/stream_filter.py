@@ -2,8 +2,11 @@ from collections import deque
 from dataclasses import dataclass
 import math
 
-from . import clock as default_clock
-from .config import cfg
+import time
+from types import SimpleNamespace
+
+default_clock = SimpleNamespace(PerfCounter=time.perf_counter)
+from watcher.config import cfg
 
 
 DEFAULT_PROFILE = {

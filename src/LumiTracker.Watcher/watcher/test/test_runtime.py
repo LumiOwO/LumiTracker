@@ -18,18 +18,19 @@ sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(Path(__file__).resolv
 os.chdir(REPO)
 
 import numpy as np
-from watcher import config, regions
-from watcher.context import RuntimeContext
+from watcher import config
+from watcher.cv import regions as regions
+from watcher.engine.context import RuntimeContext
 from watcher.db import CardDatabase
 from watcher.enums import ERegionType, ERatioType, EActionCard
-from watcher.feature import ActionCardHandler, CardHandler, CropBox
+from watcher.cv.feature import ActionCardHandler, CardHandler, CropBox
 from watcher.engine.frame_manager import FrameManager
 from watcher.capture.base import CaptureBase
 from watcher.capture.synthetic import SyntheticFrameSource
 from watcher.protocol.session import SessionController
 from watcher.protocol.mailer import ProtocolWriter
-from watcher.tasks.base import TaskBase
-from watcher.stream_filter import StreamFilter
+from watcher.sensors.base import VisualSensor
+from watcher.logic.stream_filter import StreamFilter
 from pipeline.backend import BackendSession, MediaClock, Observer
 from pipeline.test_pipeline import fake_database, fixture_case, FakeCapture, workspace
 from test_protocol import FakeManager, RecordingStream, SID, command
@@ -127,10 +128,10 @@ class RuntimeTests(unittest.TestCase):
                 manager.ctx.clock.seconds = tick * (.1 if index == 0 else .02)
                 manager.OnFrameArrived(frame)
         first, second = (entry[0] for entry in engines)
-        self.assertIsNot(first.task_registry, second.task_registry)
+        self.assertIsNot(first.sensors, second.sensors)
         self.assertIsNot(first.db, second.db)
-        self.assertIsNot(first.match_state, second.match_state)
-        self.assertNotEqual(first.task_registry.GameStart.crop_box.left, second.task_registry.GameStart.crop_box.left)
+        self.assertIsNot(first.logic, second.logic)
+        self.assertNotEqual(first.sensors.game_start.crop_box.left, second.sensors.game_start.crop_box.left)
         self.assertTrue(first.game_started)
         self.assertFalse(second.game_started)
         self.assertNotEqual(first.game_start_time.year, second.game_start_time.year)
@@ -144,7 +145,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(regions._REGIONS, defaults)
 
     def TestCardBatchContextAndStreamFilterContext(self):
-        from watcher.cv_recognition import RecognitionResult
+        from watcher.cv.recognition import RecognitionResult
         cfg = config.LoadConfig()
         ctx = RuntimeContext(cfg=cfg, db=fake_database())
         handler = ActionCardHandler(ctx=ctx)
@@ -177,7 +178,7 @@ class RuntimeTests(unittest.TestCase):
         db = fake_database()
         first = FrameManager(ctx=RuntimeContext(db=db, observer=observer))
         second = FrameManager(ctx=RuntimeContext(db=fake_database()))
-        original = CardHandler.Update, TaskBase.SetFrameBuffer
+        original = CardHandler.Update, VisualSensor.SetFrameBuffer
         frame = np.zeros((360, 640, 4), np.uint8)
         first.Resize(640, 360)
         second.Resize(640, 360)
@@ -190,7 +191,7 @@ class RuntimeTests(unittest.TestCase):
         observer.End()
         observer.Close()
         self.assertIsNone(observer.frame)
-        self.assertEqual((CardHandler.Update, TaskBase.SetFrameBuffer), original)
+        self.assertEqual((CardHandler.Update, VisualSensor.SetFrameBuffer), original)
         worker = BackendSession()
         db, _ = worker.GetDatabase(REPO / "assets/database")
         worker.Close()
@@ -202,16 +203,16 @@ class RuntimeTests(unittest.TestCase):
         manager = FrameManager(client_type="WeMeet", db=fake_database())
         manager.FindContentBox = lambda frame: setattr(manager, "content_box", (40, 20, 680, 380))
         manager.Resize(720, 400)
-        with patch.object(manager.task_registry, "OnResize", wraps=manager.task_registry.OnResize) as resize:
+        with patch.object(manager.sensors, "OnResize", wraps=manager.sensors.OnResize) as resize:
             manager.OnFrameArrived(np.zeros((400, 720, 4), np.uint8))
         resize.assert_called_once_with(640, 360, ERatioType.E16_9)
-        self.assertEqual(manager.task_registry.GameStart.frame_buffer.shape, (360, 640, 4))
+        self.assertEqual(manager.sensors.game_start.frame_buffer.shape, (360, 640, 4))
         self.assertEqual(manager._last_card_back_size, (640, 360))
 
 
 class CaptureTests(unittest.TestCase):
     def TestTimerCleanupDoubleCloseDestructorAndExceptions(self):
-        from watcher import pacer as pacer_module
+        from watcher.engine import pacer as pacer_module
         with patch.object(pacer_module.winmm, "timeBeginPeriod", return_value=0) as begin, \
                 patch.object(pacer_module.winmm, "timeEndPeriod", return_value=0) as end:
             source = SyntheticFrameSource([])

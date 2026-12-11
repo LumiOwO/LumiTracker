@@ -1,4 +1,4 @@
-﻿"""Read-only runtime catalog and deterministic exact descriptor indexes."""
+"""Read-only runtime catalog and deterministic exact descriptor indexes."""
 
 import json
 from pathlib import Path
@@ -6,9 +6,9 @@ from pathlib import Path
 import numpy as np
 
 from ..config import cfg
-from ..cv_recognition import CardRecognizer, DESCRIPTOR_VERSION, L1_SIZE, L2_SIZE, safe_mask
+from watcher.cv.recognition import CardRecognizer, DESCRIPTOR_VERSION, L1_SIZE, L2_SIZE, safe_mask
 from ..enums import EAnnType
-from ..text_cv import V2_ARRAYS
+from watcher.cv.text import V2_ARRAYS
 
 
 class ExactIndex:

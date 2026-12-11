@@ -12,13 +12,14 @@ os.chdir(REPO)
 
 import numpy as np
 import cv2
-from watcher.clock import VirtualClock
-from watcher.context import RuntimeContext
-from watcher.engine.dirty_gate import DirtyGate
+from watcher.engine.clock import VirtualClock
+from watcher.engine.context import RuntimeContext
+from watcher.sensors.dirty_gate import DirtyGate
 from watcher.engine.frame_manager import FrameManager
 from watcher.enums import EGameEvent, ERegionType, ETurn
-from watcher.feature import CropBox
-from watcher.states.base import EGameState
+from watcher.cv.feature import CropBox
+from watcher.logic import EGameState, FrameObservation, SensorDirective
+from sensor_test_support import played_tick, characters_tick, flush_events
 from pipeline.test_pipeline import fake_database
 
 
@@ -31,7 +32,7 @@ class DirtyGateTests(unittest.TestCase):
         frame = np.zeros((100, 160, 4), np.uint8)
         gate.Observe(task, "deck", box, frame, True)
         frame[0, 0, :3] = 9
-        gate.Prepare(frame, [task])
+        gate.Prepare(frame, [(task, name, box) for name, box in task.DirtyRegions()])
         self.assertLess(gate._mads[(task, "deck")], 2.5)
         self.assertFalse(gate.CanSkip(task, "deck", box, frame, True))
 
@@ -43,7 +44,7 @@ class DirtyGateTests(unittest.TestCase):
         frame = np.zeros((40, 320, 4), np.uint8)
         gate.Observe(task, "center", box, frame, True)
         frame[0, 0, :3] = 18
-        gate.Prepare(frame, [task])
+        gate.Prepare(frame, [(task, name, box) for name, box in task.DirtyRegions()])
         self.assertLess(gate._mads[(task, "center")], 2.5)
         self.assertFalse(gate.CanSkip(task, "center", box, frame, True))
 
@@ -58,7 +59,7 @@ class DirtyGateTests(unittest.TestCase):
             task.DirtyRegions.return_value = [("main", box)]
             tasks.append(task)
             gate.Observe(task, "main", box, frame, True)
-        gate.Prepare(frame, tasks)
+        gate.Prepare(frame, [(task, name, box) for task in tasks for name, box in task.DirtyRegions()])
         self.assertEqual([len(gate.samples[(task, "main")]) for task in tasks], [128, 64])
         for task in tasks:
             box = task.DirtyRegions()[0][1]
@@ -91,7 +92,7 @@ class CvTaskTests(unittest.TestCase):
         manager = FrameManager(ctx=ctx)
         manager.Resize(640, 360)
         # Ownership fixtures use long candidates independently of production profiles.
-        for task in (manager.task_registry.MyPlayed, manager.task_registry.OpPlayed):
+        for task in (manager.logic.my_played, manager.logic.op_played):
             task.filter.confirm_time = 0.40
             task.filter.leave_time = 0.25
             task.filter.window_time = 1.0
@@ -101,12 +102,12 @@ class CvTaskTests(unittest.TestCase):
 
     def PlayTick(self, manager, task, when, card, raw_turn=ETurn.Null):
         manager.ctx.clock.AdvanceTo(when)
-        manager.task_registry.Round.raw_turn = raw_turn
-        task.SetFrameBuffer(self.frame)
-        task.card_handler.quality = 1.0
-        with patch.object(task.card_handler, "Update", return_value=(card, 10, [])), \
-                patch("watcher.tasks.card_played.CardName", side_effect=lambda card_id, db: str(card_id)):
-            task.Tick()
+        sensor = manager.sensors.my_played if task.expected_turn == ETurn.My else manager.sensors.op_played
+        sensor.card_handler.quality = 1.0
+        with patch.object(sensor.card_handler, "Update", return_value=(card, 10, [])), \
+                patch("watcher.engine.frame_manager.CardName", side_effect=lambda card_id, db: str(card_id)):
+            played_tick(manager, task, self.frame, raw_turn)
+
 
     def Plays(self):
         return [payload for _, payload in self.events if payload.get("type") in ("MyPlayed", "OpPlayed")]
@@ -114,7 +115,7 @@ class CvTaskTests(unittest.TestCase):
     def TestLeadingConfirmedPlayWaitsForTurnAndEmitsOnce(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        task = manager.task_registry.MyPlayed
+        task = manager.logic.my_played
         for tick in range(21):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         self.assertEqual(self.Plays(), [])
@@ -128,7 +129,7 @@ class CvTaskTests(unittest.TestCase):
     def TestLeadingBufferExpiresAndNeverCrossesSides(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        my_task, op_task = manager.task_registry.MyPlayed, manager.task_registry.OpPlayed
+        my_task, op_task = manager.logic.my_played, manager.logic.op_played
         for tick in range(21):
             self.PlayTick(manager, my_task, tick / 50, 3, ETurn.My)
         self.PlayTick(manager, my_task, 1.1, -1)
@@ -141,7 +142,7 @@ class CvTaskTests(unittest.TestCase):
     def TestLeadingBufferGapWithinTtlDoesNotEmitTheSamePlayTwice(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        task = manager.task_registry.MyPlayed
+        task = manager.logic.my_played
         for tick in range(21):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         for tick in range(21, 36):
@@ -157,7 +158,7 @@ class CvTaskTests(unittest.TestCase):
     def TestLeadingFlushRetainsDistinctCandidateEvidence(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        task = manager.task_registry.MyPlayed
+        task = manager.logic.my_played
         for tick in range(21):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         for tick in range(21, 36):
@@ -178,7 +179,7 @@ class CvTaskTests(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 manager = self.MakeManager()
                 manager.SetTurn(ETurn.My)
-                task = manager.task_registry.MyPlayed
+                task = manager.logic.my_played
                 for tick in range(13):
                     self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
                 manager.ctx.clock.AdvanceTo(0.26)
@@ -193,7 +194,7 @@ class CvTaskTests(unittest.TestCase):
         manager.SetTurn(ETurn.My)
         manager.ctx.clock.AdvanceTo(10.0)
         manager.SetTurn(ETurn.Op)
-        task = manager.task_registry.MyPlayed
+        task = manager.logic.my_played
         for tick in range(16):
             self.PlayTick(manager, task, 10.0 + tick / 50, 3, ETurn.My)
         for tick in range(16, 21):
@@ -208,7 +209,7 @@ class CvTaskTests(unittest.TestCase):
     def TestOwnedTrailingCandidateCompletesAcrossRawTurnBounce(self):
         manager = self.MakeManager(gating=False)
         manager.SetTurn(ETurn.My)
-        task = manager.task_registry.MyPlayed
+        task = manager.logic.my_played
         for tick in range(13):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         manager.ctx.clock.AdvanceTo(0.26)
@@ -224,7 +225,7 @@ class CvTaskTests(unittest.TestCase):
     def TestNewLeadingCardDoesNotInheritTrailingOwnership(self):
         manager = self.MakeManager(gating=False)
         manager.SetTurn(ETurn.My)
-        task = manager.task_registry.MyPlayed
+        task = manager.logic.my_played
         for tick in range(13):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         manager.ctx.clock.AdvanceTo(0.26)
@@ -241,10 +242,11 @@ class CvTaskTests(unittest.TestCase):
     def TestIneligibleSideDoesNotRunRecognitionOrStartCandidate(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        task = manager.task_registry.MyPlayed
-        task.SetFrameBuffer(self.frame)
-        with patch.object(task.card_handler, "Update") as update:
-            task.Tick()
+        task = manager.logic.my_played
+        sensor = manager.sensors.my_played if task.expected_turn == ETurn.My else manager.sensors.op_played
+        sensor.SetFrameBuffer(self.frame)
+        with patch.object(sensor.card_handler, "Update") as update:
+            played_tick(manager, task, self.frame)
         update.assert_not_called()
         self.assertFalse(task.filter.HasPendingCandidate())
 
@@ -253,7 +255,7 @@ class CvTaskTests(unittest.TestCase):
             with self.subTest(gating=gating):
                 manager = self.MakeManager(gating)
                 manager.SetTurn(ETurn.Op)
-                task = manager.task_registry.MyPlayed
+                task = manager.logic.my_played
                 for tick in range(40):
                     card = 1 + tick % 2 if tick < 20 else 3
                     self.PlayTick(manager, task, tick / 50, card, ETurn.My)
@@ -262,7 +264,7 @@ class CvTaskTests(unittest.TestCase):
                 self.assertAlmostEqual(task.filter._records[3].weighted_time, 0.40)
 
                 self.PlayTick(manager, task, 1.04, -1, ETurn.Op)
-                self.assertIsNone(task._detection_mode)
+                self.assertIsNone(task.Mode(ETurn.Op))
                 self.assertEqual(task.filter.value, 3)
                 self.assertFalse(task.filter.HasPendingCandidate())
                 self.assertEqual(self.Plays(), [])
@@ -276,33 +278,34 @@ class CvTaskTests(unittest.TestCase):
             with self.subTest(side=name):
                 manager = self.MakeManager()
                 manager.SetTurn(own_turn)
-                task = getattr(manager.task_registry, name)
+                task = getattr(manager.logic, "my_played" if name == "MyPlayed" else "op_played")
                 for tick in range(17):
                     self.PlayTick(manager, task, tick / 50, 3, own_turn)
                 self.PlayTick(manager, task, 0.34, 4, own_turn)
                 self.assertEqual(self.Plays(), [])
                 manager.ctx.clock.AdvanceTo(0.36)
                 manager.SetTurn(other_turn)
-                self.assertEqual(task._TrailingCandidate(), 3)
+                self.assertEqual(task.TrailingCandidate(), 3)
                 for tick in range(18, 24):
                     self.PlayTick(manager, task, tick / 50, 3, other_turn)
                 self.assertEqual([(event["type"], event["card_id"]) for event in self.Plays()], [(name, 3)])
                 self.assertEqual(task.pending_card, -1)
                 self.assertEqual(task.filter.DominantCandidate(), -1)
-                self.assertEqual(task._candidate_turn_epochs, {})
+                self.assertEqual(task.epochs, {})
 
     def TestPositiveCardAlwaysReevaluatesLocalPatchOutsideSampleGrid(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.My)
-        task = manager.task_registry.MyPlayed
-        task.SetFrameBuffer(self.frame)
-        task.card_handler.quality = 1.0
-        with patch.object(task.card_handler, "Update", return_value=(3, 10, [])) as update, \
-                patch("watcher.tasks.card_played.CardName", return_value="card"):
+        task = manager.logic.my_played
+        sensor = manager.sensors.my_played if task.expected_turn == ETurn.My else manager.sensors.op_played
+        sensor.SetFrameBuffer(self.frame)
+        sensor.card_handler.quality = 1.0
+        with patch.object(sensor.card_handler, "Update", return_value=(3, 10, [])) as update, \
+                patch("watcher.engine.frame_manager.CardName", return_value="card"):
             for tick in range(30):
                 manager.ctx.clock.AdvanceTo(tick / 50)
                 self.frame[150, 80, 0] = tick
-                task.Tick()
+                played_tick(manager, task, self.frame)
         self.assertEqual(update.call_count, 30)
 
     def TestNegativeGatingOnOffPreservesConfirmationTimeline(self):
@@ -310,18 +313,20 @@ class CvTaskTests(unittest.TestCase):
         for gating in (False, True):
             manager = self.MakeManager(gating)
             manager.SetTurn(ETurn.My)
-            task = manager.task_registry.MyPlayed
-            task.card_handler.quality = 1.0
+            task = manager.logic.my_played
+            sensor = manager.sensors.my_played
+            sensor.card_handler.quality = 1.0
             def detect(*args):
                 return (3, 10, []) if self.frame[0, 0, 0] else (-1, 100, [])
-            with patch.object(task.card_handler, "Update", side_effect=detect) as update, \
-                    patch("watcher.tasks.card_played.CardName", return_value="card"):
+            with patch.object(sensor.card_handler, "Update", side_effect=detect) as update, \
+                    patch("watcher.engine.frame_manager.CardName", return_value="card"):
                 for tick in range(60):
                     manager.ctx.clock.AdvanceTo(tick / 50)
                     self.frame[:] = 255 if tick >= 20 else 0
-                    task.SetFrameBuffer(self.frame)
-                    manager.dirty_gate.Prepare(self.frame, [task])
-                    task.Tick()
+                    sensor = manager.sensors.my_played if task.expected_turn == ETurn.My else manager.sensors.op_played
+                    sensor.SetFrameBuffer(self.frame)
+                    manager.dirty_gate.Prepare(self.frame, [(sensor, "main", sensor.card_handler.crop_box)])
+                    played_tick(manager, task, self.frame)
             timelines.append([(time, payload) for time, payload in self.events if payload.get("type") == "MyPlayed"])
             evaluations.append(update.call_count)
         self.assertEqual(timelines[0], timelines[1])
@@ -329,7 +334,8 @@ class CvTaskTests(unittest.TestCase):
 
     def TestFallbackSlicesOneSlotPerTickAndStopsWhenKnown(self):
         manager = self.MakeManager()
-        task = manager.task_registry.AllCharacters
+        manager.ctx.db.recognizer = None
+        task = manager.sensors.characters
         task.SetRegionType(ERegionType.CharInGame)
         task.SetFrameBuffer(self.frame)
         calls = []
@@ -338,135 +344,146 @@ class CvTaskTests(unittest.TestCase):
             results = []
             for index, handler in enumerate(handlers):
                 handler.quality = 1.0
-                owner = next(child.index for child in task.tasks if handler in child.fallback_handlers)
+                owner = next(child.index for child in task.slots if handler in child.fallback_handlers)
                 results.append((owner, 10 if index % 2 else 20, []))
             return results
-        with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch", side_effect=recognize), \
-                patch("watcher.tasks.characters.ChracterName", side_effect=lambda card, db: str(card)):
+        with patch("watcher.sensors.cards.CharacterCardHandler.UpdateBatch", side_effect=recognize), \
+                patch("watcher.engine.frame_manager.ChracterName", side_effect=lambda card, db: str(card)):
             for tick in range(61):
                 manager.ctx.clock.AdvanceTo(tick / 50)
-                task.Tick()
+                characters_tick(manager, task, task.frame_buffer)
         self.assertEqual(len(calls), 18)
         self.assertTrue(all(len(boxes) == 2 for boxes in calls))
         self.assertNotEqual(calls[0][0], calls[0][1])
-        self.assertEqual([single.card_id for single in task.tasks], list(range(6)))
+        self.assertEqual(manager.logic.characters, list(range(6)))
         emitted = [payload for _, payload in self.events if payload.get("type") in ("MyCharacters", "OpCharacters")]
         self.assertEqual([event["type"] for event in emitted], ["MyCharacters", "OpCharacters"])
         self.assertEqual(emitted[1]["cards"], list(range(6)))
         self.assertFalse(any(payload.get("type") == "ActiveIndices" for _, payload in self.events))
 
+
     def TestFallbackRequiresStartedMatchAndRejectsDefeatedWash(self):
         manager = self.MakeManager()
-        task = manager.task_registry.AllCharacters
+        task = manager.sensors.characters
         task.SetRegionType(ERegionType.CharInGame)
         task.SetFrameBuffer(self.frame)
         manager.game_started = False
-        with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch") as update:
-            task.Tick()
+        with patch("watcher.sensors.cards.CharacterCardHandler.UpdateBatch") as update:
+            characters_tick(manager, task, task.frame_buffer)
         update.assert_not_called()
         manager.game_started = True
         self.frame[:, :, :3] = (20, 20, 220)
-        with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch", return_value=[]) as update:
+        with patch("watcher.sensors.cards.CharacterCardHandler.UpdateBatch", return_value=[]) as update:
             for tick in range(5):
                 manager.ctx.clock.AdvanceTo(tick * 0.2)
-                task.Tick()
+                characters_tick(manager, task, task.frame_buffer)
         self.assertTrue(all(not call.args[0] for call in update.call_args_list))
-        self.assertTrue(all(single.card_id == -1 for single in task.tasks))
+        self.assertTrue(all(card == -1 for card in manager.logic.characters))
+
 
     def TestFallbackUsesLatestResizeAfterVsFrameStopsUpdating(self):
         manager = self.MakeManager()
-        task = manager.task_registry.AllCharacters
+        manager.ctx.db.recognizer = None
+        task = manager.sensors.characters
         task.SetFrameBuffer(self.frame)
         self.assertEqual(task.region, ERegionType.CharVS)
-        manager.state = manager.states[EGameState.StartingHand.value]
-        self.assertNotIn(task, manager.state.CollectTasks())
+        manager.state = EGameState.StartingHand
+        self.assertEqual(manager.logic._Directive(SensorDirective()).char_mode, "none")
         width, height = 1280, 800
         manager.Resize(width, height)
         self.assertEqual(task.frame_buffer.shape[:2], (360, 640))
-        manager.states[EGameState.ActionPhase.value].OnEnter(EGameState.StartingHand)
+        manager.state = EGameState.ActionPhase
+        task.SetRegionType(ERegionType.CharInGame)
 
         ratio = manager.ctx.regions.GetRatioType(width, height)
         region = manager.ctx.regions[ratio][ERegionType.CharInGame]
         left, top = round(width * region[0]), round(height * region[1])
         card_width, card_height = round(width * region[2]), round(height * region[3])
-        box = task.tasks[0].crop_box
+        box = task.slots[0].crop_box
         self.assertEqual((box.left, box.top, box.right, box.bottom),
                          (left, top, left + card_width, top + card_height))
-        self.assertEqual(task.tasks[3].crop_box.bottom, height - top)
+        self.assertEqual(task.slots[3].crop_box.bottom, height - top)
         task.SetFrameBuffer(np.zeros((height, width, 4), np.uint8))
-        with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch", return_value=[]) as update:
-            task.Tick()
+        with patch("watcher.sensors.cards.CharacterCardHandler.UpdateBatch", return_value=[]) as update:
+            characters_tick(manager, task, task.frame_buffer)
         self.assertEqual(len(update.call_args.args[0]), 2)
         self.assertEqual(update.call_args.args[0][0].crop_box.top, top)
 
+
     def TestDeckPositiveFramesKeepEveryTimestampAndSourceChangesInvalidate(self):
         manager = self.MakeManager()
-        task = manager.task_registry.CardFlow
+        task = manager.sensors.deck
+        flow = manager.logic.card_flow
         task.SetFrameBuffer(self.frame)
         manager.my_card_back = np.arange(16, dtype=np.uint8).reshape(4, 4)
-        with patch("watcher.tasks.card_flow.cv2.matchTemplate", return_value=np.ones((1, 1))) as match:
-            for tick in range(8):
-                manager.ctx.clock.AdvanceTo(tick / 50)
-                manager.dirty_gate.Prepare(self.frame, [task])
-                task._DetectDeck(False)
+        directive = SensorDirective(need_deck=True)
+        def tick():
+            t = manager.ctx.clock.PerfCounter()
+            obs = FrameObservation(t)
+            manager.logic.clock.Update(obs)
+            manager.dirty_gate.Prepare(self.frame, [(task, name, box) for name, box in task.DirtyRegions(directive)])
+            task.Sense(self.frame, t, directive, obs)
+            flow.Observe(obs)
+        with patch("watcher.sensors.cards.cv2.matchTemplate", return_value=np.ones((1, 1))) as match:
+            for i in range(8):
+                manager.ctx.clock.AdvanceTo(i / 50)
+                tick()
         self.assertEqual(match.call_count, 8)
-        self.assertEqual(len(task.my_deck_queue), 1)
-        self.assertEqual((task.my_deck_queue[0].t_start, task.my_deck_queue[0].t_end), (0.0, 0.14))
+        self.assertEqual(len(flow.my_deck_queue), 1)
+        self.assertEqual((flow.my_deck_queue[0].t_start, flow.my_deck_queue[0].t_end), (0.0, 0.14))
         task.InvalidateDirtyCache()
-        with patch("watcher.tasks.card_flow.cv2.matchTemplate", return_value=np.zeros((1, 1))) as match:
-            task._DetectDeck(False)
-            task._DetectDeck(False)
+        with patch("watcher.sensors.cards.cv2.matchTemplate", return_value=np.zeros((1, 1))) as match:
+            tick(); tick()
             self.assertEqual(match.call_count, 1)
             manager.my_card_back = manager.my_card_back.copy()
-            task._DetectDeck(False)
+            tick()
             self.assertEqual(match.call_count, 2)
             manager.my_card_back = np.zeros((0,))
-            task._DetectDeck(False)
+            tick()
             self.assertEqual(match.call_count, 2)
 
+
     def TestRoundIdleSchedulerKeepsPendingRoundAndTurnAtFullRate(self):
-        manager = self.MakeManager(gating=False)
-        manager.state = manager.states[EGameState.ActionPhase.value]
-        task = manager.task_registry.Round
-        task.SetFrameBuffer(self.frame)
-        with patch.object(task, "TickTurn") as turn, \
+        manager = self.MakeManager()
+        manager.state = EGameState.ActionPhase
+        task = manager.sensors.round_turn
+        directive = SensorDirective(state_name="ActionPhase", idle_flags={"round": True})
+        with patch.object(task, "DetectTurn", return_value=(ETurn.Null, 100)) as turn, \
                 patch.object(task, "DetectCurrentRound", return_value=-1) as detect:
-            for when in (0, 0.02, 0.04, 0.06):
+            for when in (0, 0.02, 0.04, 0.26):
                 manager.ctx.clock.AdvanceTo(when)
-                task.Tick()
+                task.Sense(self.frame, when, directive, FrameObservation(when))
             self.assertEqual(turn.call_count, 4)
             self.assertEqual(detect.call_count, 2)
-            task.filter.Filter(2)
-            for when in (0.08, 0.10, 0.12):
+            directive.idle_flags["round"] = False
+            for when in (0.28, 0.30, 0.32):
                 manager.ctx.clock.AdvanceTo(when)
-                task.Tick()
+                task.Sense(self.frame, when, directive, FrameObservation(when))
             self.assertEqual(turn.call_count, 7)
             self.assertEqual(detect.call_count, 5)
 
+
     def TestRoundPrecedesBothPlayedTasksAndResetInvalidatesCache(self):
         manager = self.MakeManager()
-        tasks = manager.states[EGameState.ActionPhase.value].CollectTasks()
-        self.assertLess(tasks.index(manager.task_registry.Round), tasks.index(manager.task_registry.MyPlayed))
-        self.assertLess(tasks.index(manager.task_registry.Round), tasks.index(manager.task_registry.OpPlayed))
-        task = manager.task_registry.MyPlayed
-        task.SetFrameBuffer(self.frame)
-        box = task.card_handler.crop_box
+        tasks = manager.sensors._sensors
+        self.assertLess(tasks.index(manager.sensors.round_turn), tasks.index(manager.sensors.my_played))
+        self.assertLess(tasks.index(manager.sensors.round_turn), tasks.index(manager.sensors.op_played))
+        task = manager.sensors.my_played
+        sensor = task
+        sensor.SetFrameBuffer(self.frame)
+        box = sensor.card_handler.crop_box
         task.ObserveRegion("main", box, True)
         self.assertTrue(task.CanSkip("main", box))
         task.Reset()
         self.assertFalse(task.CanSkip("main", box))
         task.ObserveRegion("main", box, True)
         manager.Resize(640, 360)
-        # Ownership fixtures use long candidates independently of production profiles.
-        for task in (manager.task_registry.MyPlayed, manager.task_registry.OpPlayed):
-            task.filter.confirm_time = 0.40
-            task.filter.leave_time = 0.25
         self.assertFalse(task.CanSkip("main", box))
 
     def TestLeadingPlayCannotBecomeAnOpponentPlay(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        my_task, op_task = manager.task_registry.MyPlayed, manager.task_registry.OpPlayed
+        my_task, op_task = manager.logic.my_played, manager.logic.op_played
         for tick in range(21):
             self.PlayTick(manager, my_task, tick / 50, 3, ETurn.My)
             self.PlayTick(manager, op_task, tick / 50, 4, ETurn.My)
@@ -495,14 +512,17 @@ class CvTaskTests(unittest.TestCase):
             with self.subTest(frame=name):
                 frame = cv2.cvtColor(cv2.imread(str(source / name)), cv2.COLOR_BGR2BGRA)
                 manager.Resize(frame.shape[1], frame.shape[0])
-                task = manager.task_registry.AllCharacters
+                task = manager.sensors.characters
                 task.Reset()
+                manager.logic.characters = [-1] * 6
+                for flt in manager.logic.fallback_filters:
+                    flt.Reset()
                 task.SetFrameBuffer(frame)
                 task.SetRegionType(ERegionType.CharInGame)
                 for when in (i * 0.06 for i in range(24)):
                     ctx.clock.AdvanceTo(when)
-                    task.Tick()
-                self.assertEqual([slot.card_id for slot in task.tasks], expected)
+                    characters_tick(manager, task, task.frame_buffer)
+                self.assertEqual(manager.logic.characters, expected)
 
 
 def load_tests(loader, tests, pattern):

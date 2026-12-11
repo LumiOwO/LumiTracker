@@ -16,20 +16,21 @@ sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(Path(__file__).resolv
 os.chdir(REPO)
 
 import numpy as np
-from watcher import config, threading_utils
+from watcher import config
+from watcher.engine import threading_utils as threading_utils
 from watcher.capture import win32_gdi
 from watcher.capture.base import CaptureBase
 from watcher.capture.bit_blt import BitBlt
 from watcher.capture.windows_capture import WindowsCapture
-from watcher.context import RuntimeContext
+from watcher.engine.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
 from watcher.enums import EClientType, ETurn
-from watcher.mailbox import FrameMailbox, FramePacket, FrameSlot
+from watcher.engine.mailbox import FrameMailbox, FramePacket, FrameSlot
 from watcher.main import CapturePipeline
-from watcher.pacer import FramePacer
+from watcher.engine.pacer import FramePacer
 from watcher.protocol.mailer import ProtocolWriter
 from watcher.protocol.session import SessionController
-from watcher.tasks.card_played import CardPlayedTask
+from watcher.logic import FrameObservation, SensorDirective
 from pipeline.test_pipeline import fake_database
 from test_protocol import FakeManager, RecordingStream, SID, command
 from test_m5_threading import ControlledSource
@@ -45,9 +46,9 @@ class MailboxTests(unittest.TestCase):
                 slots = (mailbox._write_slot, mailbox._ready_slot, mailbox._read_slot)
                 identities = {id(slot): id(slot.frame) for slot in slots}
                 seen = set()
-                with patch("watcher.mailbox.FrameSlot", side_effect=AssertionError("New wrapper")), \
-                        patch("watcher.mailbox.np.empty", side_effect=AssertionError("New pixel buffer")), \
-                        patch("watcher.mailbox.np.copyto", wraps=np.copyto) as copies:
+                with patch("watcher.engine.mailbox.FrameSlot", side_effect=AssertionError("New wrapper")), \
+                        patch("watcher.engine.mailbox.np.empty", side_effect=AssertionError("New pixel buffer")), \
+                        patch("watcher.engine.mailbox.np.copyto", wraps=np.copyto) as copies:
                     for index in range(300):
                         packet = mailbox.Pop(timeout=0)
                         self.assertEqual(id(packet.frame), identities[id(packet)])
@@ -690,8 +691,8 @@ class NativeCaptureTests(unittest.TestCase):
         writer = ProtocolWriter(SID, RecordingStream())
         manager = FrameManager(ctx=RuntimeContext(db=fake_database()))
         session = SessionController(manager, writer, source=source)
-        with patch("watcher.pacer.winmm.timeBeginPeriod", return_value=0) as begin, \
-                patch("watcher.pacer.winmm.timeEndPeriod", return_value=0) as end:
+        with patch("watcher.engine.pacer.winmm.timeBeginPeriod", return_value=0) as begin, \
+                patch("watcher.engine.pacer.winmm.timeEndPeriod", return_value=0) as end:
             pipeline = CapturePipeline(source, session)
             errors = []
             def run():
@@ -726,10 +727,8 @@ class LiveFpsTests(unittest.TestCase):
         ctx = RuntimeContext(cfg=config.LoadConfig(overrides={"LOG_INTERVAL": interval}), clock=clock,
                              event_sink=lambda level, data: self.messages.append((level, data)), db=fake_database())
         manager = FrameManager(ctx=ctx)
-        state = SimpleNamespace(GetState=lambda: 0, Next=lambda: 0, CollectTasks=lambda: [])
+        state = SimpleNamespace(GetState=lambda: 0)
         manager.state = state
-        manager.states[0] = state
-        manager.tasks = []
         writer = ProtocolWriter(SID, RecordingStream())
         session = SessionController(manager, writer)
         pipeline = CapturePipeline(ControlledSource(), session)
@@ -916,25 +915,24 @@ class LiveFpsTests(unittest.TestCase):
 
     def TestDebugSaveNeverReadsTurnGatedRetiredCrop(self):
         pipeline, session, manager = self.CreatePipeline()
-        task = CardPlayedTask(manager)
+        task = manager.sensors.my_played
+        task.batch_peer = None
         task.ctx.cfg.DEBUG_SAVE = True
-        task.filter.Filter = lambda card_id, **kwargs: -1
         calls = []
         def update(frame, db):
             task.card_handler.region_buffer = frame[:1, :1]
             calls.append(frame.shape)
             return -1, 100, []
         with patch.object(task.card_handler, "Update", side_effect=update), \
-                patch("watcher.tasks.card_played.SaveImage") as save:
-            manager.turn = ETurn.My
-            task.SetFrameBuffer(np.zeros((2, 3, 4), np.uint8))
-            task.Tick()
-            manager.turn = ETurn.Op
-            task.SetFrameBuffer(np.zeros((4, 5, 4), np.uint8))
-            task.Tick()
+                patch("watcher.sensors.cards.SaveImage") as save:
+            directive = SensorDirective(state_name="ActionPhase", need_my_played=True)
+            task.Sense(np.zeros((2, 3, 4), np.uint8), 0, directive, FrameObservation(0))
+            directive.need_my_played = False
+            frame = np.zeros((4, 5, 4), np.uint8)
+            task.Sense(frame, 1, directive, FrameObservation(1))
             self.assertIsNone(task.card_handler.region_buffer)
-            manager.turn = ETurn.My
-            task.Tick()
+            directive.need_my_played = True
+            task.Sense(frame, 2, directive, FrameObservation(2))
         self.assertEqual(calls, [(2, 3, 4), (4, 5, 4)])
         self.assertEqual(save.call_count, 2)
 

@@ -20,7 +20,7 @@ sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(Path(__file__).resolv
 os.chdir(REPO)
 
 from watcher.protocol.schema import Envelope, InitConfig, ProtocolError, SequenceTracker, MAX_FRAME_BYTES, json_text, parse_json
-from watcher import threading_utils
+from watcher.engine import threading_utils as threading_utils
 from watcher.protocol.command_server import CommandServer
 from watcher.protocol.framing import FramedNdjsonReader
 from watcher.protocol.mailer import ProtocolWriter

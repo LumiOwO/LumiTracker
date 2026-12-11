@@ -8,7 +8,7 @@ import time
 from collections import deque
 
 from .schema import Envelope, MAX_FRAME_BYTES, ProtocolError, monotonic_ms
-from ..threading_utils import BackendThreadSlot
+from watcher.engine.threading_utils import BackendThreadSlot
 
 
 class ProtocolWriter:

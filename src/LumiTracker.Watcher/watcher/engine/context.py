@@ -3,11 +3,11 @@
 import copy
 import logging
 
-from . import clock as default_clock
-from . import config
-from .db import CardDatabase
-from .enums import EGameEvent
-from .regions import RegionTable
+from watcher.engine import clock as default_clock
+from watcher import config
+from watcher.db import CardDatabase
+from watcher.enums import EGameEvent
+from watcher.cv.regions import RegionTable
 
 
 class RuntimeContext:

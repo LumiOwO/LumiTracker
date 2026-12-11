@@ -19,16 +19,18 @@ if REPLAY:
 
 import cv2
 import numpy as np
-from watcher.clock import VirtualClock
-from watcher.context import RuntimeContext
+from watcher.engine.clock import VirtualClock
+from watcher.engine.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
 from watcher.enums import EClientType, EGameEvent, EGamePhase, ERegionType, ERatioType, ETurn
-from watcher.feature import CropBox
-from watcher.regions import AuxiliaryRegion
-from watcher.states.base import EGameState
-from watcher.stream_filter import CARD_FLOW_PROFILE, CARD_PLAYED_PROFILE, StreamFilter
-from watcher.tasks.card_flow import CardFlowTask, DeckBurst
-from watcher.text_cv import ExtractDigitGlyph, MakeSyntheticChevron, MatchDigit, MatchTuningChevron, MatchTurn
+from watcher.cv.feature import CropBox
+from watcher.cv.regions import AuxiliaryRegion
+from watcher.logic import EGameState
+from watcher.logic.stream_filter import CARD_FLOW_PROFILE, CARD_PLAYED_PROFILE, StreamFilter
+from watcher.logic.card_flow import CardFlowLogic, DeckBurst
+from watcher.logic import FrameObservation, SensorDirective, DepartureProbeObs
+from sensor_test_support import flush_events
+from watcher.cv.text import ExtractDigitGlyph, MakeSyntheticChevron, MatchDigit, MatchTuningChevron, MatchTurn
 from pipeline.test_pipeline import fake_database
 
 
@@ -44,8 +46,56 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.frame[:, :, 3] = 255
         self.fm.turn = ETurn.My
 
+
     def At(self, now):
         self.ctx.clock.AdvanceTo(now)
+        self.fm.logic.clock.Update(FrameObservation(now))
+        self.fm.logic.my_card_back_ready = bool(self.fm.my_card_back.size)
+        self.fm.logic.op_card_back_ready = bool(self.fm.op_card_back.size)
+
+
+    def FlowTick(self, flow):
+        sensor = self.fm.sensors.center
+        t = self.ctx.clock.PerfCounter()
+        self.fm.logic.state_name = "ActionPhase"
+        directive = self.fm.logic._Directive(SensorDirective())
+        obs = FrameObservation(t, board_dimmed=self.fm.board_guard.is_dimmed)
+        sensor.Sense(sensor.frame_buffer, t, directive, obs)
+        self.fm.sensors.departure.Sense(sensor.frame_buffer, t, directive, obs)
+        flow.Observe(obs)
+        flush_events(self.fm)
+        return obs
+
+
+    def Probe(self, info):
+        t = self.ctx.clock.PerfCounter()
+        pipeline = self.fm.sensors
+        flow = self.fm.logic.card_flow
+        if info.snapshot_id is None:
+            info.snapshot_id = id(info)
+        pipeline.center.snapshots[info.snapshot_id] = (info.slot_boxes[0], info.slot_thumbs[0] if getattr(info, "slot_thumbs", None) else np.zeros((36, 24), np.uint8))
+        from watcher.logic import DepartureDirective
+        directive = SensorDirective(departure_probes=[DepartureDirective(info.snapshot_id,
+            need_glide=bool(getattr(info, "slot_thumbs", None)), need_flip=True)])
+        obs = FrameObservation(t, center_count=flow.signaled_num_cards,
+                               board_dimmed=self.fm.board_guard.is_dimmed)
+        pipeline.departure.Sense(self.frame, t, directive, obs)
+        if info is not flow._active_info and info not in flow.signal_queue:
+            flow.signal_queue.append(info)
+        with patch.object(flow, "_ObserveCenter"), patch.object(flow, "_DumpDetected", return_value=False):
+            flow.Observe(obs)
+
+
+    def BackTick(self, task, history=False):
+        t = self.ctx.clock.PerfCounter()
+        directive = SensorDirective(state_name=self.fm.logic.state_name,
+            card_back_pre_game=self.fm.logic.state_name == "GameNotStarted",
+            card_back_allow_calibrate=self.fm.round >= 1 or self.fm.turn != ETurn.Null,
+            history_sampling=history, history_capture_armed=history)
+        obs = FrameObservation(t)
+        task.Sense(self.frame, t, directive, obs)
+        return obs
+
 
     def TestDigitLetterboxRejectsEmptyAndPreservesAllIdentities(self):
         glyphs = []
@@ -62,6 +112,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.assertEqual(MatchDigit(canvas, templates, cost)[0], i)
         self.assertEqual(MatchDigit(np.zeros((10, 10), np.uint8), templates)[0], -1)
 
+
     def TestTurnPolarityAndDimRejection(self):
         gold = np.full((32, 32, 3), (30, 170, 210), np.uint8)
         blue = np.full((32, 32, 3), (210, 120, 30), np.uint8)
@@ -72,6 +123,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.assertEqual(MatchTurn(gold, templates)[0], ETurn.My)
         self.assertEqual(MatchTurn(blue, templates)[0], ETurn.Op)
         self.assertEqual(MatchTurn(np.zeros_like(gold), templates)[0], ETurn.Null)
+
 
     def TestBoardGridIgnoresAlphaCalibratesAndResets(self):
         guard = self.fm.board_guard
@@ -97,6 +149,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.fm.Resize(1280, 720)
         self.assertFalse(guard.is_calibrated)
 
+
     def TestAuxiliaryBoardHasNoOverlapAtAllRatios(self):
         for ratio, width, height in ((ERatioType.E16_9, 1920, 1080), (ERatioType.E16_10, 1920, 1200),
                                     (ERatioType.E64_27, 2560, 1080), (ERatioType.E43_18, 2580, 1080),
@@ -110,8 +163,9 @@ class LogicPipelineV2Tests(unittest.TestCase):
                         0, min(box.bottom, round((top+h)*height))-max(box.top, round(top*height)))
                     self.assertEqual(overlap, 0, (ratio, region))
 
+
     def TestCardBackCalibrationRunsBeforeHistorySkip(self):
-        task = self.fm.task_registry.CardBack
+        task = self.fm.sensors.card_back
         self.fm.round = 3
         rng = np.random.RandomState(4)
         self.frame[:, :, :3] = rng.randint(0, 256, self.frame[:, :, :3].shape, dtype=np.uint8)
@@ -119,28 +173,34 @@ class LogicPipelineV2Tests(unittest.TestCase):
         with patch.object(task, "CanSkip", return_value=True):
             for t in (0, .1, .26):
                 self.At(t)
-                task.Tick()
+                self.BackTick(task)
         self.assertGreater(self.fm.my_card_back.size, 0)
         self.assertGreater(self.fm.op_card_back.size, 0)
-        self.assertNotIn(task, self.fm.states[EGameState.ActionPhase.value].CollectTasks())
+        self.fm.logic.state_name = "ActionPhase"
+        self.At(self.ctx.clock.PerfCounter())
+        self.assertFalse(self.fm.logic._Directive(SensorDirective()).need_card_back)
+
 
     def TestFlowPauseDoesNotReleaseLatchAndPrunesUnconfirmed(self):
-        task = self.fm.task_registry.CardFlow
-        task.SetFrameBuffer(self.frame)
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
+        sensor.SetFrameBuffer(self.frame)
         self.fm.board_guard.is_dimmed = True
         task.filter.Filter(1)
-        task._best_slots[1] = (0, [], [])
-        with patch.object(task, "DetectCenterCards") as detect:
-            task._DetectCards()
+        task._best_slots[1] = (0, None)
+        with patch.object(sensor, "DetectCenterCards") as detect:
+            self.FlowTick(task)
             self.At(.36)
-            task._DetectCards()
+            self.FlowTick(task)
             detect.assert_not_called()
         self.assertFalse(task.filter.HasPendingCandidate())
         self.assertEqual(task._best_slots, {})
-        self.assertFalse(self.fm.task_registry.NatureAndWisdom_Count.respect_board_guard)
+        self.assertFalse(self.fm.logic.nature_count.respect_board_guard)
+
 
     def TestBurstStartupReversalAbsenceAndConsumedContinuation(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         for t, x in ((0, 30), (.02, 20), (.04, 10)):
             task._RecordDeckBurst(False, t, x)
         self.assertEqual(len(task.my_deck_queue), 1)
@@ -155,144 +215,141 @@ class LogicPipelineV2Tests(unittest.TestCase):
         task._RecordDeckBurst(False, .20, 25, absent_since=.11)
         self.assertEqual(len(task.my_deck_queue), 3)
 
+
     def TestDeckBurstLowFpsContinuityAndObservedAbsence(self):
-        task = self.fm.task_registry.CardFlow
-        task.SetFrameBuffer(self.frame)
+        flow = self.fm.logic.card_flow
+        sensor = self.fm.sensors.deck
+        sensor.SetFrameBuffer(self.frame)
         for is_op in (False, True):
-            with self.subTest(is_op=is_op):
-                task.Reset()
-                side = int(is_op)
-                queue = task.op_deck_queue if is_op else task.my_deck_queue
-                found = (0.0, .9, (0, 0), (30, 0))
-                with patch.object(task, "_IsCardBackValid", return_value=True), patch.object(
-                        task, "CanSkip", return_value=False) as skip, patch.object(task, "ObserveRegion"), patch(
-                        "watcher.tasks.card_flow.cv2.matchTemplate", return_value=np.zeros((1, 1), np.float32)), patch(
-                        "watcher.tasks.card_flow.cv2.minMaxLoc", return_value=found) as match:
-                    for t, x in ((0, 30), (.10, 20), (.20, 10)):
-                        self.At(t)
-                        match.return_value = (0.0, .9, (0, 0), (x, 0))
-                        task._DetectDeck(is_op)
-                    self.assertEqual(len(queue), 1)
-                    self.assertEqual(queue[0].direction, "enter")
-                    self.assertIsNone(task._deck_absent_since[side])
-                    self.At(.25)
-                    match.return_value = (0.0, .1, (0, 0), (0, 0))
-                    task._DetectDeck(is_op)
-                    skip.return_value = True
-                    self.At(.30)
-                    task._DetectDeck(is_op)
-                    self.assertEqual(task._deck_absent_since[side], .25)
-                    self.assertIsNone(task._deck_absent_since[1-side])
-                    skip.return_value = False
-                    match.return_value = found
-                    self.At(.34)
-                    task._DetectDeck(is_op)
-                    self.assertEqual(len(queue), 2)
-                    self.assertIsNone(task._deck_absent_since[side])
-                    skip.return_value = True
-                    self.At(.36)
-                    task._DetectDeck(is_op)
-                    self.assertEqual(task._deck_absent_since[side], .36)
-                    skip.return_value = False
-                    self.At(.46)
-                    task._DetectDeck(is_op)
-                    self.assertEqual(len(queue), 3)
-                    self.At(.90)
-                    task._DetectDeck(is_op)
-                    self.assertEqual(len(queue), 4)
-                task.Reset()
-                self.assertEqual(task._deck_absent_since, [None, None])
+            flow.Reset()
+            side = int(is_op)
+            queue = flow.op_deck_queue if is_op else flow.my_deck_queue
+            def tick(t, x):
+                self.At(t)
+                obs = FrameObservation(t)
+                with patch.object(sensor, "DetectDeckPosition", side_effect=lambda op: x if op == is_op else None):
+                    sensor.Sense(self.frame, t, SensorDirective(need_deck=True), obs)
+                flow.Observe(obs)
+            for t, x in ((0, 30), (.10, 20), (.20, 10)):
+                tick(t, x)
+            self.assertEqual(len(queue), 1)
+            self.assertEqual(queue[0].direction, "enter")
+            self.assertIsNone(flow._deck_absent_since[side])
+            tick(.25, None); tick(.30, None)
+            self.assertEqual(flow._deck_absent_since[side], .25)
+            self.assertEqual(flow._deck_absent_since[1-side], 0)
+            tick(.34, 30)
+            self.assertEqual(len(queue), 2)
+            self.assertIsNone(flow._deck_absent_since[side])
+            tick(.36, None)
+            self.assertEqual(flow._deck_absent_since[side], .36)
+            tick(.46, 30)
+            self.assertEqual(len(queue), 3)
+            tick(.90, 30)
+            self.assertEqual(len(queue), 4)
+            flow.Reset()
+            self.assertEqual(flow._deck_absent_since, [None, None])
+
 
     def TestFlowSnapshotsExpireAndStayWithTheirLayoutCount(self):
-        task = self.fm.task_registry.CardFlow
-        task.SetFrameBuffer(self.frame)
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
+        sensor.SetFrameBuffer(self.frame)
         one = [CropBox(280, 120, 350, 240)]
         two = [CropBox(180, 120, 250, 240), CropBox(380, 120, 450, 240)]
         boxes, dist = one, 0
-        with patch.object(task, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
-                task, "_RecognizeCenterSlots", side_effect=lambda *args: ([], [(1, dist, {}) for _ in boxes])):
-            task._DetectCards()
+        with patch.object(sensor, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
+                sensor, "_RecognizeCenterSlots", side_effect=lambda *args: ([SimpleNamespace(quality=None) for _ in boxes], [(1, dist, {}) for _ in boxes])):
+            self.FlowTick(task)
             self.assertIsNone(task._active_info)
             boxes, dist = two, 10
             self.At(.70)
-            task._DetectCards()
+            self.FlowTick(task)
             for t in (.78, .86):
                 self.At(t)
-                task._DetectCards()
+                self.FlowTick(task)
             info = task._active_info
             self.assertEqual(info.num_cards, 2)
-            self.assertEqual(info.slot_boxes, two)
-            self.assertEqual(len(info.slot_thumbs), 2)
+            self.assertEqual(self.fm.sensors.center.snapshots[info.snapshot_id][0], two[0])
+            self.assertEqual(self.fm.sensors.center.snapshots[info.snapshot_id][1].shape, (36, 24))
             self.assertNotIn(1, task._best_slots)
             boxes, dist = one, 0
             self.At(.88)
-            task._DetectCards()
-            self.assertEqual(info.slot_boxes, two)
+            self.FlowTick(task)
+            self.assertEqual(self.fm.sensors.center.snapshots[info.snapshot_id][0], two[0])
             boxes = []
             for t in (1.0, 1.2, 1.4):
                 self.At(t)
-                task._DetectCards()
+                self.FlowTick(task)
             self.assertIsNone(task._active_info)
             self.assertEqual(task._best_slots, {})
-            self.assertEqual(task.signal_queue[0].slot_boxes, two)
+            self.assertEqual(task.signal_queue[0].snapshot_id, info.snapshot_id)
         task.Reset()
         self.assertEqual(task._best_slots, {})
 
+
     def TestFlowReacquisitionResetsProvisionalDepartureEvidence(self):
-        task = self.fm.task_registry.CardFlow
-        task.SetFrameBuffer(self.frame)
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
+        sensor.SetFrameBuffer(self.frame)
         self.fm.my_card_back = np.ones((20, 20), np.uint8)
         box = CropBox(280, 120, 350, 240)
         boxes = [box]
-        with patch.object(task, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
-                task, "_RecognizeCenterSlots", side_effect=lambda *args: ([], [(1, 10, {}) for _ in boxes])), patch.object(
-                task, "_PrepareFlipTemplates"), patch("watcher.tasks.card_flow.cv2.matchTemplate",
+        with patch.object(sensor, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
+                sensor, "_RecognizeCenterSlots", side_effect=lambda *args: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
+                self.fm.sensors.card_backs, "PrepareFlipTemplates"), patch("watcher.sensors.cards.cv2.matchTemplate",
                                                      return_value=np.zeros((1, 1), np.float32)):
             for t in (0, .08, .16):
                 self.At(t)
-                task._DetectCards()
+                self.FlowTick(task)
             info = task._active_info
             self.assertIsNotNone(info)
             boxes = []
             for t in (.20, .22):
                 self.At(t)
-                task._DetectCards()
+                self.FlowTick(task)
             self.assertEqual(info.t_disappear, .20)
             self.assertEqual(info.probe_frames, 2)
             info.max_my_flip, info.max_op_flip, info.max_down_glide = .2, .3, .4
             info.occluded = True
             boxes = [box]
             self.At(.24)
-            task._DetectCards()
+            self.FlowTick(task)
             self.assertIs(task._active_info, info)
             self.assertIsNone(info.t_disappear)
-            self.assertIsNone(info.last_probe_t)
+            self.assertNotIn(info.snapshot_id, self.fm.sensors.departure._probe_times)
             self.assertFalse(info.occluded)
             self.assertEqual((info.max_my_flip, info.max_op_flip, info.max_down_glide, info.probe_frames), (0, 0, 0, 0))
             boxes = []
             self.At(1.0)
-            task._DetectCards()
+            self.FlowTick(task)
             self.assertEqual(info.t_disappear, 1.0)
-            self.assertEqual(info.last_probe_t, 1.0)
+            self.assertEqual(self.fm.sensors.departure._probe_times[info.snapshot_id], 1.0)
             self.assertEqual(info.probe_frames, 1)
         self.assertTrue(self.Dump(task, info, 1.6))
         self.assertFalse(any(e.get("type") == "MyDiscard" for e in self.events))
 
+
     def Info(self):
-        info = CardFlowTask.SignalInfo(1, 2.0, 2.5, [1], True)
+        info = CardFlowLogic.SignalInfo(1, 2.0, 2.5, [1], True)
         info.t_disappear = 2.4
         info.observed_turn = ETurn.My
         info.probe_frames = 3
         self.fm.my_card_back = np.ones((20, 20), np.uint8)
         return info
 
+
     def Dump(self, task, info, now):
         self.At(now)
-        with patch("watcher.tasks.card_flow.CardName", return_value="card"):
-            return task._DumpDetected(info)
+        with patch("watcher.engine.frame_manager.CardName", return_value="card"):
+            result = task._DumpDetected(info)
+            flush_events(self.fm)
+            return result
+
 
     def TestFlowDrawAndEntryConsumeOnlyOneBurst(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         info = self.Info()
         task._RecordDeckBurst(False, 1.5, 10)
         task._RecordDeckBurst(False, 1.52, 20)
@@ -305,9 +362,11 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.assertTrue(self.Dump(task, info, 2.63))
         self.assertEqual(self.events[-1]["type"], "MyCreateDeck")
 
+
     def TestFlowFourClassesAndCoverageOwnershipGuards(self):
         for glide, flip, expected in ((.7, 0, "MyCreateHand"), (0, 0, "MyDiscard"), (0, .8, "MyCreateDeck")):
-            task = self.fm.task_registry.CardFlow
+            task = self.fm.logic.card_flow
+            sensor = self.fm.sensors.center
             task.Reset()
             info = self.Info()
             info.max_down_glide, info.max_my_flip = glide, flip
@@ -331,10 +390,12 @@ class LogicPipelineV2Tests(unittest.TestCase):
             self.Dump(task, info, 3.4)
             self.assertEqual(len([e for e in self.events if e.get("type") == "MyDiscard"]), before)
 
+
     def TestDimmedQueuedDepartureCannotFabricateDiscardCoverage(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         task.need_deck = False
-        task.SetFrameBuffer(np.zeros_like(self.frame))
+        sensor.SetFrameBuffer(np.zeros_like(self.frame))
         info = self.Info()
         info.probe_frames = 0
         info.slot_boxes = [CropBox(280, 120, 350, 240)]
@@ -346,33 +407,35 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.fm.board_guard.is_dimmed = True
         for t in (2.4, 2.5, 2.9):
             self.At(t)
-            task.Tick()
+            self.FlowTick(task)
         self.assertFalse(any(e.get("type") == "MyDiscard" for e in self.events))
         self.assertEqual(info.probe_frames, 0)
-        self.assertIsNone(info.last_probe_t)
+        self.assertNotIn(info.snapshot_id, self.fm.sensors.departure._probe_times)
         self.assertEqual(len(task.signal_queue), 0)
 
+
     def TestDimmedActiveDepartureCannotDiscardAfterResume(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         task.need_deck = False
-        task.SetFrameBuffer(self.frame)
+        sensor.SetFrameBuffer(self.frame)
         self.fm.my_card_back = np.ones((20, 20), np.uint8)
         boxes = [CropBox(280, 120, 350, 240)]
-        with patch.object(task, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
-                task, "_RecognizeCenterSlots", side_effect=lambda *args: ([], [(1, 10, {}) for _ in boxes])), patch.object(
-                task, "_PrepareFlipTemplates"), patch("watcher.tasks.card_flow.cv2.matchTemplate",
+        with patch.object(sensor, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
+                sensor, "_RecognizeCenterSlots", side_effect=lambda *args: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
+                self.fm.sensors.card_backs, "PrepareFlipTemplates"), patch("watcher.sensors.cards.cv2.matchTemplate",
                                                      return_value=np.zeros((1, 1), np.float32)), patch.object(
                 task, "_DumpDetected", wraps=task._DumpDetected) as dump, patch(
-                "watcher.tasks.card_flow.CardName", return_value="card"):
+                "watcher.engine.frame_manager.CardName", return_value="card"):
             for t in (2.16, 2.24, 2.32, 2.38):
                 self.At(t)
-                task.Tick()
+                self.FlowTick(task)
             info = task._active_info
             self.assertIsNotNone(info)
             boxes = []
             for t in (2.40, 2.42):
                 self.At(t)
-                task.Tick()
+                self.FlowTick(task)
             self.assertEqual(info.t_disappear, 2.40)
             self.assertEqual(info.probe_frames, 2)
             self.assertIs(task._active_info, info)
@@ -380,12 +443,12 @@ class LogicPipelineV2Tests(unittest.TestCase):
             self.fm.board_guard.is_dimmed = True
             for t in (2.44, 2.60, 2.80):
                 self.At(t)
-                task.Tick()
+                self.FlowTick(task)
             self.assertIs(task._active_info, info)
             dump.assert_not_called()
             self.fm.board_guard.is_dimmed = False
             self.At(2.90)
-            task.Tick()
+            self.FlowTick(task)
             dump.assert_called_once_with(info)
         self.assertIsNone(task._active_info)
         self.assertFalse(task.signal_queue)
@@ -393,47 +456,51 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.assertTrue(info.occluded)
         self.assertEqual(info.probe_frames, 2)
 
+
     def TestWhollyOccludedDepartureBlocksDiscardAndVisibleReacquireClearsOcclusion(self):
         for reacquire in (False, True):
             with self.subTest(reacquire=reacquire):
                 self.setUp()
-                task = self.fm.task_registry.CardFlow
+                task = self.fm.logic.card_flow
+                sensor = self.fm.sensors.center
                 task.need_deck = False
-                task.SetFrameBuffer(self.frame)
+                sensor.SetFrameBuffer(self.frame)
                 self.fm.my_card_back = np.ones((20, 20), np.uint8)
                 box = CropBox(280, 120, 350, 240)
                 boxes = [box]
-                with patch.object(task, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
-                        task, "_RecognizeCenterSlots", side_effect=lambda *args: ([], [(1, 10, {}) for _ in boxes])), patch.object(
-                        task, "_PrepareFlipTemplates"), patch("watcher.tasks.card_flow.cv2.matchTemplate",
+                with patch.object(sensor, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
+                        sensor, "_RecognizeCenterSlots", side_effect=lambda *args: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
+                        self.fm.sensors.card_backs, "PrepareFlipTemplates"), patch("watcher.sensors.cards.cv2.matchTemplate",
                                                              return_value=np.zeros((1, 1), np.float32)), patch(
-                        "watcher.tasks.card_flow.CardName", return_value="card"):
+                        "watcher.engine.frame_manager.CardName", return_value="card"):
                     for t in (2.00, 2.08, 2.16):
                         self.At(t)
-                        task.Tick()
+                        self.FlowTick(task)
                     info = task._active_info
                     self.assertIsNotNone(info)
                     self.assertIsNone(info.t_disappear)
                     self.fm.board_guard.is_dimmed = True
                     self.At(2.20)
-                    task.Tick()
+                    self.FlowTick(task)
                     self.assertTrue(info.occluded)
                     self.fm.board_guard.is_dimmed = False
                     if reacquire:
                         self.At(2.24)
-                        task.Tick()
+                        self.FlowTick(task)
                         self.assertFalse(info.occluded)
                     boxes = []
                     for t in (2.28, 2.34, 2.42, 2.80):
                         self.At(t)
-                        task.Tick()
+                        self.FlowTick(task)
                 discards = [e for e in self.events if e.get("type") == "MyDiscard"]
                 self.assertEqual(len(discards), int(reacquire))
                 self.assertEqual(info.occluded, not reacquire)
 
+
     def TestDimAfterClearProbesBlocksDiscardButPreservesCreateHand(self):
-        task = self.fm.task_registry.CardFlow
-        task.SetFrameBuffer(self.frame)
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
+        sensor.SetFrameBuffer(self.frame)
         for offset, glide in enumerate((0.0, 0.7)):
             with self.subTest(glide=glide):
                 task.Reset()
@@ -444,18 +511,18 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 info.slot_boxes = [CropBox(280, 120, 350, 240)]
                 info.slot_thumbs = [np.zeros((36, 24), np.uint8)]
                 self.fm.board_guard.is_dimmed = False
-                with patch.object(task, "_PrepareFlipTemplates"), patch(
-                        "watcher.tasks.card_flow.cv2.matchTemplate", return_value=np.full((1, 1), glide, np.float32)):
+                with patch.object(self.fm.sensors.card_backs, "PrepareFlipTemplates"), patch(
+                        "watcher.sensors.cards.cv2.matchTemplate", return_value=np.full((1, 1), glide, np.float32)):
                     for t in (2.4, 2.5):
                         self.At(t + offset)
-                        task._ProbeDeparture(info)
+                        self.Probe(info)
                 self.assertEqual(info.probe_frames, 2)
                 self.assertFalse(info.occluded)
                 self.assertAlmostEqual(info.max_down_glide, glide)
                 self.fm.board_guard.is_dimmed = True
                 for t in (2.6, 2.85, 2.9):
                     self.At(t + offset)
-                    task._ProbeDeparture(info)
+                    self.Probe(info)
                 self.assertTrue(info.occluded)
                 self.assertEqual(info.probe_frames, 2)
                 self.assertTrue(self.Dump(task, info, 2.9 + offset))
@@ -463,8 +530,10 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.assertEqual([e["type"] for e in self.events if "type" in e],
                                  ["MyCreateHand"] if glide else [])
 
+
     def TestFlipIdenticalBacksCannotAssignOwnershipAndTurnIsObserved(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         info = self.Info()
         info.max_my_flip, info.max_op_flip = .9, .7
         self.Dump(task, info, 3.4)
@@ -474,44 +543,50 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.Dump(task, info, 3.4)
         self.assertEqual(self.events[-1]["type"], "MyDiscard")
 
+
     def TestEarlyProbeStartsBeforeLatchLeavesAndCountsUniqueFrames(self):
-        task = self.fm.task_registry.CardFlow
-        task.SetFrameBuffer(self.frame)
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
+        sensor.SetFrameBuffer(self.frame)
         info = self.Info()
         info.slot_boxes, info.slot_thumbs = [CropBox(280, 120, 350, 240)], [np.zeros((36, 24), np.uint8)]
         info.probe_frames = 0
         task._active_info, task.signaled_num_cards = info, 1
         info.t_disappear = None
-        with patch.object(task, "DetectCenterCards", return_value=([], [])), patch.object(task.filter, "PrevSignalHasLeft", return_value=False):
+        info.snapshot_id = 99
+        self.fm.sensors.center.snapshots[99] = (info.slot_boxes[0], info.slot_thumbs[0])
+        with patch.object(sensor, "DetectCenterCards", return_value=([], [])), patch.object(task.filter, "PrevSignalHasLeft", return_value=False):
             self.At(2.4)
-            task._DetectCards()
+            self.FlowTick(task)
         self.assertEqual(info.t_disappear, 2.4)
         self.assertEqual(info.probe_frames, 1)
-        task._ProbeDeparture(info)
+        self.Probe(info)
         self.assertEqual(info.probe_frames, 1)
 
+
     def TestColorFlipCacheModesReplacementAndContiguousProbe(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.sensors.card_backs
+        sensor = self.fm.sensors.center
         rng = np.random.RandomState(19)
         box = CropBox(200, 100, 260, 180)
         gray = rng.randint(0, 256, (40, 30), dtype=np.uint8)
         color = rng.randint(0, 256, (40, 30, 3), dtype=np.uint8)
         self.fm.my_card_back = gray
         self.fm.op_card_back = gray.copy()
-        task.SetFrameBuffer(self.frame)
+        sensor.SetFrameBuffer(self.frame)
         for my_bgr, op_bgr in ((False, False), (True, False), (False, True), (True, True)):
             with self.subTest(my_bgr=my_bgr, op_bgr=op_bgr):
                 self.fm.my_card_back_bgr = color.copy() if my_bgr else np.zeros(0)
                 self.fm.op_card_back_bgr = color.copy() if op_bgr else np.zeros(0)
-                task._PrepareFlipTemplates(box)
+                task.PrepareFlipTemplates(box)
                 self.assertEqual(task._flip_ids, (id(gray), id(self.fm.op_card_back),
                     id(self.fm.my_card_back_bgr), id(self.fm.op_card_back_bgr), my_bgr, op_bgr, 60, 80))
-                self.assertFalse(task._backs_distinguishable)
+                self.assertFalse(task.backs_distinguishable)
                 cache = task._flip_cache
-                task._PrepareFlipTemplates(box)
+                task.PrepareFlipTemplates(box)
                 self.assertIs(task._flip_cache, cache)
                 self.assertEqual([cache[s][0] for s in ("my", "op")], [my_bgr, op_bgr])
-                info = CardFlowTask.SignalInfo(1, 0, 0, [1], True)
+                info = CardFlowLogic.SignalInfo(1, 0, 0, [1], True)
                 info.t_disappear, info.slot_boxes = 0, [box]
                 calls = []
                 def match(patch_image, template, method):
@@ -521,65 +596,69 @@ class LogicPipelineV2Tests(unittest.TestCase):
                     calls.append(patch_image)
                     return np.full((1, 1), .7, np.float32)
                 self.At(0)
-                with patch("watcher.tasks.card_flow.cv2.matchTemplate", side_effect=match):
-                    task._ProbeDeparture(info)
-                    task._ProbeDeparture(info)
+                with patch("watcher.sensors.cards.cv2.matchTemplate", side_effect=match):
+                    self.Probe(info)
+                    self.Probe(info)
                 self.assertEqual(len(calls), 12 if my_bgr == op_bgr else 24)
                 self.assertEqual(len({id(p) for p in calls}), 1 if my_bgr == op_bgr else 2)
                 self.assertAlmostEqual(info.max_my_flip, .7)
         self.fm.op_card_back_bgr = 255 - color
-        task._PrepareFlipTemplates(box)
-        self.assertTrue(task._backs_distinguishable)
+        task.PrepareFlipTemplates(box)
+        self.assertTrue(task.backs_distinguishable)
         cache = task._flip_cache
         self.fm.my_card_back = gray.copy()
-        task._PrepareFlipTemplates(box)
+        task.PrepareFlipTemplates(box)
         self.assertIsNot(task._flip_cache, cache)
         self.fm.my_card_back_bgr = np.zeros(0)
-        task._PrepareFlipTemplates(box)
-        self.assertFalse(task._backs_distinguishable)
+        task.PrepareFlipTemplates(box)
+        self.assertFalse(task.backs_distinguishable)
         self.fm.op_card_back = 255 - gray
-        task._PrepareFlipTemplates(box)
-        self.assertTrue(task._backs_distinguishable)
+        task.PrepareFlipTemplates(box)
+        self.assertTrue(task.backs_distinguishable)
         self.fm.op_card_back_bgr = np.zeros(0)
-        task._PrepareFlipTemplates(CropBox(200, 100, 280, 200))
+        task.PrepareFlipTemplates(CropBox(200, 100, 280, 200))
         self.assertEqual(task._flip_ids[-2:], (80, 100))
         self.fm.op_card_back = np.zeros(0)
-        task._PrepareFlipTemplates(box)
-        self.assertFalse(task._backs_distinguishable)
+        task.PrepareFlipTemplates(box)
+        self.assertFalse(task.backs_distinguishable)
         self.assertNotIn("op", task._flip_cache)
 
+
     def TestDownsampledFlipProbeDeduplicatesIdenticalBgrBacks(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.sensors.card_backs
+        sensor = self.fm.sensors.center
         box = CropBox(200, 100, 320, 260)
         color = np.random.RandomState(28).randint(0, 256, (80, 60, 3), dtype=np.uint8)
-        task.SetFrameBuffer(self.frame)
+        sensor.SetFrameBuffer(self.frame)
         self.fm.my_card_back_bgr = color
         self.fm.my_card_back = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
         for distinguishable in (False, True):
             with self.subTest(distinguishable=distinguishable):
                 self.fm.op_card_back_bgr = 255 - color if distinguishable else color.copy()
                 self.fm.op_card_back = cv2.cvtColor(self.fm.op_card_back_bgr, cv2.COLOR_BGR2GRAY)
-                task._PrepareFlipTemplates(box)
+                task.PrepareFlipTemplates(box)
                 self.assertEqual(task._flip_patch_size, (48, 64))
-                self.assertEqual(task._backs_distinguishable, distinguishable)
+                self.assertEqual(task.backs_distinguishable, distinguishable)
                 self.assertEqual([template.shape for template in task._flip_cache["my"][1]],
                                  [(round(64 * scale), round(48 * scale), 3)
-                                  for _ in (0, 1, 3) for scale in (.60, .65, .70, 1.0)])
-                info = CardFlowTask.SignalInfo(1, 0, 0, [1], True)
+                                  for _ in (0, 1, 3) for scale in (1.0, .70, .65, .60)])
+                info = CardFlowLogic.SignalInfo(1, 0, 0, [1], True)
                 info.t_disappear, info.slot_boxes = 0, [box]
                 self.At(0)
-                with patch("watcher.tasks.card_flow.cv2.matchTemplate",
+                with patch("watcher.sensors.cards.cv2.matchTemplate",
                            return_value=np.full((1, 1), .7, np.float32)) as match, patch(
-                        "watcher.tasks.card_flow.cv2.resize", wraps=cv2.resize) as resize:
-                    task._ProbeDeparture(info)
+                        "watcher.sensors.cards.cv2.resize", wraps=cv2.resize) as resize:
+                    self.Probe(info)
                 self.assertEqual(match.call_count, 24 if distinguishable else 12)
                 self.assertEqual(resize.call_count, 1)
                 self.assertEqual(match.call_args.args[0].shape, (64, 48, 3))
                 self.assertAlmostEqual(info.max_my_flip, .7)
                 self.assertEqual(info.max_my_flip, info.max_op_flip)
 
+
     def TestDownGlideClassificationThreshold(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         for score, event_type in ((.56, "MyCreateHand"), (.48, "MyDiscard")):
             with self.subTest(score=score):
                 task.Reset()
@@ -589,15 +668,16 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.assertTrue(self.Dump(task, info, 3.4))
                 self.assertEqual(self.events[-1]["type"], event_type)
 
+
     def TestBgrBacksCaptureResizeWeMeetAndNewGame(self):
-        task = self.fm.task_registry.CardBack
+        task = self.fm.sensors.card_back
         rng = np.random.RandomState(20)
         self.frame[:, :, :3] = rng.randint(0, 256, self.frame[:, :, :3].shape, dtype=np.uint8)
         task.SetFrameBuffer(self.frame)
         with patch.object(task, "CanSkip", return_value=True):
             for t in (0, .13, .26):
                 self.At(t)
-                task.Tick()
+                self.BackTick(task)
         for side in ("my", "op"):
             box = getattr(task, side + "_card_back_box")
             stored = getattr(self.fm, side + "_card_back_bgr")
@@ -610,21 +690,20 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.fm.Resize(800, 500)
         def find_content(frame):
             self.fm.content_box = (0, 0, 640, 360)
-        self.fm.tasks = []
-        with patch.object(self.fm, "FindContentBox", side_effect=find_content), patch.object(
-                self.fm.state, "Next", return_value=EGameState.GameNotStarted):
+        with patch.object(self.fm, "FindContentBox", side_effect=find_content):
             self.fm.OnFrameArrived(self.frame)
         self.assertEqual(self.fm.my_card_back_bgr.shape[:2], (task.my_card_back_box.height, task.my_card_back_box.width))
         self.assertEqual(self.fm.op_card_back_bgr.shape[:2], self.fm.op_card_back.shape)
-        self.fm.match_state.mid_match_join = True
+        self.fm.logic.mid_match_join = True
         self.fm.StartNewGame()
-        self.assertFalse(self.fm.match_state.mid_match_join)
+        self.assertFalse(self.fm.logic.mid_match_join)
         for side in ("my", "op"):
             self.assertEqual(getattr(self.fm, side + "_card_back").size, 0)
             self.assertEqual(getattr(self.fm, side + "_card_back_bgr").size, 0)
 
+
     def TestPregameHistoryRequiresActiveTexturedUndimmedBoard(self):
-        task = self.fm.task_registry.CardBack
+        task = self.fm.sensors.card_back
         task.SetFrameBuffer(self.frame)
         box = task.my_card_back_box
         texture = np.random.RandomState(21).randint(0, 256, (box.height, box.width, 3), dtype=np.uint8)
@@ -640,19 +719,20 @@ class LogicPipelineV2Tests(unittest.TestCase):
                     b = getattr(task, side + "_card_back_box")
                     if enabled:
                         self.frame[b.top:b.bottom, b.left:b.right, :3] = texture
-                with patch.object(task, "_CalibrateDecks"), patch.object(task, "CanSkip", return_value=False), patch.object(
-                        task.filter, "Filter", return_value=True):
-                    task.Tick()
+                with patch.object(task, "DetectHistory", return_value=(True, 0)):
+                    self.BackTick(task, history=True)
                     self.ctx.clock.AdvanceTo(self.ctx.clock.PerfCounter() + 0.06)
-                    task.Tick()
+                    self.BackTick(task, history=True)
                 accepted = not dimmed and active and textured
                 self.assertEqual(bool(self.fm.my_card_back.size), accepted)
                 self.assertEqual(bool(self.fm.my_card_back_bgr.size), accepted)
                 self.assertEqual(bool(self.fm.op_card_back.size), not dimmed and active and op_textured)
                 self.assertEqual(bool(self.fm.op_card_back_bgr.size), not dimmed and active and op_textured)
 
+
     def TestTeleportThresholdSplitsUnknownAndEstablishedBursts(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         for size, threshold in ((None, 45), ((100, 100), 45), ((300, 100), 90)):
             for sign in (-1, 1):
                 task.Reset()
@@ -666,8 +746,10 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 task._RecordDeckBurst(False, .06, 200 + sign * (3 * threshold - 1))
                 self.assertEqual(len(task.my_deck_queue), 3)
 
+
     def TestUnknownEntryRequiresFlipOnEitherSide(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         for is_op in (False, True):
             for flip in (0, .7):
                 task.Reset()
@@ -681,8 +763,10 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 expected = ("OpCreateDeck" if is_op else "MyCreateDeck") if flip else "MyDiscard"
                 self.assertEqual(self.events[-1]["type"], expected)
 
+
     def TestDrawConsumesOnlyChronologicalPreOnsetBurstsWithinCountAndWindow(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         for count, expected in ((1, [1]), (2, [1, 2]), (3, [1, 2, 4]), (8, [1, 2, 4])):
             task.Reset()
             info = self.Info()
@@ -699,33 +783,38 @@ class LogicPipelineV2Tests(unittest.TestCase):
             self.assertEqual([i for i, b in enumerate(task.my_deck_queue) if b.consumed and i != 3], expected)
             self.assertEqual(self.events[-1]["type"], "MyDrawn")
 
+
     def TestOnsetUsesEarliestVoteAcrossSlotsBeforeConfirmation(self):
-        task = self.fm.task_registry.CardFlow
-        task.SetFrameBuffer(self.frame)
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
+        sensor.SetFrameBuffer(self.frame)
         boxes = [CropBox(100, 100, 160, 180), CropBox(300, 100, 360, 180)]
-        with patch.object(task, "DetectCenterCards", return_value=(boxes, [-1, -1])), patch.object(
-                task, "_RecognizeCenterSlots", return_value=([], [(-1, 100, {}), (1, 0, {})])) as recognize:
+        with patch.object(sensor, "DetectCenterCards", return_value=(boxes, [-1, -1])), patch.object(
+                sensor, "_RecognizeCenterSlots", return_value=([SimpleNamespace(quality=None)] * 2, [(-1, 100, {}), (1, 0, {})])) as recognize:
             self.At(.1)
-            task._DetectCards()
-            recognize.return_value = ([], [(2, 0, {}), (1, 0, {})])
+            self.FlowTick(task)
+            recognize.return_value = ([SimpleNamespace(quality=None)] * 2, [(2, 0, {}), (1, 0, {})])
             self.At(.2)
-            task._DetectCards()
+            self.FlowTick(task)
         self.assertEqual(task._active_info.t_onset, .1)
         self.assertEqual(task._active_info.t_begin, .2)
-        self.assertEqual(CardFlowTask.SignalInfo(1, 3, 4, [1], True).t_onset, 3)
+        self.assertEqual(CardFlowLogic.SignalInfo(1, 3, 4, [1], True).t_onset, 3)
+
 
     def TestDownGlideFindsDiagonalWideHandOutsideOldCorridor(self):
-        task = self.fm.task_registry.CardFlow
+        task = self.fm.logic.card_flow
+        sensor = self.fm.sensors.center
         box = CropBox(280, 100, 340, 190)
         thumb = np.random.RandomState(22).randint(0, 256, (36, 24), dtype=np.uint8)
         self.frame[:, :, :3] = 120
         self.frame[220:310, 365:425, :3] = cv2.resize(thumb, (60, 90))[:, :, None]
-        task.SetFrameBuffer(self.frame)
-        info = CardFlowTask.SignalInfo(1, 0, 0, [1], True)
+        sensor.SetFrameBuffer(self.frame)
+        info = CardFlowLogic.SignalInfo(1, 0, 0, [1], True)
         info.t_disappear, info.slot_boxes, info.slot_thumbs = 0, [box], [thumb]
         self.At(0)
-        task._ProbeDeparture(info)
+        self.Probe(info)
         self.assertGreaterEqual(info.max_down_glide, .58)
+
 
     def TestAgileProfilesPreserveCooldownsAndWarmColdConfirmation(self):
         for profile, confirm, leave in ((CARD_FLOW_PROFILE, .075, .12), (CARD_PLAYED_PROFILE, .10, .15)):
@@ -744,92 +833,106 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.At(3 / 30)
                 self.assertEqual(stream.Filter(1, dist=0), 1)
 
+
     def TestRecoveryPollTenHzAndEveryPendingEvidenceBypassesGate(self):
-        state = self.fm.states[EGameState.GameNotStarted.value]
-        registry = self.fm.task_registry
-        state._last_recovery_poll_t = float("-inf")
+        self.fm.state = EGameState.GameNotStarted
+        pipeline = self.fm.sensors
+        d = SensorDirective(need_observer_bar=False)
         polled = []
-        for i in range(61):
-            self.At(i / 60)
-            tasks = state.CollectTasks()
-            self.assertIs(tasks[0], registry.GameStart)
-            if registry.Round in tasks:
-                polled.append(i)
-                self.assertEqual(tasks, [registry.GameStart, registry.Round, registry.CardBack])
-        self.assertEqual(polled, list(range(0, 61, 6)))
-        for filter_ in (registry.Round.filter, registry.Round.turn_filter, registry.CardBack.filter):
-            self.At(self.ctx.clock.PerfCounter() + .001)
-            with patch.object(filter_, "HasPendingCandidate", return_value=True):
-                self.assertEqual(len(state.CollectTasks()), 3)
-        registry.CardBack._calibration["my"] = (None, 0, 1)
-        self.At(1.01)
-        self.assertEqual(len(state.CollectTasks()), 3)
+        with patch.object(pipeline.round_turn, "DetectTurn", return_value=(ETurn.Null, 100)) as turn, \
+                patch.object(pipeline.card_back, "DetectHistory", return_value=(False, 100)), \
+                patch.object(pipeline.card_back, "CaptureStableDecks"):
+            for i in range(61):
+                self.At(i / 60)
+                previous = turn.call_count
+                pipeline.Sense(self.frame, i / 60, None, d)
+                if turn.call_count > previous:
+                    polled.append(i)
+            self.assertEqual(polled, list(range(0, 61, 6)))
+            for name in ("round", "turn", "history"):
+                self.At(self.ctx.clock.PerfCounter() + .001)
+                d.idle_flags = {name: False}
+                previous = turn.call_count
+                pipeline.Sense(self.frame, self.ctx.clock.PerfCounter(), None, d)
+                self.assertEqual(turn.call_count, previous + 1)
+            d.idle_flags = {}
+            pipeline.card_back._calibration["my"] = (None, 0, 1)
+            self.At(1.01)
+            previous = turn.call_count
+            pipeline.Sense(self.frame, 1.01, None, d)
+            self.assertEqual(turn.call_count, previous + 1)
+
 
     def SeedRecoveryEvidence(self):
         self.fm.round, self.fm.turn, self.fm.first_turn = 4, ETurn.Op, ETurn.My
-        self.fm.match_state.mid_match_join = True
+        self.fm.logic.mid_match_join = True
         for side in ("my", "op"):
             setattr(self.fm, side + "_card_back", np.ones((8, 8), np.uint8))
             setattr(self.fm, side + "_card_back_bgr", np.ones((8, 8, 3), np.uint8))
 
+
     def AssertNoRecoveryEvidence(self):
         self.assertEqual((self.fm.round, self.fm.turn, self.fm.first_turn), (0, ETurn.Null, ETurn.Null))
-        self.assertFalse(self.fm.match_state.mid_match_join)
+        self.assertFalse(self.fm.logic.mid_match_join)
         for side in ("my", "op"):
             self.assertEqual(getattr(self.fm, side + "_card_back").size, 0)
             self.assertEqual(getattr(self.fm, side + "_card_back_bgr").size, 0)
 
+
     def TestRecoveryCooldownAndRollbackDiscardStaleEvidence(self):
-        state = self.fm.states[EGameState.GameNotStarted.value]
-        self.fm.game_started = False
+        engine = self.fm.logic
+        engine.state_name = "ActionPhase"
         self.At(10)
         self.SeedRecoveryEvidence()
-        state.OnEnter(EGameState.ActionPhase)
+        directive = SensorDirective()
+        engine._Transition("GameNotStarted", directive)
+        self.fm.sensors._Apply(directive)
         self.AssertNoRecoveryEvidence()
-        self.assertEqual(state._ignore_mid_match_until, 12)
-        self.SeedRecoveryEvidence()
-        with patch.object(self.fm.task_registry.Round.filter, "HasPendingCandidate", return_value=True):
-            for t in (10, 11, 11.99):
-                self.At(t)
-                self.assertEqual(state.CollectTasks(), [self.fm.task_registry.GameStart])
-                self.assertEqual(state.Next(), EGameState.GameNotStarted)
+        self.assertEqual(engine._ignore_mid_match_until, 12)
+        for t in (10, 11, 11.99):
+            self.At(t)
+            _, d = engine.Step(FrameObservation(t, round_num=4, my_card_back_ready=True, turn_raw="My"))
+            self.assertFalse(d.need_round)
+            self.assertFalse(d.need_card_back)
+            self.assertEqual(engine.state_name, "GameNotStarted")
         self.At(12)
-        self.assertEqual(len(state.CollectTasks()), 3)
-        self.assertEqual(state.Next(), EGameState.ActionPhase)
-        for method in (state.CollectTasks, state.Next):
-            self.At(20)
-            state.CollectTasks()
-            self.SeedRecoveryEvidence()
-            with patch.object(self.fm.task_registry.Round, "Reset", wraps=self.fm.task_registry.Round.Reset) as round_reset, patch.object(
-                    self.fm.task_registry.CardBack, "Reset", wraps=self.fm.task_registry.CardBack.Reset) as back_reset:
-                self.At(0)
-                method()
-                round_reset.assert_called_once()
-                back_reset.assert_called_once()
-            self.AssertNoRecoveryEvidence()
-            self.assertEqual(state._ignore_mid_match_until, float("-inf"))
+        self.assertTrue(engine._Directive(SensorDirective()).need_round)
+        for t in (12, 12.1, 12.3):
+            engine.Step(FrameObservation(t, round_num=4, my_card_back_ready=True, turn_raw="My"))
+        self.assertEqual(engine.state_name, "ActionPhase")
+        engine.state_name = "GameNotStarted"
+        engine._prev_t = 20
+        self.SeedRecoveryEvidence()
+        _, directive = engine.Step(FrameObservation(0))
+        self.fm.sensors._Apply(directive)
+        self.AssertNoRecoveryEvidence()
+        self.assertEqual(engine._ignore_mid_match_until, float("-inf"))
+
 
     def TestMidMatchRecoveryEmitsStartBeforeRoundAndNeverInventsFirstTurn(self):
-        state = self.fm.states[EGameState.GameNotStarted.value]
         for round_number, turn, back, expected in ((0, ETurn.My, False, False), (0, ETurn.Null, True, False),
                 (0, ETurn.My, True, True), (4, ETurn.Null, False, True)):
             self.fm.StartNewGame()
+            self.fm.state = EGameState.GameNotStarted
             self.fm.game_started = False
-            self.fm.round, self.fm.turn = round_number, turn
+            self.fm.logic._prev_t = None
             if back:
                 self.fm.my_card_back = np.ones((8, 8), np.uint8)
                 self.fm.my_card_back_bgr = np.ones((8, 8, 3), np.uint8)
             snapshot = self.fm.my_card_back, self.fm.my_card_back_bgr
-            self.assertEqual(state.Next(), EGameState.ActionPhase if expected else EGameState.GameNotStarted)
+            self.events.clear()
+            for t in (0, .1, .2, .3):
+                events, _ = self.fm.logic.Step(FrameObservation(t, round_num=round_number or -1,
+                    turn_raw=turn.name, turn_dist=0, my_card_back_ready=back))
+                self.fm.EmitEvents(events)
+            self.assertEqual(self.fm.state.GetState(), EGameState.ActionPhase if expected else EGameState.GameNotStarted)
             if not expected:
                 continue
-            self.events.clear()
-            state.OnExit(EGameState.ActionPhase)
             events = [e for e in self.events if e.get("type") in ("GameStart", "Round")]
             self.assertEqual([e["type"] for e in events], ["GameStart", "Round"] if round_number else ["GameStart"])
             self.assertTrue(events[0]["mid_match"])
             self.assertTrue(self.fm.game_started)
-            self.assertTrue(self.fm.match_state.mid_match_join)
+            self.assertTrue(self.fm.mid_match_join)
             self.assertEqual(self.fm.round, round_number)
             self.assertEqual(self.fm.turn, turn)
             self.assertIs(self.fm.my_card_back, snapshot[0])
@@ -841,8 +944,9 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.fm.SetTurn(ETurn.Op)
         self.assertEqual(self.fm.first_turn, ETurn.Op)
 
+
     def TestSimultaneousVsRoundSuppressesPregameRoundAndNormalStartResetsIt(self):
-        task = self.fm.task_registry.Round
+        task = self.fm.sensors.round_turn
         task.SetFrameBuffer(self.frame)
         self.fm.game_started = False
         from watcher.logic import FrameObservation
@@ -853,61 +957,96 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.assertEqual([e["type"] for e in self.events if e.get("type") in ("GameStart", "Round")], ["GameStart"])
         self.assertEqual(self.fm.state.GetState(), EGameState.StartingHand)
         self.assertEqual(self.fm.round, 0)
-        self.assertFalse(self.fm.match_state.mid_match_join)
+        self.assertFalse(self.fm.logic.mid_match_join)
         with patch.object(task, "CanSkip", return_value=False), patch.object(task, "DetectCurrentRound", return_value=1), patch.object(
-                task.filter, "Filter", return_value=1):
-            task.TickRound()
+                self.fm.logic.round_filter, "Filter", return_value=1):
+            obs = FrameObservation(.1)
+            task.Sense(self.frame, .1, SensorDirective(), obs)
+            events, _ = self.fm.logic.Step(obs)
+            self.fm.EmitEvents(events)
         self.assertEqual(self.events[-1]["type"], "Round")
 
+
     def TestStartingHandPveExitAndSpectatorUnknownFlushGuard(self):
-        state = self.fm.states[EGameState.StartingHand.value]
-        self.fm.my_card_back = np.ones((8, 8), np.uint8)
-        self.assertEqual(self.fm.op_card_back.size, 0)
-        self.assertEqual(state.Next(), EGameState.ActionPhase)
-        self.fm.turn = ETurn.Null
-        self.assertEqual(state.Next(), EGameState.StartingHand)
-        task = self.fm.task_registry.StartingHand
+        engine = self.fm.logic
+        engine.state_name = "StartingHand"
+        engine.Step(FrameObservation(0, my_card_back_ready=True))
+        self.assertFalse(engine.op_card_back_ready)
+        self.assertEqual(engine.state_name, "ActionPhase")
+        engine.state_name, engine.turn = "StartingHand", ETurn.Null
+        engine.Step(FrameObservation(.1, my_card_back_ready=True))
+        self.assertEqual(engine.state_name, "StartingHand")
+        task = engine.starting_select
         for round_number, cards, flush_expected in ((0, [-1] * 5, False), (1, [-1] * 5, False),
                                                    (2, [-1] * 5, False), (3, [1, -1, -1, -1, -1], True)):
-            self.fm.round, task.cards = round_number, cards
+            engine.state_name, engine.round, task.cards = "StartingHand", round_number, cards
             with patch.object(task, "Flush") as flush, patch.object(task, "Reset") as reset:
-                state.OnExit(EGameState.ActionPhase)
+                engine._Transition("ActionPhase", SensorDirective())
                 self.assertEqual(flush.call_count, int(flush_expected))
                 self.assertEqual(reset.call_count, int(not flush_expected))
 
+
     def Tuning(self):
-        task = self.fm.task_registry.ElementalTuning
+        task = self.fm.sensors.tuning
         task.SetFrameBuffer(self.frame)
         self.fm.board_guard.normal_board_ema = 120
-        self.fm.task_registry.MyPlayed.card_id_signal = -1
+        self.fm.logic.my_played.card_id_signal = -1
         task._DiceLab = lambda: np.full((96, 16, 3), 40, np.float32)
         return task
+
+
+    def TuningTick(self, task):
+        engine = self.fm.logic
+        t = self.ctx.clock.PerfCounter()
+        engine.state_name = "ActionPhase"
+        if engine._prev_t is not None and t < engine._prev_t:
+            engine._Rollback(SensorDirective())
+            task.Reset("rollback")
+        engine._prev_t = t
+        d = engine._Directive(SensorDirective())
+        obs = FrameObservation(t, board_calibrated=self.fm.board_guard.is_calibrated,
+                               board_dimmed=self.fm.board_guard.is_dimmed)
+        task.Sense(self.frame, t, d, obs)
+        result = SensorDirective()
+        engine._Tuning(obs, engine.turn, engine.my_played.card_id_signal, -1, result,
+                       task.ResolveTuningPreview)
+        self.fm.sensors._Apply(result)
+        if result.freeze_dice_baseline_before_s is not None or result.eval_dice_change_token is not None:
+            task.Sense(self.frame, t, engine._Directive(result), obs)
+            if result.eval_dice_change_token is not None:
+                finished = SensorDirective()
+                engine._Tuning(obs, engine.turn, -1, -1, finished, task.ResolveTuningPreview)
+                self.fm.sensors._Apply(finished)
+        flush_events(self.fm)
+
 
     def TestTuningIdleDoesNoRecognitionAndIsThrottled(self):
         task = self.Tuning()
         with patch.object(self.ctx.db, "RecognizeCards") as recognize:
             for t in np.arange(0, 1, .01):
                 self.At(float(t))
-                task.Tick()
+                self.TuningTick(task)
             recognize.assert_not_called()
-        self.assertLessEqual(len(task.samples), 20)
-        previous = list(task.samples)
-        self.fm.task_registry.MyPlayed.card_id_signal = 2
+        self.assertLessEqual(len(task.tuning_ring), 20)
+        previous = list(task.tuning_ring)
+        self.fm.logic.my_played.card_id_signal = 2
         self.At(1.05)
-        task.Tick()
-        self.assertEqual(len(task.samples), len(previous))
-        self.assertIs(task.samples[-1], previous[-1])
-        self.fm.task_registry.MyPlayed.card_id_signal = -1
+        self.fm.sensors._Apply(SensorDirective(invalidate_preview_before_t=1.05))
+        self.TuningTick(task)
+        self.assertEqual(len(task.tuning_ring), len(previous))
+        self.assertIs(task.tuning_ring[-1], previous[-1])
+        self.fm.logic.my_played.card_id_signal = -1
         self.At(1.09)
-        task.Tick()
-        self.assertEqual(len(task.samples), len(previous))
+        self.TuningTick(task)
+        self.assertEqual(len(task.tuning_ring), len(previous))
         self.At(1.10)
-        task.Tick()
-        self.assertEqual(len(task.samples), len(previous) + 1)
+        self.TuningTick(task)
+        self.assertEqual(len(task.tuning_ring), len(previous) + 1)
         task.Reset()
         self.fm.board_guard.Reset()
-        task.Tick()
-        self.assertEqual(len(task.samples), 0)
+        self.TuningTick(task)
+        self.assertEqual(len(task.tuning_ring), 0)
+
 
     def TestTuningPendingConfirmCancellationAndNullBaseline(self):
         for invalidation in ("none", "null", "play", "turn", "redim", "unchanged", "uncalibrated"):
@@ -915,57 +1054,61 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.setUp()
                 task = self.Tuning()
                 baseline = None if invalidation == "null" else np.zeros((96, 16, 3), np.float32)
-                task.pending_confirm = (1.0, .5, baseline, [])
-                if invalidation == "play": self.fm.task_registry.MyPlayed.card_id_signal = 1
+                task.pre_dice_lab = baseline
+                self.fm.logic.pending_confirm = (1.0, .5, float("-inf"))
+                if invalidation == "play": self.fm.logic.my_played.card_id_signal = 1
                 if invalidation == "turn": self.fm.turn = ETurn.Op
                 if invalidation == "redim": self.fm.board_guard.is_dimmed = True
                 if invalidation == "uncalibrated": self.fm.board_guard.Reset()
                 if invalidation == "unchanged": task._DiceLab = lambda: baseline
                 self.At(1.2)
-                task.Tick()
+                self.TuningTick(task)
                 self.assertFalse(any(e.get("type") == "MyDiscard" for e in self.events))
                 self.At(1.26)
-                task.Tick()
+                self.TuningTick(task)
                 events = [e for e in self.events if e.get("type") == "MyDiscard"]
                 self.assertEqual(len(events), int(invalidation == "none"))
                 if events:
                     self.assertEqual(events[0]["cards"], [-1])
                     self.assertEqual(events[0]["reason"], "tuned")
 
+
     def TestPlayDuringDimmedTuningInvalidatesUntilOverlayCloses(self):
         task = self.Tuning()
-        preview = (.1, np.zeros((144, 96, 3), np.uint8), np.zeros((96, 16, 3), np.float32))
-        task.samples.append(preview)
+        preview = (.1, np.zeros((144, 96, 3), np.uint8), np.zeros((96, 16, 3), np.float32), np.zeros((20, 20), np.uint8))
+        task.tuning_ring.append(preview)
         self.fm.board_guard.is_dimmed = True
-        with patch("watcher.tasks.elemental_tuning.MatchTuningChevron", return_value=1.0), patch.object(
-                task, "_ResolvePreview", return_value=2), patch("watcher.tasks.elemental_tuning.CardName", return_value="card"):
+        with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=1.0), patch.object(
+                task, "_ResolvePreview", return_value=2), patch("watcher.engine.frame_manager.CardName", return_value="card"):
             self.At(.5)
-            task.Tick()
-            self.assertTrue(task.in_tuning)
-            self.fm.task_registry.MyPlayed.card_id_signal = 2
+            self.TuningTick(task)
+            self.assertTrue(self.fm.logic.in_tuning)
+            self.fm.logic.my_played.card_id_signal = 2
             self.At(.6)
-            task.Tick()
-            played_state = task.in_tuning
-            self.fm.task_registry.MyPlayed.card_id_signal = -1
+            self.TuningTick(task)
+            played_state = self.fm.logic.in_tuning
+            self.fm.logic.my_played.card_id_signal = -1
             self.At(.7)
-            task.Tick()
-            continuing_dim_state = task.in_tuning
-            self.assertIs(task.samples[0], preview)
+            self.TuningTick(task)
+            continuing_dim_state = self.fm.logic.in_tuning
+            self.assertIs(task.tuning_ring[0], preview)
             self.fm.board_guard.is_dimmed = False
             for t in (.8, 1.06):
                 self.At(t)
-                task.Tick()
+                self.TuningTick(task)
             self.assertFalse(any(e.get("type") == "MyDiscard" for e in self.events))
             self.assertFalse(played_state)
             self.assertFalse(continuing_dim_state)
-            self.assertIsNone(task.pending_confirm)
-            self.assertFalse(task._play_invalidated_dim)
+            self.assertIsNone(self.fm.logic.pending_confirm)
+            self.assertFalse(self.fm.logic._play_invalidated_dim)
             self.fm.board_guard.is_dimmed = True
             self.At(1.2)
-            task.Tick()
-            self.assertTrue(task.in_tuning)
+            self.TuningTick(task)
+            self.assertTrue(self.fm.logic.in_tuning)
+        self.fm.logic._ResetTuning()
         task.Reset()
-        self.assertFalse(task._play_invalidated_dim)
+        self.assertFalse(self.fm.logic._play_invalidated_dim)
+
 
     def TestTuningNewestValidPreviewAndResetLifecycle(self):
         task = self.Tuning()
@@ -977,15 +1120,20 @@ class LogicPipelineV2Tests(unittest.TestCase):
         with patch.object(self.ctx.db, "RecognizeCards", side_effect=recognize):
             self.assertEqual(task._ResolvePreview(1.0, previews), 2)
         self.assertEqual(seen, [3, 2])
-        task.pending_confirm = (1, 0, None, [])
-        self.fm.states[EGameState.ActionPhase.value].OnExit(EGameState.NatureAndWisdom)
-        self.assertIsNone(task.pending_confirm)
-        task.in_tuning = True
-        task.OnResize(640, 360, ERatioType.E16_9)
-        self.assertFalse(task.in_tuning)
-        task._last_tick_t, task.pending_confirm = 10, (10, 9, None, [])
-        task.Tick()
-        self.assertIsNone(task.pending_confirm)
+        engine = self.fm.logic
+        engine.state_name = "ActionPhase"
+        engine.pending_confirm = (1, 0, float("-inf"))
+        d = SensorDirective()
+        engine._Transition("NatureAndWisdom", d)
+        self.fm.sensors._Apply(d)
+        self.assertIsNone(engine.pending_confirm)
+        engine.in_tuning = True
+        self.fm.Resize(640, 360)
+        self.assertFalse(engine.in_tuning)
+        engine._prev_t, engine.pending_confirm = 10, (10, 9, float("-inf"))
+        self.TuningTick(task)
+        self.assertIsNone(engine.pending_confirm)
+
 
     def TestChevronScaleNormalizationAtAllResolutions(self):
         template = MakeSyntheticChevron()
@@ -998,31 +1146,33 @@ class LogicPipelineV2Tests(unittest.TestCase):
             image[y:y+box.height, x:x+box.width] = cv2.resize(pixels, (box.width, box.height))
             self.assertGreater(MatchTuningChevron(image, template, box.width, box.height), .80)
 
+
     def TestTuningPlayCancelRejectsPrePlayDiceBaseline(self):
         task = self.Tuning()
-        old = (.8, np.zeros((2, 2, 3), np.uint8), np.zeros((96, 16, 3), np.float32))
-        task.samples.append(old)
+        old = (.8, np.zeros((2, 2, 3), np.uint8), np.zeros((96, 16, 3), np.float32), np.zeros((20, 20), np.uint8))
+        task.tuning_ring.append(old)
         self.At(1)
-        self.fm.task_registry.MyPlayed.card_id_signal = 2
-        task.Tick()
-        self.assertIs(task.samples[0], old)
+        self.fm.logic.my_played.card_id_signal = 2
+        self.TuningTick(task)
+        self.assertIs(task.tuning_ring[0], old)
         self.assertEqual(task._preview_valid_after, 1)
         self.assertEqual(task._last_sample_t, 1)
-        self.fm.task_registry.MyPlayed.card_id_signal = -1
+        self.fm.logic.my_played.card_id_signal = -1
         self.fm.board_guard.is_dimmed = True
-        with patch("watcher.tasks.elemental_tuning.MatchTuningChevron", return_value=1.0):
+        with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=1.0):
             self.At(1.08)
-            task.Tick()
-        self.assertTrue(task.in_tuning)
+            self.TuningTick(task)
+        self.assertTrue(self.fm.logic.in_tuning)
         self.assertIsNone(task.pre_dice_lab)
-        self.assertEqual(task._entry_valid_after, 1)
+        self.assertEqual(self.fm.logic._entry_valid_after, 1)
         self.fm.board_guard.is_dimmed = False
         for t in (1.15, 1.41):
             self.At(t)
-            task.Tick()
+            self.TuningTick(task)
         self.assertFalse(any(e.get("type") == "MyDiscard" for e in self.events))
-        self.assertIsNone(task.pending_confirm)
-        self.assertEqual(task._pending_valid_after, float("-inf"))
+        self.assertIsNone(self.fm.logic.pending_confirm)
+        self.assertEqual((self.fm.logic.pending_confirm[2] if self.fm.logic.pending_confirm else float("-inf")), float("-inf"))
+
 
     def TestTuningEpochTransferRejectsOldPreviewAndAcceptsPostPlayDuplicate(self):
         for post_play_card, expected in ((-1, -1), (2, 2), (3, 3)):
@@ -1030,132 +1180,144 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.setUp()
                 task = self.Tuning()
                 dice = np.zeros((96, 16, 3), np.float32)
-                old = (.8, np.full((2, 2, 3), 2, np.uint8), dice)
-                task.samples.append(old)
+                old = (.8, np.full((2, 2, 3), 2, np.uint8), dice, np.zeros((20, 20), np.uint8))
+                task.tuning_ring.append(old)
                 self.At(1)
-                self.fm.task_registry.MyPlayed.card_id_signal = 2
-                task.Tick()
-                self.fm.task_registry.MyPlayed.card_id_signal = -1
-                boundary = (1, np.full((2, 2, 3), 2, np.uint8), dice)
-                new = (1.2, np.full((2, 2, 3), max(0, post_play_card), np.uint8), dice + 10)
-                task.samples.extend((boundary, new))
+                self.fm.logic.my_played.card_id_signal = 2
+                self.TuningTick(task)
+                self.fm.logic.my_played.card_id_signal = -1
+                boundary = (1, np.full((2, 2, 3), 2, np.uint8), dice, np.zeros((20, 20), np.uint8))
+                new = (1.2, np.full((2, 2, 3), max(0, post_play_card), np.uint8), dice + 10, np.zeros((20, 20), np.uint8))
+                task.tuning_ring.extend((boundary, new))
                 self.fm.board_guard.is_dimmed = True
-                with patch("watcher.tasks.elemental_tuning.MatchTuningChevron", return_value=1.0):
+                with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=1.0):
                     self.At(1.5)
-                    task.Tick()
+                    self.TuningTick(task)
                 self.assertIs(task.pre_dice_lab, new[2])
-                self.assertEqual(task._entry_valid_after, 1)
+                self.assertEqual(self.fm.logic._entry_valid_after, 1)
                 self.assertIs(task.frozen_previews[0], old)
                 self.fm.board_guard.is_dimmed = False
                 self.At(1.6)
-                task.Tick()
-                self.assertEqual(len(task.pending_confirm), 4)
-                self.assertEqual(task._pending_valid_after, 1)
-                self.assertEqual(task._entry_valid_after, float("-inf"))
+                self.TuningTick(task)
+                self.assertEqual(len(self.fm.logic.pending_confirm), 3)
+                self.assertEqual((self.fm.logic.pending_confirm[2] if self.fm.logic.pending_confirm else float("-inf")), 1)
+                self.assertEqual(self.fm.logic.pending_confirm[2], 1)
                 task._preview_valid_after = 1.7
                 seen = []
                 def recognize(images, kinds):
                     seen.append(int(images[0][0, 0, 0]))
                     return [SimpleNamespace(card_id=post_play_card, details={"l2": .9})]
                 with patch.object(self.ctx.db, "RecognizeCards", side_effect=recognize), patch(
-                        "watcher.tasks.elemental_tuning.CardName", return_value="card"):
+                        "watcher.engine.frame_manager.CardName", return_value="card"):
                     self.At(1.86)
-                    task.Tick()
+                    self.TuningTick(task)
                     self.At(2)
-                    task.Tick()
+                    self.TuningTick(task)
                 self.assertEqual(seen, [max(0, post_play_card)])
                 events = [e for e in self.events if e.get("type") == "MyDiscard"]
                 self.assertEqual(len(events), 1)
                 self.assertEqual(events[0]["cards"], [expected])
                 self.assertEqual(events[0]["reason"], "tuned")
-                self.assertEqual(task._pending_valid_after, float("-inf"))
+                self.assertEqual((self.fm.logic.pending_confirm[2] if self.fm.logic.pending_confirm else float("-inf")), float("-inf"))
+
 
     def TestTuningEpochsClearOnEveryInvalidationAndReset(self):
         for invalidation in ("play", "turn", "redim", "uncalibrated", "null", "future_exit", "confirm"):
             with self.subTest(invalidation=invalidation):
                 self.setUp()
                 task = self.Tuning()
-                task._preview_valid_after = task._entry_valid_after = task._pending_valid_after = .5
-                task.pending_confirm = (2 if invalidation == "future_exit" else 1, .7,
-                                        None if invalidation == "null" else task._DiceLab(), [])
-                if invalidation == "play": self.fm.task_registry.MyPlayed.card_id_signal = 1
-                if invalidation == "turn": self.fm.turn = ETurn.Op
+                engine = self.fm.logic
+                engine._preview_valid_after = engine._entry_valid_after = .5
+                engine.pending_confirm = (1, .7, .5)
+                task.pre_dice_lab = None if invalidation == "null" else task._DiceLab()
+                if invalidation == "play": engine.my_played.card_id_signal = 1
+                if invalidation == "turn": engine.turn = ETurn.Op
                 if invalidation == "redim": self.fm.board_guard.is_dimmed = True
                 if invalidation == "uncalibrated": self.fm.board_guard.Reset()
-                with patch("watcher.tasks.elemental_tuning.MatchTuningChevron", return_value=0):
+                if invalidation == "future_exit": engine._prev_t = 2
+                with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=0):
                     self.At(1.3)
-                    task.Tick()
-                self.assertIsNone(task.pending_confirm)
-                self.assertEqual(task._pending_valid_after, float("-inf"))
-        for reset in (task.Reset, lambda: task.OnResize(640, 360, ERatioType.E16_9),
-                      lambda: self.fm.states[EGameState.ActionPhase.value].OnExit(EGameState.GameNotStarted),
-                      task.Tick):
-            task._preview_valid_after = task._entry_valid_after = task._pending_valid_after = 10
-            task._last_tick_t = 20
+                    self.TuningTick(task)
+                self.assertIsNone(engine.pending_confirm)
+                self.assertFalse(engine._awaiting_dice)
+        for reset in (self.fm.StartNewGame, lambda: self.fm.Resize(640, 360),
+                      lambda: self.fm.logic._Transition("GameNotStarted", SensorDirective()),
+                      lambda: self.TuningTick(task)):
+            engine.state_name = "ActionPhase"
+            engine._preview_valid_after = engine._entry_valid_after = 10
+            engine._prev_t = 20
             self.At(0)
             reset()
-            self.assertEqual((task._preview_valid_after, task._entry_valid_after, task._pending_valid_after),
-                             (float("-inf"),) * 3)
+            self.assertIsNone(engine.pending_confirm)
+            self.assertFalse(engine.in_tuning)
+            self.assertFalse(engine._awaiting_dice)
+
 
     def TestSelectionUnknownSlotsAndFromHand(self):
-        task = self.fm.task_registry.StartingHand
+        task = self.fm.logic.starting_select
         task.cards = [1, -1, 2, -1, -1]
-        with patch("watcher.tasks.card_select.CardName", return_value="card"):
+        with patch("watcher.engine.frame_manager.CardName", return_value="card"):
             task.Flush()
+            flush_events(self.fm)
         self.assertEqual(self.events[-1]["cards"], [1, -1, 2, -1, -1])
-        task = self.fm.task_registry.NatureAndWisdom_Select
-        task._Reset(2, [1, 2])
+        task = self.fm.logic.nature_select
+        task.Reset(2, [1, 2])
         task.cards = [1, -1]
-        with patch("watcher.tasks.card_select.CardName", return_value="card"):
+        with patch("watcher.engine.frame_manager.CardName", return_value="card"):
             task.Flush()
+            flush_events(self.fm)
         self.assertFalse(any(e.get("type") == "MyCreateDeck" for e in self.events))
-        task._Reset(1, [1, 2])
+        task.Reset(1, [1, 2])
         task.cards = [1]
-        with patch("watcher.tasks.card_select.CardName", return_value="card"):
+        with patch("watcher.engine.frame_manager.CardName", return_value="card"):
             task.Flush()
+            flush_events(self.fm)
         self.assertTrue(self.events[-1]["from_hand"])
 
+
     def TestNatureAndWisdomAllExitGuardsAndNoPlayedTasks(self):
-        state = self.fm.states[EGameState.NatureAndWisdom.value]
+        state = self.fm.logic
         for mode in ("phase", "round", "turn", "watchdog"):
-            state.Reset()
-            self.fm.round = state._enter_round
-            self.fm.task_registry.GamePhase.phase_signal = EGamePhase.Null
-            self.fm.task_registry.Round.raw_turn = ETurn.Null
-            if mode == "phase": self.fm.task_registry.GamePhase.phase_signal = EGamePhase.Action
-            if mode == "round": self.fm.round += 1
-            if mode == "turn":
-                state.stage = state.EStage.Select
-                self.fm.task_registry.Round.raw_turn = ETurn.My
-                self.assertEqual(state.Next(), EGameState.NatureAndWisdom)
-                self.At(self.ctx.clock.PerfCounter() + .26)
-            if mode == "watchdog": self.At(self.ctx.clock.PerfCounter() + 25.1)
-            self.assertEqual(state.Next(), EGameState.ActionPhase)
-            select = self.fm.task_registry.NatureAndWisdom_Select
-            with patch.object(select, "Flush") as flush, patch.object(select, "Reset") as reset:
-                state.OnExit(EGameState.ActionPhase)
-                self.assertEqual(flush.call_count, int(mode != "watchdog"))
-                self.assertEqual(reset.call_count, int(mode == "watchdog"))
-        state.Reset()
-        tasks = state.CollectTasks()
-        self.assertNotIn(self.fm.task_registry.MyPlayed, tasks)
-        self.assertNotIn(self.fm.task_registry.OpPlayed, tasks)
+            state._ResetNature()
+            state.state_name = "NatureAndWisdom"
+            t = state.clock.t
+            if mode == "round": state.round += 1
+            if mode == "turn": state.stage = "Select"
+            obs = FrameObservation(t, game_phase="Action" if mode == "phase" else "Null")
+            raw = ETurn.My if mode == "turn" else ETurn.Null
+            with patch.object(state.phase_filter, "Filter", return_value=obs.game_phase):
+                if mode == "turn":
+                    state._Nature(obs, raw, SensorDirective())
+                    self.assertEqual(state.state_name, "NatureAndWisdom")
+                    obs.t += .26
+                if mode == "watchdog": obs.t += 25.1
+                with patch.object(state.nature_select, "Flush") as flush, patch.object(state.nature_select, "Reset") as reset:
+                    state._Nature(obs, raw, SensorDirective())
+                    self.assertEqual(state.state_name, "ActionPhase")
+                    self.assertEqual(flush.call_count, int(mode != "watchdog"))
+                    self.assertEqual(reset.call_count, int(mode == "watchdog"))
+        state.state_name = "NatureAndWisdom"
+        d = state._Directive(SensorDirective())
+        self.assertFalse(d.need_my_played)
+        self.assertFalse(d.need_op_played)
+
 
     def TestNatureAndWisdomDrawSettleAndMissingDrawnCardProgress(self):
-        state = self.fm.states[EGameState.NatureAndWisdom.value]
-        task = self.fm.task_registry.NatureAndWisdom_Draw
+        state = self.fm.logic
+        state.state_name = "NatureAndWisdom"
         state.drawn_card, state.drawn_end_t = 1, 0
-        with patch.object(task.filters[0], "PrevSignalHasLeft", return_value=True), patch("watcher.states.nature_and_wisdom.CardName", return_value="card"):
+        with patch.object(state.nature_draw.filters[0], "PrevSignalHasLeft", return_value=True):
             self.At(.16)
-            state.HandleDrawStage()
-        self.assertEqual(state.stage, state.EStage.Count)
-        count = self.fm.task_registry.NatureAndWisdom_Count
+            state._Nature(FrameObservation(.16), ETurn.Null, SensorDirective())
+        self.assertEqual(state.stage, "Count")
+        count = state.nature_count
         count.signaled_num_cards = 2
-        with patch.object(count, "GetRecordedCards", return_value=([2, 3], True)), patch("watcher.states.nature_and_wisdom.CardName", return_value="card"):
-            state.HandleCountStage()
+        with patch.object(count, "Observe"), patch.object(count, "GetRecordedCards", return_value=([2, 3], True)):
+            state._Nature(FrameObservation(.16), ETurn.Null, SensorDirective())
             self.At(.42)
-            state.HandleCountStage()
-        self.assertEqual(state.stage, state.EStage.Select)
+            state._Nature(FrameObservation(.42), ETurn.Null, SensorDirective())
+        self.assertEqual(state.stage, "Select")
+
 
     def TestTwoTimesOrdinary230msAndAdjacentEpisodes(self):
         for speed in (1, 2):
@@ -1169,41 +1331,43 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 if signal: events.append(signal)
             self.assertEqual(events, [1, 1])
 
+
     def TestConsecutiveTuneCancelDoesNotDoubleEmit(self):
         task = self.Tuning()
         dice_before = np.zeros((96, 16, 3), np.float32)
         dice_after = np.full((96, 16, 3), 40, np.float32)
         current_dice = dice_before
         task._DiceLab = lambda: current_dice
-        task.samples.append((0.1, np.zeros((144, 96, 3), np.uint8), dice_before))
+        task.tuning_ring.append((0.1, np.zeros((144, 96, 3), np.uint8), dice_before, np.zeros((20, 20), np.uint8)))
         self.fm.board_guard.is_dimmed = True
-        with patch("watcher.tasks.elemental_tuning.MatchTuningChevron", return_value=1.0), patch.object(
-                task, "_ResolvePreview", return_value=2), patch("watcher.tasks.elemental_tuning.CardName", return_value="card"):
+        with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=1.0), patch.object(
+                task, "_ResolvePreview", return_value=2), patch("watcher.engine.frame_manager.CardName", return_value="card"):
             self.At(0.4)
-            task.Tick()
+            self.TuningTick(task)
             self.fm.board_guard.is_dimmed = False
             current_dice = dice_after
             self.At(0.5)
-            task.Tick()
+            self.TuningTick(task)
             self.At(0.76)
-            task.Tick()
+            self.TuningTick(task)
             # Immediately re-enter tuning and cancel without changing dice again.
             self.fm.board_guard.is_dimmed = True
             self.At(0.77)
-            task.Tick()
+            self.TuningTick(task)
             self.fm.board_guard.is_dimmed = False
             self.At(0.80)
-            task.Tick()
+            self.TuningTick(task)
             self.At(1.06)
-            task.Tick()
+            self.TuningTick(task)
         tuned = [e for e in self.events if e.get("type") == "MyDiscard" and e.get("reason") == "tuned"]
         self.assertEqual(len(tuned), 1)
         self.assertEqual(task._preview_valid_after, 0.76)
 
+
     def TestBrightPregameScreenDoesNotLockMidMatchBoardGuard(self):
         self.fm.game_started = False
-        self.fm.state = self.fm.states[EGameState.GameNotStarted.value]
-        self.fm.tasks = self.fm.state.CollectTasks()
+        self.fm.state = EGameState.GameNotStarted
+        self.fm._directive = self.fm.logic._Directive(SensorDirective())
         bright = np.full((360, 640, 4), 220, np.uint8)
         bright[:, :, 3] = 255
         self.At(0.0)
@@ -1212,25 +1376,26 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.assertFalse(self.fm.board_guard.is_dimmed)
         # Normal board (120) must not look dimmed once game enters ActionPhase.
         self.fm.game_started = True
-        self.fm.state = self.fm.states[EGameState.ActionPhase.value]
-        self.fm.tasks = self.fm.state.CollectTasks()
+        self.fm.state = EGameState.ActionPhase
+        self.fm._directive = self.fm.logic._Directive(SensorDirective())
         self.At(0.2)
         self.fm.OnFrameArrived(self.frame)
         self.assertTrue(self.fm.board_guard.is_calibrated)
         self.assertFalse(self.fm.board_guard.is_dimmed)
 
+
     def TestNatureAndWisdomClockRollbackRebasesWatchdog(self):
-        state = self.fm.states[EGameState.NatureAndWisdom.value]
-        self.At(100.0)
-        state.Reset()
-        self.fm.round = state._enter_round
-        self.fm.task_registry.GamePhase.phase_signal = EGamePhase.Null
-        self.fm.task_registry.Round.raw_turn = ETurn.Null
-        self.At(0.0)
-        self.assertEqual(state.Next(), EGameState.NatureAndWisdom)
-        self.At(25.1)
-        self.assertEqual(state.Next(), EGameState.ActionPhase)
-        self.assertTrue(state._forced_exit)
+        engine = self.fm.logic
+        engine.state_name = "NatureAndWisdom"
+        engine._prev_t = engine._last_progress_t = 100
+        engine.stage = "Select"
+        engine.Step(FrameObservation(0, center_count=1))
+        self.assertEqual(engine._last_progress_t, 0)
+        self.assertEqual(engine.state_name, "NatureAndWisdom")
+        engine.Step(FrameObservation(9.9))
+        self.assertEqual(engine.state_name, "NatureAndWisdom")
+        engine.Step(FrameObservation(10.01))
+        self.assertEqual(engine.state_name, "ActionPhase")
 
 
 @unittest.skipUnless(REPLAY, "Run with --replay for the private video corpus")
@@ -1274,10 +1439,9 @@ class LogicPipelineReplayTests(unittest.TestCase):
                     self.assertTrue(any("NatureAndWisdom ---> ActionPhase" in e["data"]["info"] for e in result["transitions"]))
 
 
-
 class SensorPipelineV22Tests(unittest.TestCase):
     def TestReplayCapsuleIgnoresBothClickedIconCores(self):
-        from watcher.text_cv import MatchReplayControlBar
+        from watcher.cv.text import MatchReplayControlBar
         y, x = np.mgrid[:20, :42]
         left, right = np.hypot(x + .5 - 10.5, y + .5 - 10), np.hypot(x + .5 - 31.5, y + .5 - 10)
         image = np.full((31, 68), 45, np.uint8)
@@ -1293,7 +1457,7 @@ class SensorPipelineV22Tests(unittest.TestCase):
         self.assertFalse(MatchReplayControlBar(image)[0])
 
     def TestDiceCountGrayBgrZeroTenAndOcclusion(self):
-        from watcher.text_cv import ReadDiceCount
+        from watcher.cv.text import ReadDiceCount
         bank = []
         for digit in range(10):
             glyph = np.zeros((40, 40), np.uint8)
@@ -1319,7 +1483,7 @@ class SensorPipelineV22Tests(unittest.TestCase):
         manager = FrameManager(ctx=ctx, observer_mode=mode)
         manager.Resize(640, 360)
         manager.game_started = True
-        manager.state = manager.states[EGameState.ActionPhase.value]
+        manager.state = EGameState.ActionPhase
         manager.turn = ETurn.My
         frame = np.full((360, 640, 4), 120, np.uint8)
         frame[:, :, 3] = 255
@@ -1328,12 +1492,12 @@ class SensorPipelineV22Tests(unittest.TestCase):
     def TestHistoryCaptureRejectsDimFlatAndMovingAcrossStates(self):
         for state in (EGameState.GameNotStarted, EGameState.StartingHand, EGameState.ActionPhase):
             manager, frame, _ = self.Manager()
-            manager.state = manager.states[state.value]
+            manager.state = state
             manager.round = 1
-            task = manager.task_registry.CardBack
+            task = manager.sensors.card_back
             task.SetFrameBuffer(frame)
             texture = np.random.RandomState(8)
-            with patch.object(task, "_CalibrateDecks"), patch.object(task, "DetectHistory", return_value=(True, 0)):
+            with patch.object(task, "DetectHistory", return_value=(True, 0)):
                 for tick in range(7):
                     manager.ctx.clock.AdvanceTo(tick * .1)
                     for side in ("my", "op"):
@@ -1342,32 +1506,35 @@ class SensorPipelineV22Tests(unittest.TestCase):
                             frame[box.top:box.bottom, box.left:box.right, :3] = (120 if tick == 0 else
                                 texture.randint(0, 256, (box.height, box.width, 3)))
                     manager.board_guard.is_dimmed = tick == 1
-                    task.Tick()
+                    directive = SensorDirective(state_name=state.name, card_back_pre_game=state == EGameState.GameNotStarted,
+                        card_back_allow_calibrate=True, history_sampling=True, history_capture_armed=True)
+                    task.Sense(frame, tick * .1, directive, FrameObservation(tick * .1))
                     self.assertEqual(bool(manager.my_card_back.size), tick == 6)
                 self.assertTrue(manager.op_card_back.size)
 
     def TestSensorSamplesOnlyOneCharacterSlotAndLeavesOtherFiltersUntouched(self):
         from watcher.logic import SensorDirective, FrameObservation
         manager, frame, _ = self.Manager()
-        chars = manager.task_registry.AllCharacters
+        manager.ctx.db.recognizer = None
+        chars = manager.sensors.characters
         calls = []
         def recognize(handlers, *args, **kwargs):
             calls.append(len(handlers))
             result = []
             for handler in handlers:
-                owner = next(task.index for task in chars.tasks if handler in task.fallback_handlers)
+                owner = next(task.index for task in chars.slots if handler in task.fallback_handlers)
                 handler.quality = 1.25
                 result.append((owner, 0, []))
             return result
         engine = manager.logic
         engine.state_name, engine.game_started, engine.turn = "ActionPhase", True, ETurn.My
-        with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch", side_effect=recognize):
+        with patch("watcher.sensors.cards.CharacterCardHandler.UpdateBatch", side_effect=recognize):
             for tick in range(18):
                 manager.ctx.clock.AdvanceTo(tick * .06)
                 obs = FrameObservation(tick * .06)
                 d = SensorDirective(char_mode="ingame", unknown_char_slots=tuple(i for i, c in enumerate(engine.characters) if c < 0))
                 chars.SetFrameBuffer(frame)
-                manager.sensors._Characters(obs, d)
+                chars.Sense(frame, obs.t, d, obs)
                 self.assertEqual(len(obs.char_ingame), 1)
                 engine.Step(obs)
         self.assertEqual(engine.characters, list(range(6)))
@@ -1377,17 +1544,18 @@ class SensorPipelineV22Tests(unittest.TestCase):
         manager, frame, events = self.Manager("observer")
         observations = []
         manager.observation_sink = observations.append
-        r = manager.task_registry
-        r.OpPlayed.card_handler.quality = 1.35
-        with patch.object(r.GameStart, "DetectStart", return_value=(False, 100)), \
-                patch.object(r.GameOver, "DetectGameResult", return_value=(__import__("watcher.tasks.game_over", fromlist=["EGameResult"]).EGameResult.Null, 100)), \
-                patch.object(r.Round, "DetectTurn", return_value=(ETurn.My, 0)), \
-                patch.object(r.Round, "DetectCurrentRound", return_value=-1), \
-                patch.object(r.CardBack, "DetectHistory", return_value=(False, 100)), \
-                patch.object(r.MyPlayed, "SenseCard", return_value=(-1, 100)), \
-                patch.object(r.OpPlayed, "SenseCard", side_effect=lambda *args: (278, 0) if manager.ctx.clock.PerfCounter() < .3 else (-1, 100)), \
-                patch.object(r.AllCharacters, "SenseInGame", return_value={}), \
-                patch("watcher.sensors.pipeline.ReadDiceCount", return_value=-1) as read_count, \
+        r = manager.sensors
+        r.op_played.card_handler.quality = 1.35
+        r.my_played.batch_peer = None
+        with patch.object(r.game_start, "DetectStart", return_value=(False, 100)), \
+                patch.object(r.game_over, "DetectGameResult", return_value=(__import__("watcher.sensors.controls", fromlist=["EGameResult"]).EGameResult.Null, 100)), \
+                patch.object(r.round_turn, "DetectTurn", return_value=(ETurn.My, 0)), \
+                patch.object(r.round_turn, "DetectCurrentRound", return_value=-1), \
+                patch.object(r.card_back, "DetectHistory", return_value=(False, 100)), \
+                patch.object(r.my_played, "SenseCard", return_value=(-1, 100)), \
+                patch.object(r.op_played, "SenseCard", side_effect=lambda *args: (278, 0) if manager.ctx.clock.PerfCounter() < .3 else (-1, 100)), \
+                patch.object(r.characters, "SenseInGame", return_value={}), \
+                patch("watcher.sensors.tuning.ReadDiceCount", return_value=-1) as read_count, \
                 patch("watcher.engine.frame_manager.CardName", return_value="card"):
             for tick in range(30):
                 manager.ctx.clock.AdvanceTo(tick * .05)
@@ -1398,20 +1566,20 @@ class SensorPipelineV22Tests(unittest.TestCase):
         self.assertFalse(any(event.get("type") == "OpPlayed" for event in events))
         self.assertEqual(len(observations), 30)
         self.assertLessEqual(read_count.call_count, 2)
-        self.assertFalse(manager.sensors.tuning_ring)
-        self.assertTrue(all(sample[1] is None and sample[3].ndim == 2 for sample in manager.sensors.observer_ring))
+        self.assertFalse(manager.sensors.tuning.tuning_ring)
+        self.assertTrue(all(sample[1] is None and sample[3].ndim == 2 for sample in manager.sensors.tuning.observer_ring))
 
     def TestSensorProbesFirstDisappearanceAndHonorsGlideDirective(self):
         from watcher.logic import FrameObservation
         manager, frame, _ = self.Manager()
-        flow = manager.task_registry.CardFlow
+        flow = manager.sensors.center
         engine = manager.logic
         for t in (0, .05, .10):
             _, directive = engine.Step(FrameObservation(t, center_count=1,
                 center_slots=[(4, 0, None)], center_snapshot_id=7))
         manager.sensors._resized = False
         box = flow._layout_boxes[1][0]
-        manager.sensors.snapshots[7] = (box, np.zeros((36, 24), np.uint8))
+        manager.sensors.center.snapshots[7] = (box, np.zeros((36, 24), np.uint8))
         requested = []
         def probe(info):
             requested.append(info.need_glide)
@@ -1422,24 +1590,24 @@ class SensorPipelineV22Tests(unittest.TestCase):
         directive.char_mode = "none"
         manager.ctx.clock.AdvanceTo(.15)
         with patch.object(flow, "DetectCenterCards", return_value=([], [])), \
-                patch.object(flow, "_ProbeDeparture", side_effect=probe):
+                patch.object(manager.sensors.departure, "_ProbeDeparture", side_effect=probe):
             obs = manager.sensors.Sense(frame, .15, None, directive)
             self.assertIn(7, obs.departure_probes)
             _, directive = engine.Step(obs)
             self.assertFalse(directive.departure_probes[0].need_glide)
-            manager.sensors._Departure(FrameObservation(.2), frame, directive)
+            manager.sensors.departure.Sense(frame, .2, directive, FrameObservation(.2))
         self.assertEqual(requested, [True, False])
 
     def TestSameFrameTurnSensingAndIneligibleSideSkipping(self):
         from watcher.logic import SensorDirective
         manager, frame, _ = self.Manager()
-        r = manager.task_registry
+        r = manager.sensors
         d = SensorDirective(state_name="ActionPhase", need_game_start=False, need_round=False,
                             need_card_back=False, need_observer_bar=False)
         order = []
-        with patch.object(r.Round, "DetectTurn", side_effect=lambda: (order.append("turn") or ETurn.My, 0)), \
-                patch.object(r.MyPlayed, "SenseCard", side_effect=lambda *args: (order.append("my") or 4, 0)) as my, \
-                patch.object(r.OpPlayed, "SenseCard") as op:
+        with patch.object(r.round_turn, "DetectTurn", side_effect=lambda: (order.append("turn") or ETurn.My, 0)), \
+                patch.object(r.my_played, "SenseCard", side_effect=lambda *args: (order.append("my") or 4, 0)) as my, \
+                patch.object(r.op_played, "SenseCard") as op:
             obs = manager.sensors.Sense(frame, 0, None, d)
         self.assertEqual(order, ["turn", "my"])
         self.assertEqual(obs.my_played[0], 4)
@@ -1453,12 +1621,12 @@ class SensorPipelineV22Tests(unittest.TestCase):
         self.assertEqual(manager.logic.round, 4)
         manager.logic.round = 7
         self.assertEqual(manager.round, 7)
-        manager.match_state.mid_match_join = True
+        manager.logic.mid_match_join = True
         self.assertTrue(manager.logic.mid_match_join)
         manager.logic.state_name = "StartingHand"
         self.assertEqual(manager.state.GetState(), EGameState.StartingHand)
         back = np.ones((12, 8), np.uint8)
-        manager.match_state.my_card_back = back
+        manager.sensors.card_backs.my_card_back = back
         self.assertIs(manager.my_card_back, back)
         manager.logic.card_flow.signal_queue.append(object())
         manager.logic.pending_confirm = (0, 0, 0)
@@ -1477,7 +1645,7 @@ class SensorPipelineV22Tests(unittest.TestCase):
     def TestPreviewStrictEpochAndSlowDragWindow(self):
         manager, _, _ = self.Manager()
         crop = np.zeros((144, 96, 3), np.uint8)
-        manager.sensors.frozen_previews = [(0.5, crop, None, None)]
+        manager.sensors.tuning.frozen_previews = [(0.5, crop, None, None)]
         result = SimpleNamespace(card_id=44, details={"l2": .9})
         with patch.object(manager.db, "RecognizeCards", return_value=[result]) as recognize:
             self.assertEqual(manager.sensors.ResolveTuningPreview(.5, 1.9), -1)
@@ -1489,11 +1657,11 @@ class SensorPipelineV22Tests(unittest.TestCase):
         from watcher.logic import SensorDirective
         # 1) Single History hit + miss must NOT commit backs in StartingHand.
         manager, frame, _ = self.Manager()
-        manager.state = manager.states[EGameState.StartingHand.value]
+        manager.state = EGameState.StartingHand
         manager.round = 0
         manager.turn = ETurn.Null
         rng = np.random.RandomState(42)
-        cb = manager.task_registry.CardBack
+        cb = manager.sensors.card_back
         for side in ("my", "op"):
             box = getattr(cb, side + "_card_back_box")
             frame[box.top:box.bottom, box.left:box.right, :3] = rng.randint(0, 256, (box.height, box.width, 3))
@@ -1508,13 +1676,13 @@ class SensorPipelineV22Tests(unittest.TestCase):
 
         # 2) Deferred baseline freeze must use entry_t (1.04), rejecting sample at 0.90 (> 1.04 - 0.15 = 0.89).
         manager2, frame2, _ = self.Manager(mode="self")
-        manager2.sensors._preview_valid_after = 0.84
-        manager2.sensors.tuning_ring.append((0.90, None, np.zeros((16, 96, 3), np.float32), np.zeros((20, 20), np.uint8)))
+        manager2.sensors.tuning._preview_valid_after = 0.84
+        manager2.sensors.tuning.tuning_ring.append((0.90, None, np.zeros((16, 96, 3), np.float32), np.zeros((20, 20), np.uint8)))
         d = SensorDirective(state_name="ActionPhase", need_game_start=False, need_round=False,
                             need_turn=False, need_card_back=False, need_observer_bar=False,
                             freeze_dice_baseline_before_s=0.40, freeze_dice_entry_t=1.04)
         manager2.sensors.Sense(frame2, 1.06, None, d)
-        self.assertIsNone(manager2.sensors.pre_dice_lab)
+        self.assertIsNone(manager2.sensors.tuning.pre_dice_lab)
 
         # 3) New center episode must mint fresh snapshot even when its distance is worse than old episode.
         manager3, frame3, _ = self.Manager()
@@ -1523,12 +1691,12 @@ class SensorPipelineV22Tests(unittest.TestCase):
                              need_turn=False, need_card_back=False, need_observer_bar=False,
                              need_center=True, center_respect_board_guard=False, center_best_dists={})
         handler = SimpleNamespace(quality=None)
-        with patch.object(manager3.task_registry.CardFlow, "DetectCenterCards", return_value=([box], [1])), \
-             patch.object(manager3.task_registry.CardFlow, "_RecognizeCenterSlots", return_value=([handler], [(4, 1.0, 0)])):
+        with patch.object(manager3.sensors.center, "DetectCenterCards", return_value=([box], [1])), \
+             patch.object(manager3.sensors.center, "_RecognizeCenterSlots", return_value=([handler], [(4, 1.0, 0)])):
             obs1 = manager3.sensors.Sense(frame3, 0.1, None, d3)
         # Logic cleared _best_slots -> center_best_dists={} again; card 5 with dist=10.0 gets a NEW snapshot ID.
-        with patch.object(manager3.task_registry.CardFlow, "DetectCenterCards", return_value=([box], [1])), \
-             patch.object(manager3.task_registry.CardFlow, "_RecognizeCenterSlots", return_value=([handler], [(5, 10.0, 0)])):
+        with patch.object(manager3.sensors.center, "DetectCenterCards", return_value=([box], [1])), \
+             patch.object(manager3.sensors.center, "_RecognizeCenterSlots", return_value=([handler], [(5, 10.0, 0)])):
             obs2 = manager3.sensors.Sense(frame3, 0.5, None, d3)
         self.assertIsNotNone(obs1.center_snapshot_id)
         self.assertIsNotNone(obs2.center_snapshot_id)
@@ -1536,13 +1704,13 @@ class SensorPipelineV22Tests(unittest.TestCase):
 
         # 4) FrameManager.OnFrameArrived must invoke _ProbeDeparture ONCE per tick, not twice.
         manager4, frame4, _ = self.Manager()
-        manager4.sensors.snapshots[9] = (box, np.zeros((36, 24), np.uint8))
+        manager4.sensors.center.snapshots[9] = (box, np.zeros((36, 24), np.uint8))
         info = manager4.logic.card_flow.SignalInfo(1, 0.0, 0.1, [4], True)
         info.t_disappear = 0.1
         info.snapshot_id = 9
         manager4.logic.card_flow.signal_queue.append(info)
         manager4._directive = manager4.logic._Directive(SensorDirective())
-        with patch.object(manager4.task_registry.CardFlow, "_ProbeDeparture") as probe_mock:
+        with patch.object(manager4.sensors.departure, "_ProbeDeparture") as probe_mock:
             manager4.ctx.clock.AdvanceTo(0.2)
             manager4.OnFrameArrived(frame4)
         self.assertEqual(probe_mock.call_count, 1)
@@ -1554,14 +1722,14 @@ class SensorPipelineV22Tests(unittest.TestCase):
         box = CropBox(200, 100, 260, 190)
         handler = SimpleNamespace(quality=None)
         # Confirm card 4 at distance 1 over t=0.00, 0.05, 0.10.
-        with patch.object(manager.task_registry.CardFlow, "DetectCenterCards", return_value=([box], [1])), \
-             patch.object(manager.task_registry.CardFlow, "_RecognizeCenterSlots", return_value=([handler], [(4, 1.0, 0)])):
+        with patch.object(manager.sensors.center, "DetectCenterCards", return_value=([box], [1])), \
+             patch.object(manager.sensors.center, "_RecognizeCenterSlots", return_value=([handler], [(4, 1.0, 0)])):
             for t in (0.00, 0.05, 0.10):
                 manager.ctx.clock.AdvanceTo(t)
                 manager.OnFrameArrived(frame)
         # Roll back to t=0.01 with card 5 at worse distance 10 -> must still mint a valid snapshot and schedule probes.
-        with patch.object(manager.task_registry.CardFlow, "DetectCenterCards", return_value=([box], [1])), \
-             patch.object(manager.task_registry.CardFlow, "_RecognizeCenterSlots", return_value=([handler], [(5, 10.0, 0)])):
+        with patch.object(manager.sensors.center, "DetectCenterCards", return_value=([box], [1])), \
+             patch.object(manager.sensors.center, "_RecognizeCenterSlots", return_value=([handler], [(5, 10.0, 0)])):
             for t in (0.01, 0.06, 0.11):
                 manager.ctx.clock.AdvanceTo(t)
                 manager.OnFrameArrived(frame)

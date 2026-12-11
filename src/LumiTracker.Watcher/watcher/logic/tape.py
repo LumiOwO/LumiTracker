@@ -2,7 +2,7 @@
 
 import json
 
-from .engine import GameLogicEngine
+from watcher.logic import GameLogicEngine
 from .observation import FrameObservation
 
 

@@ -4,7 +4,7 @@ from collections import deque, defaultdict
 from statistics import median
 
 from ..enums import EGameEvent, ETurn
-from ..stream_filter import StreamFilter, CARD_FLOW_PROFILE
+from watcher.logic.stream_filter import StreamFilter, CARD_FLOW_PROFILE
 
 class DeckBurst:
     def __init__(self, timestamp, x):
@@ -53,6 +53,11 @@ class CardFlowLogic:
 
     def Observe(self, obs):
         now = obs.t
+        if (self.need_dump and self.fm.round > 1
+                and not (self.fm.my_card_back_ready and self.fm.op_card_back_ready)
+                and not self.invalid_card_back_notified):
+            self.ctx.LogError(info="[CardFlow] Deck observation has no calibrated card back")
+            self.invalid_card_back_notified = True
         self.deck_dst_size = (obs.deck_dst_w, 0) if obs.deck_dst_w else None
         self._backs_distinguishable = obs.backs_distinguishable
         for side, x in enumerate((obs.my_deck_x, obs.op_deck_x)):

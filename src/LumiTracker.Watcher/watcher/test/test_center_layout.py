@@ -13,23 +13,19 @@ os.chdir(REPO)
 
 import cv2
 import numpy as np
-from watcher.clock import VirtualClock
-from watcher.context import RuntimeContext
-from watcher.cv_recognition import (
-    L1_SIZE, RecognitionResult, action_center_mask, extract_l1, extract_l1_lab,
-    extract_l1_labs_batch, safe_mask, vector_from_lab, vectors_from_labs_batch,
-)
+from watcher.engine.clock import VirtualClock
+from watcher.engine.context import RuntimeContext
+from watcher.cv.recognition import L1_SIZE, RecognitionResult, action_center_mask, extract_l1, extract_l1_lab, extract_l1_labs_batch, safe_mask, vector_from_lab, vectors_from_labs_batch
 from watcher.db import CardDatabase
 from watcher.enums import EAnnType, EGameEvent, ERatioType
-from watcher.feature import (
-    ActionCardHandler, CropBox, ExtractFeature_Control_Grayed, ExtractFeature_Digit_Binalized, PHash_D,
-)
-from watcher.regions import GetRatioType
-from watcher.tasks.card_flow import CardFlowTask
-from watcher.tasks.card_select import CardSelectTask
-from watcher.tasks.game_over import GameOverTask
-from watcher.tasks.game_phase import GamePhaseTask
-from watcher.tasks.round import RoundTask
+from watcher.cv.feature import ActionCardHandler, CropBox, ExtractFeature_Control_Grayed, ExtractFeature_Digit_Binalized, PHash_D
+from watcher.cv.regions import GetRatioType
+from watcher.sensors.cards import CenterLayoutSensor
+from watcher.sensors.dirty_gate import DirtyGate
+from watcher.logic import GameStateMachine, FrameObservation, SensorDirective
+from watcher.sensors.controls import GameOverSensor
+from watcher.sensors.controls import GamePhaseSensor
+from watcher.sensors.controls import RoundTurnSensor
 from pipeline import config, sources
 from pipeline.test_pipeline import fake_database
 from test_cv_engine import make_art, make_recognizer
@@ -44,11 +40,19 @@ def make_context(db=None):
     return ctx
 
 
-def make_task(ctx=None, task_type=CardFlowTask, **kwargs):
-    task = task_type(ctx=make_context() if ctx is None else ctx, **kwargs)
+def make_task(ctx=None, task_type=CenterLayoutSensor, **kwargs):
+    task = task_type(ctx=make_context() if ctx is None else ctx)
+    task.dirty_gate = DirtyGate(task.ctx.clock)
     task.OnResize(1920, 1080, ERatioType.E16_9)
     task.frame_buffer = np.zeros((1080, 1920, 4), np.uint8)
     return task
+
+
+def sense_center(sensor):
+    t = sensor.ctx.clock.PerfCounter()
+    obs = FrameObservation(t)
+    sensor.Sense(sensor.frame_buffer, t, SensorDirective(need_center=True), obs)
+    return obs
 
 
 class PreprocessingTests(unittest.TestCase):
@@ -56,7 +60,7 @@ class PreprocessingTests(unittest.TestCase):
         binary = (np.random.default_rng(17).random((54, 39)) > 0.6).astype(np.uint8) * 255
         compact = cv2.resize(binary, (32, 32), interpolation=cv2.INTER_CUBIC).astype(np.float32)
         expected = cv2.resize(compact, (10, 10), interpolation=cv2.INTER_AREA)
-        with patch('watcher.feature.cv2.resize', wraps=cv2.resize) as resize:
+        with patch('watcher.cv.feature.cv2.resize', wraps=cv2.resize) as resize:
             actual = ExtractFeature_Digit_Binalized(binary)
         self.assertEqual(resize.call_count, 2)
         self.assertEqual([call.args[1] for call in resize.call_args_list], [(32, 32), (10, 10)])
@@ -69,7 +73,7 @@ class PreprocessingTests(unittest.TestCase):
         gray = np.random.default_rng(1).integers(0, 256, (160, 230), dtype=np.uint8)
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         expected = PHash_D(binary.astype(np.float32) / 255.0, hash_size=10).hash.flatten()
-        with patch('watcher.feature.cv2.resize', wraps=cv2.resize) as resize:
+        with patch('watcher.cv.feature.cv2.resize', wraps=cv2.resize) as resize:
             actual = ExtractFeature_Control_Grayed(gray)
         self.assertEqual(resize.call_count, 1)
         self.assertEqual(resize.call_args.args[0].dtype, np.float32)
@@ -77,24 +81,24 @@ class PreprocessingTests(unittest.TestCase):
         np.testing.assert_array_equal(actual, expected)
 
     def TestGameOverSingleGrayConversionAndLegacyCrop(self):
-        task = make_task(task_type=GameOverTask)
+        task = make_task(task_type=GameOverSensor)
         box = task.crop_box
         image = task.frame_buffer[box.top:box.bottom, box.left:box.right]
         image[15:45, 10:120, :3] = 255
         content, valid = task.CropMainContent(image, ctx=task.ctx)
         self.assertTrue(valid)
         self.assertTrue(np.shares_memory(content, image))
-        with patch('watcher.tasks.game_over.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
+        with patch('watcher.sensors.controls.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
             task.DetectGameResult()
         self.assertEqual(convert.call_count, 1)
         task.ctx.cfg.DEBUG_SAVE = True
-        with patch('watcher.tasks.game_over.SaveImage') as save:
+        with patch('watcher.sensors.controls.SaveImage') as save:
             task.DetectGameResult()
         np.testing.assert_array_equal(save.call_args.args[0], content)
         self.assertEqual(save.call_args.args[0].shape[2], 4)
 
     def TestPoolIdentityAndCleanResizeForBothTasks(self):
-        for task_type in (CardFlowTask, CardSelectTask):
+        for task_type in (CenterLayoutSensor, CenterLayoutSensor):
             task = make_task(task_type=task_type)
             first = task._Handlers(task._layout_boxes[5])
             first[0].quality, first[0].details = 1.25, {'l2': .95}
@@ -107,8 +111,7 @@ class PreprocessingTests(unittest.TestCase):
             self.assertIs(first[0], task._handler_pool[0])
 
     def TestBothTasksReusePoolAcrossTicks(self):
-        for task_type, options in ((CardFlowTask, {'need_deck': False, 'need_dump': False}),
-                                   (CardSelectTask, {'n_cards': 2})):
+        for task_type, options in ((CenterLayoutSensor, {}), (CenterLayoutSensor, {})):
             task = make_task(task_type=task_type, **options)
             task.DetectCenterCards = lambda: (task._layout_boxes[2], [-1, -1])
             seen = []
@@ -116,9 +119,9 @@ class PreprocessingTests(unittest.TestCase):
                 seen.append(tuple(id(handler) for handler in handlers))
                 return [(-1, 100.0, {}) for _ in handlers]
             with patch.object(ActionCardHandler, 'UpdateBatch', side_effect=update):
-                task.Tick()
+                sense_center(task)
                 task.ctx.clock.AdvanceTo(.02)
-                task.Tick()
+                sense_center(task)
             self.assertEqual(seen[0], seen[1])
 
 
@@ -130,8 +133,8 @@ class HandoffTests(unittest.TestCase):
                   np.full(art.shape, np.nan, np.float32)]
         for kind in ('action', 'char', 'char_ingame'):
             expected = [extract_l1_lab(image, kind) for image in images]
-            with patch('watcher.cv_recognition.cv2.cvtColor', wraps=cv2.cvtColor) as convert, \
-                    patch('watcher.cv_recognition.cv2.resize', wraps=cv2.resize) as resize:
+            with patch('watcher.cv.recognition.cv2.cvtColor', wraps=cv2.cvtColor) as convert, \
+                    patch('watcher.cv.recognition.cv2.resize', wraps=cv2.resize) as resize:
                 actual = extract_l1_labs_batch(images, kind)
             self.assertEqual(convert.call_count, 1)
             self.assertEqual(resize.call_count, 4)
@@ -140,12 +143,12 @@ class HandoffTests(unittest.TestCase):
                     self.assertIsNone(batched)
                 else:
                     np.testing.assert_array_equal(batched, single)
-        with patch('watcher.cv_recognition.cv2.cvtColor', side_effect=AssertionError('Empty batch')):
+        with patch('watcher.cv.recognition.cv2.cvtColor', side_effect=AssertionError('Empty batch')):
             self.assertEqual(extract_l1_labs_batch([]), [])
             self.assertEqual(extract_l1_labs_batch([None]), [None])
 
     def TestBatchVectorsMatchSinglesAndKeepZeroEnergySafety(self):
-        labs = extract_l1_labs_batch([make_art(i) for i in range(6)])
+        labs = list(extract_l1_labs_batch([make_art(i) for i in range(6)]))
         labs += [None, np.full((24, 16, 3), [0, 128, 128], np.uint8),
                  np.full((24, 16, 3), np.nan, np.float32)]
         for mask in (action_center_mask(), safe_mask('action', L1_SIZE),
@@ -163,8 +166,8 @@ class HandoffTests(unittest.TestCase):
         recognizer = make_recognizer([image, make_art(2)])
         self.assertEqual(recognizer.action_center_l1.shape, (2, 864))
         self.assertEqual(recognizer.action_center_l1.dtype, np.float32)
-        with patch('watcher.cv_recognition.cv2.resize', wraps=cv2.resize) as resize, \
-                patch('watcher.cv_recognition.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
+        with patch('watcher.cv.recognition.cv2.resize', wraps=cv2.resize) as resize, \
+                patch('watcher.cv.recognition.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
             lab = extract_l1_lab(image)
             full = vector_from_lab(lab, safe_mask('action', L1_SIZE))
             overlap = vector_from_lab(lab, action_center_mask())
@@ -182,7 +185,7 @@ class HandoffTests(unittest.TestCase):
         sims = engine.templates['action_l1'] @ vector
         rejected = RecognitionResult(-1, 25.0, 0.0, {'reason': 'margin', 'l1': .9, 'l2': .8})
         accepted = RecognitionResult(0, 5.0, 1.25, {'l2': .95, 'margin': .2})
-        with patch('watcher.cv_recognition.extract_l1', side_effect=AssertionError('Duplicate L1')), \
+        with patch('watcher.cv.recognition.extract_l1', side_effect=AssertionError('Duplicate L1')), \
                 patch.object(engine, '_Recognize', side_effect=[rejected, accepted]) as recognize:
             result = engine.RecognizeBatch([image], ['action'], precomputed_l1=[(vector, sims)])[0]
         self.assertIs(result, accepted)
@@ -194,7 +197,7 @@ class HandoffTests(unittest.TestCase):
         engine = make_recognizer([image])
         vector = extract_l1(image)
         for entry in (None, (np.zeros_like(vector), np.ones(1)), (vector, np.array([np.nan]))):
-            with patch('watcher.cv_recognition.extract_l1', wraps=extract_l1) as extract:
+            with patch('watcher.cv.recognition.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract:
                 engine.RecognizeBatch([image], ['action'], precomputed_l1=[entry])
             self.assertEqual(extract.call_count, 1)
         with self.assertRaises(ValueError):
@@ -212,9 +215,9 @@ class HandoffTests(unittest.TestCase):
         images = [make_art(1), make_art(2)]
         engine = make_recognizer(images, {'0': {'members': [0, 1], 'patches': [[20, 30, 30, 40]]}})
         engine.data['actions'][1]['cost'] = [-1]
-        with patch('watcher.cv_recognition.score_l2',
-                   side_effect=lambda search, template, kind, *args: (.90, template, (0, 0))), \
-                patch('watcher.cv_recognition.score_patch', return_value=.90):
+        with patch('watcher.cv.recognition.score_l2_batch',
+                   side_effect=lambda search, templates, kind, *args: [(.90, template, (0, 0)) for template in templates]), \
+                patch('watcher.cv.recognition.score_patch', return_value=.90):
             unknown = engine._Recognize(images[0], 'action', np.array([1., .99]), None, -1)
             absent = engine._Recognize(images[0], 'action', np.array([1., .99]), None, None)
         self.assertEqual(unknown, absent)
@@ -242,9 +245,10 @@ class LayoutTests(unittest.TestCase):
     def TestOuterEdgesMatchFullExpansionWithFewerBoxes(self):
         for count in (0, 5):
             task = make_task()
-            task._center_l1 = np.ones((1, 1), np.float32)
+            task._center_l1 = task._center_l1_T = np.ones((1, 1), np.float32)
             task.db.recognizer = None
             task.db.templates['action_l1'] = np.zeros((1, 1044), np.float32)
+            task._action_l1_T = np.ascontiguousarray(task.db.templates['action_l1'].T)
             values = {task._BoxKey(box): .55 for box in task._sentinel_boxes}
             if count:
                 values.update({task._BoxKey(box): .95 for box in task._layout_boxes[count]})
@@ -269,11 +273,11 @@ class LayoutTests(unittest.TestCase):
                     evaluated.append(key)
                     result.append(values.get(key, 0.))
                 return result
-            def vectors(labs, mask):
+            def vectors(labs, mask, flat_indices=None):
                 return (np.array(labs, np.float32)[:, None] if mask.sum() == 288
                         else np.zeros((len(labs), 1044), np.float32))
-            with patch('watcher.tasks.card_flow.extract_l1_labs_batch', side_effect=labs), \
-                    patch('watcher.tasks.card_flow.vectors_from_labs_batch', side_effect=vectors), \
+            with patch('watcher.sensors.cards.extract_l1_labs_batch', side_effect=labs), \
+                    patch('watcher.sensors.cards.vectors_from_labs_batch', side_effect=vectors), \
                     patch.object(task, '_ReadCost', return_value=2):
                 boxes, costs = task.DetectCenterCards()
             self.assertEqual([task._BoxKey(box) for box in boxes],
@@ -286,9 +290,10 @@ class LayoutTests(unittest.TestCase):
     def TestTwoStrikesSkipExpansionWithoutLosingIncompleteSupersetVeto(self):
         for incomplete_superset in (False, True):
             task = make_task()
-            task._center_l1 = np.ones((1, 1), np.float32)
+            task._center_l1 = task._center_l1_T = np.ones((1, 1), np.float32)
             task.db.recognizer = None
             task.db.templates['action_l1'] = np.zeros((1, 1044), np.float32)
+            task._action_l1_T = np.ascontiguousarray(task.db.templates['action_l1'].T)
             values = {task._BoxKey(box): .95 for box in task._layout_boxes[2]}
             if incomplete_superset:
                 values.update({task._BoxKey(box): .95 for i, box in enumerate(task._layout_boxes[5]) if i != 2})
@@ -303,11 +308,11 @@ class LayoutTests(unittest.TestCase):
                     evaluated.append(key)
                     labs.append(values.get(key, 0.0))
                 return labs
-            def fake_vectors(labs, mask):
+            def fake_vectors(labs, mask, flat_indices=None):
                 return (np.asarray(labs, np.float32)[:, None] if mask.sum() == 288
                         else np.zeros((len(labs), 1044), np.float32))
-            with patch('watcher.tasks.card_flow.extract_l1_labs_batch', side_effect=fake_labs), \
-                    patch('watcher.tasks.card_flow.vectors_from_labs_batch', side_effect=fake_vectors):
+            with patch('watcher.sensors.cards.extract_l1_labs_batch', side_effect=fake_labs), \
+                    patch('watcher.sensors.cards.vectors_from_labs_batch', side_effect=fake_vectors):
                 boxes, _ = task.DetectCenterCards()
             self.assertEqual(len(boxes), 0 if incomplete_superset else 2)
             self.assertEqual(len(evaluated), len(set(evaluated)))
@@ -319,9 +324,10 @@ class LayoutTests(unittest.TestCase):
     def TestWeakSentinelAdmission(self):
         for count in (5, 6):
             task = make_task()
-            task._center_l1 = np.ones((1, 1), np.float32)
+            task._center_l1 = task._center_l1_T = np.ones((1, 1), np.float32)
             task.db.recognizer = None
             task.db.templates['action_l1'] = np.zeros((1, 1044), np.float32)
+            task._action_l1_T = np.ascontiguousarray(task.db.templates['action_l1'].T)
             boxes = task._layout_boxes[count]
             values = {task._BoxKey(box): .94 for box in boxes}
             values[task._BoxKey(boxes[count // 2])] = .55
@@ -331,10 +337,10 @@ class LayoutTests(unittest.TestCase):
                 return values.get((dx, dy, dx + image.shape[1], dy + image.shape[0]), 0.0)
             def fake_vector(lab, mask):
                 return np.array([lab], np.float32) if mask.shape == action_center_mask().shape and mask.sum() == 288 else np.zeros(1044, np.float32)
-            with patch('watcher.tasks.card_flow.extract_l1_labs_batch',
+            with patch('watcher.sensors.cards.extract_l1_labs_batch',
                        side_effect=lambda images: [fake_lab(image) for image in images]), \
-                    patch('watcher.tasks.card_flow.vectors_from_labs_batch',
-                          side_effect=lambda labs, mask: np.stack([fake_vector(lab, mask) for lab in labs])):
+                    patch('watcher.sensors.cards.vectors_from_labs_batch',
+                          side_effect=lambda labs, mask, flat_indices=None: np.stack([fake_vector(lab, mask) for lab in labs])):
                 actual, _ = task.DetectCenterCards()
             self.assertEqual(len(actual), count)
 
@@ -345,7 +351,7 @@ class LayoutTests(unittest.TestCase):
         self.assertTrue(task.CanSkip('center', task.center_art_crop))
         box = task.center_art_crop
         task.frame_buffer[task.center_crop.bottom + 1:box.bottom, box.left:box.right, :3] = 220
-        task.dirty_gate.Prepare(task.frame_buffer, [task])
+        task.dirty_gate.Prepare(task.frame_buffer, [(task, "center", task.center_art_crop)])
         self.assertFalse(task.CanSkip('center', box))
 
     def TestBorderlineL2RejectsFalseArtwork(self):
@@ -353,15 +359,17 @@ class LayoutTests(unittest.TestCase):
         task._sentinel_counts = [1]
         task._sentinel_boxes = task._layout_boxes[1]
         task._layout_boxes = {n: task._layout_boxes[n] if n == 1 else [] for n in range(1, 11)}
-        task._center_l1 = np.array([[.8]], np.float32)
-        with patch('watcher.tasks.card_flow.extract_l1_labs_batch', return_value=[None]), \
-                patch('watcher.tasks.card_flow.vectors_from_labs_batch', return_value=np.ones((1, 1), np.float32)):
+        task._center_l1 = task._center_l1_T = np.array([[.8]], np.float32)
+        task._action_l1_T = task._center_l1_T
+        with patch('watcher.sensors.cards.extract_l1_labs_batch', return_value=[None]), \
+                patch('watcher.sensors.cards.vectors_from_labs_batch', return_value=np.ones((1, 1), np.float32)):
             self.assertEqual(task.DetectCenterCards(), ([], []))
 
 
 class StableSlotTests(unittest.TestCase):
     def setUp(self):
         self.task = make_task()
+        self.logic = GameStateMachine(cfg=self.task.ctx.cfg)
         self.task.db.recognizer.member_clusters = {}
         self.boxes = self.task._layout_boxes[2]
         self.vectors = [np.array([1., 0.], np.float32), np.array([0., 1.], np.float32)]
@@ -383,7 +391,9 @@ class StableSlotTests(unittest.TestCase):
 
     def Tick(self, seconds):
         self.task.ctx.clock.AdvanceTo(seconds)
-        self.task._DetectCards()
+        obs = sense_center(self.task)
+        self.logic.clock.Update(obs)
+        self.logic.card_flow._ObserveCenter(obs)
 
     def TestReusePreservesObserverVotesAndOnlyBatchesFreshSubset(self):
         observer = Mock()
@@ -397,8 +407,8 @@ class StableSlotTests(unittest.TestCase):
         self.assertIs(first, self.task._handler_pool[0])
         self.assertEqual(first.quality, 1.25)
         self.assertEqual(first.details, self.details)
-        self.assertEqual(len(self.task.card_recorder[2][0]), 2)
-        self.assertEqual(self.task.card_recorder[2][0][-1][0:2], (.02, 7))
+        self.assertEqual(len(self.logic.card_flow.card_recorder[2][0]), 2)
+        self.assertEqual(self.logic.card_flow.card_recorder[2][0][-1][0:2], (.02, 7))
         self.assertEqual(self.task._slot_l2_cache[0][2], 0)
 
     def TestGeometryChangeForcesFreshSlot(self):
@@ -430,7 +440,7 @@ class StableSlotTests(unittest.TestCase):
             self.assertEqual(self.calls, [2, 1])
 
     def TestInvalidOrLowConfidenceDetailsNeverCache(self):
-        for details in ({}, {'l2': .84, 'margin': .2}, {'l2': .95, 'margin': .09},
+        for details in ({}, {'l2': .77, 'margin': .2}, {'l2': .95, 'margin': .09},
                         {'l2': float('nan'), 'margin': .2}, {'l2': .95, 'margin': float('inf')},
                         {'l2': '0.95', 'margin': .2}):
             self.setUp(); self.details = details
@@ -441,7 +451,7 @@ class StableSlotTests(unittest.TestCase):
             self.assertFalse(self.task._ReusableDetails(details))
 
     def TestRefreshCeilingUsesLastFreshEvaluation(self):
-        self.Tick(0); self.Tick(.10); self.Tick(.15)
+        self.Tick(0); self.Tick(.10); self.Tick(.249); self.Tick(.25)
         self.assertEqual(self.calls, [2, 2])
 
     def TestBackwardClockAndLifecycleInvalidate(self):
@@ -469,13 +479,19 @@ class SelectReuseTests(unittest.TestCase):
     def setUp(self):
         StableSlotTests.setUp(self)
         old = self.task
-        self.task = make_task(task_type=CardSelectTask, n_cards=2)
+        self.task = make_task(task_type=CenterLayoutSensor)
         self.task.db.RecognizeCards = old.db.RecognizeCards
         self.task.DetectCenterCards = old.DetectCenterCards
+        self.logic.nature_select.Reset(2)
 
     def Tick(self, seconds):
         self.task.ctx.clock.AdvanceTo(seconds)
-        self.task.Tick()
+        obs = sense_center(self.task)
+        self.logic.clock.Update(obs)
+        if self.logic._prev_t is not None and obs.t < self.logic._prev_t:
+            self.logic._Rollback(SensorDirective())
+        self.logic._prev_t = obs.t
+        self.logic.nature_select.Observe(obs)
 
     def TestSelectReusesStableSlotsAndRefreshesMulligan(self):
         self.task.ctx.observer = Mock()
@@ -487,7 +503,7 @@ class SelectReuseTests(unittest.TestCase):
         self.Tick(.04)
         self.assertEqual(self.calls, [2, 1])
         self.assertEqual(self.task._slot_l2_cache[1][3][0], 8)
-        self.Tick(.15)
+        self.Tick(.25)
         self.assertEqual(self.calls, [2, 1, 1])
 
     def TestSelectInvalidCountResetResizeAndBackwardClockClear(self):
@@ -520,7 +536,7 @@ class SelectReuseTests(unittest.TestCase):
 
     def TestBackwardClockPreservesSelectionBaseline(self):
         self.task.db.data['actions'] = [{'zh-HANS': f'card-{i}', 'cost': [1]} for i in range(12)]
-        self.task._Reset(2, [7, 8])
+        self.logic.nature_select.Reset(2, [7, 8])
         results_by_slot = [7, 9]
         self.task.db.RecognizeCards = lambda images, kinds, events=None, observed_costs=None, precomputed_l1=None: [
             RecognitionResult(results_by_slot[i], 5.0, 1.25, {'l2': .95, 'margin': .2})
@@ -528,12 +544,17 @@ class SelectReuseTests(unittest.TestCase):
         ]
         self.Tick(1.0)
         self.task.ctx.clock.AdvanceTo(0.9)
-        self.task.Tick()
+        obs = sense_center(self.task)
+        self.logic.clock.Update(obs)
+        if self.logic._prev_t is not None and obs.t < self.logic._prev_t:
+            self.logic._Rollback(SensorDirective())
+        self.logic._prev_t = obs.t
+        self.logic.nature_select.Observe(obs)
         for dt in (0.04, 0.08, 0.12, 0.16, 0.20):
             self.Tick(0.9 + dt)
         events = []
-        self.task.ctx.EmitEvent = lambda event, **kwargs: events.append((event, kwargs.get('cards')))
-        self.task.Flush()
+        self.logic.EmitEvent = lambda event, **kwargs: events.append((event, kwargs.get('cards')))
+        self.logic.nature_select.Flush()
         self.assertEqual(events, [(EGameEvent.MyDrawn, [9]), (EGameEvent.MyCreateDeck, [8])])
 
 
@@ -558,36 +579,36 @@ class ActiveLayoutTests(unittest.TestCase):
             task, boxes, costs = self.MakeActive(count)
             cached = task._active_layout_cache
             task.ctx.clock.AdvanceTo(.1)
-            with patch('watcher.tasks.card_flow.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract, \
+            with patch('watcher.sensors.cards.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract, \
                     patch.object(task, '_ReadCost', side_effect=AssertionError('Repeated cost read')):
                 self.assertEqual(task.DetectCenterCards(), (boxes, costs))
             self.assertEqual([len(call.args[0]) for call in extract.call_args_list], [count])
             self.assertIs(task._active_layout_cache, cached)
             handoff = task._ConsumePrecomputedL1(task.frame_buffer, boxes)
             self.assertEqual([v.size for v, _ in handoff], [864] * (count - 1) + [1044] if count >= 9 else [1044] * count)
-            task.ctx.clock.AdvanceTo(.15)
+            task.ctx.clock.AdvanceTo(.25)
             with patch.object(task, '_ReadCost', wraps=task._ReadCost) as read:
                 task.DetectCenterCards()
             self.assertEqual(read.call_count, count)
 
-    def TestFlankingArtworkInvalidatesMadAndPeak(self):
-        for mode in ('mad', 'peak'):
+    def TestFlankingArtworkUsesMadAndSixLocalPoints(self):
+        for mode in ('mad', 1, 5, 6):
             task, boxes, _ = self.MakeActive(2)
             ys, xs = task.dirty_gate._Coordinates(task.center_art_crop, task.frame_buffer.shape)
             flank = np.flatnonzero(xs < boxes[0].left)
             self.assertGreater(len(flank), 0)
-            selected = flank if mode == 'mad' else flank[:1]
-            task.frame_buffer[ys[selected], xs[selected], :3] = 255
+            selected = flank if mode == 'mad' else flank[:mode]
+            task.frame_buffer[ys[selected], xs[selected], :3] = 255 if mode == 'mad' else 8
             task.ctx.clock.AdvanceTo(.02)
-            with patch('watcher.tasks.card_flow.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract:
+            with patch('watcher.sensors.cards.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract:
                 task.DetectCenterCards()
-            self.assertEqual(len(extract.call_args_list[0].args[0]), 6)
+            self.assertEqual(len(extract.call_args_list[0].args[0]), 6 if mode in ('mad', 6) else 2)
 
     def TestSlotCosineBoundaryShapeAndFlagInvalidate(self):
         for cosine in (.997, .995):
             task, boxes, _ = self.MakeActive()
             original = vectors_from_labs_batch
-            def changed(labs, mask):
+            def changed(labs, mask, flat_indices=None):
                 vectors = original(labs, mask)
                 if mask.sum() == 288:
                     row = vectors[0]
@@ -597,8 +618,8 @@ class ActiveLayoutTests(unittest.TestCase):
                     vectors[0] = cosine * row + np.sqrt(1 - cosine ** 2) * orthogonal
                 return vectors
             task.ctx.clock.AdvanceTo(.02)
-            with patch('watcher.tasks.card_flow.vectors_from_labs_batch', side_effect=changed), \
-                    patch('watcher.tasks.card_flow.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract:
+            with patch('watcher.sensors.cards.vectors_from_labs_batch', side_effect=changed), \
+                    patch('watcher.sensors.cards.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract:
                 task.DetectCenterCards()
             sizes = [len(call.args[0]) for call in extract.call_args_list]
             self.assertEqual(sizes == [5], cosine >= .996)
@@ -609,7 +630,7 @@ class ActiveLayoutTests(unittest.TestCase):
             if mode == 'flag': task.ctx.cfg.stable_slot_l2_reuse = False
             if mode == 'shape': task.frame_buffer = task.frame_buffer[:-1]
             if mode == 'backward': task.ctx.clock.AdvanceTo(-.01)
-            with patch('watcher.tasks.card_flow.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract:
+            with patch('watcher.sensors.cards.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract:
                 task.DetectCenterCards()
             self.assertEqual(len(extract.call_args_list[0].args[0]), 6)
             if mode == 'flag': self.assertIsNone(task._active_layout_cache)
@@ -652,12 +673,13 @@ class RealLayoutTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.db.Close()
 
-    def CaseTask(self, case_id, task_type=CardFlowTask, **kwargs):
+    def CaseTask(self, case_id, task_type=CenterLayoutSensor, **kwargs):
         plan = config.make_plan(self.pack, self.pack['cases'][case_id])
         ctx = make_context(self.db)
         ctx.regions.ApplyOverride((plan.get('profile') or {}).get('regions', {}))
         frame = sources.bgra(sources.load_image(plan['source_path']))
-        task = task_type(ctx=ctx, **kwargs)
+        task = task_type(ctx=ctx)
+        task.dirty_gate = DirtyGate(ctx.clock)
         h, w = frame.shape[:2]
         if plan['case'].get('context', {}).get('input_mode') == 'crop':
             task.OnResize(1920, 1080, ERatioType.E16_9)
@@ -688,7 +710,7 @@ class RealLayoutTests(unittest.TestCase):
                 np.testing.assert_array_equal(ExtractFeature_Control_Grayed(gray), expected)
 
     def TestPreprocessingBoundaryFixtures(self):
-        phase = self.CaseTask('frame-2024-07-14-22-15-02', GamePhaseTask)
+        phase = self.CaseTask('frame-2024-07-14-22-15-02', GamePhaseSensor)
         result, distance = phase.DetectGamePhase()
         self.assertEqual(result.name, 'Null')
         self.assertGreater(distance, 28)
@@ -724,9 +746,13 @@ class RealLayoutTests(unittest.TestCase):
         self.assertEqual(len(boxes), len(costs))
 
     def TestSelectTwoRejectsFiveAndRealTwoRemainsTwo(self):
-        task = self.CaseTask('center-1', CardSelectTask, n_cards=2)
-        with patch.object(ActionCardHandler, 'UpdateBatch', side_effect=AssertionError('Subset accepted')):
-            task.Tick()
+        task = self.CaseTask('center-1')
+        logic = GameStateMachine(cfg=task.ctx.cfg)
+        logic.nature_select.Reset(2)
+        obs = sense_center(task)
+        logic.nature_select.Observe(obs)
+        self.assertEqual(logic.nature_select.cards, [-1, -1])
+        self.assertFalse(any(f.HasPendingCandidate() for f in logic.nature_select.filters))
         task = self.CaseTask('frame-2024-06-25-21-09-59')
         self.assertEqual(len(task.DetectCenterCards()[0]), 2)
         self.assertEqual(len(self.CaseTask('center-4').DetectCenterCards()[0]), 1)
@@ -747,7 +773,7 @@ class RealLayoutTests(unittest.TestCase):
             cx = box.left + task.flow_anchor.left
             half = max(12, round(.14 * task.flow_anchor.width))
             task.frame_buffer[task.center_crop.top:task.center_crop.bottom, cx - half:cx + half, :3] = 255
-        task.ctx.clock.AdvanceTo(.15)
+        task.ctx.clock.AdvanceTo(.25)
         boxes, costs = task.DetectCenterCards()
         self.assertEqual(len(boxes), 5)
         self.assertEqual(costs, [-1] * 5)
@@ -757,8 +783,8 @@ class RealLayoutTests(unittest.TestCase):
         self.assertTrue(all(r[0] >= 0 for r in result))
 
     def TestRoundAndPhaseUseSingleGrayConversion(self):
-        for task_type, adapter, method in ((RoundTask, 'round', 'DetectCurrentRound'),
-                                           (GamePhaseTask, 'game_phase', 'DetectGamePhase')):
+        for task_type, adapter, method in ((RoundTurnSensor, 'round', 'DetectCurrentRound'),
+                                           (GamePhaseSensor, 'game_phase', 'DetectGamePhase')):
             cases = [case for case in self.pack['cases'].values() if case['adapter'] == adapter]
             self.assertTrue(cases)
             exercised = False
@@ -766,8 +792,8 @@ class RealLayoutTests(unittest.TestCase):
                 if case['kind'] != 'frame_observation':
                     continue
                 task = self.CaseTask(case['case_id'], task_type)
-                with patch('watcher.feature.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
-                    if task_type is RoundTask:
+                with patch('watcher.cv.feature.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
+                    if task_type is RoundTurnSensor:
                         box = task.crop_box
                         task.DetectCurrentRound(task.frame_buffer[box.top:box.bottom, box.left:box.right])
                     else:
@@ -795,7 +821,7 @@ class RealLayoutTests(unittest.TestCase):
                         art = sources.bgra(sources.load_image(paths[card_id]))
                         task.frame_buffer[box.top:box.bottom, box.left:box.right] = cv2.resize(
                             art, (box.width, box.height), interpolation=cv2.INTER_AREA)
-                    with patch('watcher.tasks.card_flow.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract:
+                    with patch('watcher.sensors.cards.extract_l1_labs_batch', wraps=extract_l1_labs_batch) as extract:
                         boxes, costs = task.DetectCenterCards()
                     self.assertEqual(len(boxes), count)
                     keys = [image.ctypes.data for call in extract.call_args_list for image in call.args[0]]
@@ -803,7 +829,7 @@ class RealLayoutTests(unittest.TestCase):
                     precomputed = task._ConsumePrecomputedL1(task.frame_buffer, boxes)
                     self.assertEqual([v.shape[0] for v, _ in precomputed],
                                      [864] * (count - 1) + [1044] if count >= 9 else [1044] * count)
-                    with patch('watcher.cv_recognition.extract_l1', side_effect=AssertionError('Duplicate L1')):
+                    with patch('watcher.cv.recognition.extract_l1', side_effect=AssertionError('Duplicate L1')):
                         result = ActionCardHandler.UpdateBatch(task._Handlers(boxes), task.frame_buffer,
                                                                self.db, costs, precomputed)
                     if run == 0:

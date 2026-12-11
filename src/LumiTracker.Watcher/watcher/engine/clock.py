@@ -45,4 +45,3 @@ def SetClock(perf_counter=None, now=None):
 
 def ResetClock():
     SetClock()
-

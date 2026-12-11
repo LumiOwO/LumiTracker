@@ -19,12 +19,14 @@ os.chdir(REPO)
 import cv2
 import numpy as np
 from pipeline import backend, checks, config, runner, sources
-from watcher import clock, config as live_config, regions
+from watcher.engine import clock as clock
+from watcher import config as live_config
+from watcher.cv import regions as regions
 from watcher.database import Database
 from watcher.enums import EActionCard, ECharacterCard, ECtrlType, ERatioType, ERegionType
-from watcher.feature import ActionCardHandler, CharacterCardHandler, CropBox, CardHandler, ImageHash
-from watcher.feature import ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit
-from watcher.cv_recognition import CardRecognizer, RecognitionResult, descriptor_metadata, extract_l1, extract_l2
+from watcher.cv.feature import ActionCardHandler, CharacterCardHandler, CropBox, CardHandler, ImageHash
+from watcher.cv.feature import ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit
+from watcher.cv.recognition import CardRecognizer, RecognitionResult, descriptor_metadata, extract_l1, extract_l2
 from watcher.engine.frame_manager import FrameManager
 
 
@@ -48,7 +50,8 @@ def fake_database():
     db.SearchByFeature = lambda *args: ([0, 1, 2, 3], [99, 100, 100, 100])
     db.templates = {"action_l1": np.zeros((EActionCard.NumActions.value, 1044), np.float32),
                     "action_l2": np.zeros((EActionCard.NumActions.value, 72, 48, 3), np.uint8),
-                    "digits_bits": np.zeros((20, 100), np.uint8)}
+                    "digits_bits": np.zeros((20, 100), np.uint8),
+                    "char_ingame_l1": np.zeros((ECharacterCard.NumCharacters.value, 774), np.float32)}
     db.recognizer = CardRecognizer(db.data, db.templates)
     db.RecognizeCards = lambda images, kinds, events=None, observed_costs=None, precomputed_l1=None: [
         RecognitionResult(-1, 100.0, 0.0, {"reason": "synthetic_negative"}) for _ in images]
@@ -108,7 +111,7 @@ class PipelineTests(unittest.TestCase):
             regions.ResetOverrides()
         self.assertEqual(regions._REGIONS, defaults)
         db = fake_database()
-        with patch("watcher.context.CardDatabase", side_effect=AssertionError("Unexpected database construction")):
+        with patch("watcher.engine.context.CardDatabase", side_effect=AssertionError("Unexpected database construction")):
             self.assertIs(FrameManager(db=db).db, db)
             self.assertIs(FrameManager(db=db).db, db)
         with workspace() as root, patch.multiple(live_config.cfg, DEBUG=True, debug_dir="", database_dir=str(root)):
@@ -271,7 +274,7 @@ class PipelineTests(unittest.TestCase):
             for profile in profiles + profiles[::-1]:
                 with patch.object(cv2, "VideoCapture", side_effect=lambda _: FakeCapture(count=2)):
                     results.append(session.Execute({**plan, "profile": profile}, True))
-                box = managers[-1].task_registry.AllCharacters.tasks[0].crop_box
+                box = managers[-1].sensors.characters.slots[0].crop_box
                 geometry.append((box.left, box.top, box.right, box.bottom))
                 self.assertIs(CardHandler.Update, original)
                 self.assertEqual(regions._REGIONS, defaults)
@@ -370,7 +373,7 @@ class PipelineTests(unittest.TestCase):
                 matrices.setdefault("digits_bits", []).append(ExtractFeature_Digit(digit))
             for name in ("ctrls_bits", "digits_bits"):
                 matrices[name] = np.asarray(matrices[name], dtype=np.uint8)
-            from watcher.text_cv import V2_ARRAYS
+            from watcher.cv.text import V2_ARRAYS
             matrices.update({name: np.zeros(shape, dtype) for name, (dtype, shape) in V2_ARRAYS.items()})
             np.savez(directory / "templates.npz", **matrices)
             data = {"actions": [{}], "characters": [{}], "extras": [0], "ctrls": inline,
@@ -422,7 +425,7 @@ class PipelineTests(unittest.TestCase):
 
     def TestImageAdapters(self):
         db, session = fake_database(), backend.BackendSession()
-        from watcher.text_cv import V2_ARRAYS
+        from watcher.cv.text import V2_ARRAYS
         db.templates.update({name: np.zeros(shape, dtype) for name, (dtype, shape) in V2_ARRAYS.items()})
         frame = np.zeros((360, 640, 3), np.uint8)
         with patch.object(session, "GetDatabase", return_value=(db, (db.data, {}, EActionCard.NumSharables.value))), patch.object(backend, "load_image", return_value=frame):
@@ -440,7 +443,7 @@ class PipelineTests(unittest.TestCase):
         manager = FrameManager(db=db)
         manager.Resize(640, 360)
         frame = np.zeros((360, 640, 4), dtype=np.uint8)
-        for index, child in enumerate(manager.task_registry.AllCharacters.tasks):
+        for index, child in enumerate(manager.sensors.characters.slots):
             box = child.crop_box
             frame[box.top:box.bottom, box.left:box.right] = index + 1
         def recognize(images, kinds, events=None, observed_costs=None):

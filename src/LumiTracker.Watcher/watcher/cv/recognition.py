@@ -77,7 +77,7 @@ def _image_and_bounds(image, kind):
     right, bottom = round(x1 * width), round(y1 * height)
     if right <= left or bottom <= top:
         return None, None
-    return image[:, :, :3], (left, top, right, bottom)
+    return (image[:, :, :3] if image.shape[2] > 4 else image), (left, top, right, bottom)
 
 
 def extract_l1_lab(image, kind="action"):
@@ -88,7 +88,7 @@ def extract_l1_lab(image, kind="action"):
     roi = image[top:bottom, left:right]
     sy, sx = max(1, roi.shape[0] // 48), max(1, roi.shape[1] // 32)
     bgr = cv2.resize(roi[::sy, ::sx], L1_SIZE, interpolation=cv2.INTER_AREA)
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    return cv2.cvtColor(bgr[:, :, :3], cv2.COLOR_BGR2LAB)
 
 
 def extract_l1_labs_batch(images, kind="action"):
@@ -101,36 +101,46 @@ def extract_l1_labs_batch(images, kind="action"):
         left, top, right, bottom = bounds
         roi = image[top:bottom, left:right]
         sy, sx = max(1, roi.shape[0] // 48), max(1, roi.shape[1] // 32)
-        bgrs.append(cv2.resize(roi[::sy, ::sx], L1_SIZE, interpolation=cv2.INTER_AREA))
+        bgrs.append(cv2.resize(roi[::sy, ::sx], L1_SIZE, interpolation=cv2.INTER_AREA)[:, :, :3])
         indices.append(index)
     if bgrs:
         tiles = cv2.cvtColor(np.concatenate(bgrs, axis=0), cv2.COLOR_BGR2LAB)
         tiles = tiles.reshape(len(bgrs), L1_SIZE[1], L1_SIZE[0], 3)
+        if len(bgrs) == len(images):
+            return tiles
         for index, lab in zip(indices, tiles):
             labs[index] = lab
     return labs
 
 
-def vectors_from_labs_batch(labs, mask):
-    count = int(mask.sum())
+def vectors_from_labs_batch(labs, mask, flat_indices=None):
+    flat_indices = np.flatnonzero(mask) if flat_indices is None else flat_indices
+    count = len(flat_indices)
     result = np.zeros((len(labs), count * 3), dtype=np.float32)
-    indices = [i for i, lab in enumerate(labs) if lab is not None]
-    if not indices:
+    indices = None if isinstance(labs, np.ndarray) else [i for i, lab in enumerate(labs) if lab is not None]
+    if not len(labs) or indices == []:
         return result
-    pixels = np.stack([labs[i] for i in indices])[:, mask].astype(np.float32)
-    luminance = pixels[:, :, 0]
-    luminance = luminance - luminance.mean(axis=1, keepdims=True)
+    tiles = labs if indices is None else np.stack([labs[i] for i in indices])
+    pixels = tiles.reshape(len(tiles), -1, 3)[:, flat_indices].astype(np.float32)
+    vectors = result if indices is None else np.empty((len(indices), count * 3), np.float32)
+    luminance = vectors[:, :count]
+    luminance[:] = pixels[:, :, 0]
+    luminance -= luminance.sum(axis=1, keepdims=True) * (1.0 / count)
     luminance_norm = np.sqrt(np.einsum("ij,ij->i", luminance, luminance))
     luminance /= luminance_norm[:, None] + 1e-4
     luminance[luminance_norm <= 1e-2] = 0
-    chroma = (pixels[:, :, 1:] - 128.0).reshape(len(indices), -1)
+    luminance *= math.sqrt(0.60)
+    chroma = vectors[:, count:]
+    chroma[:] = pixels[:, :, 1:].reshape(len(tiles), -1)
+    chroma -= 128.0
     chroma /= np.sqrt(np.einsum("ij,ij->i", chroma, chroma))[:, None] + 80.0
-    vectors = np.concatenate((math.sqrt(0.60) * luminance, math.sqrt(0.40) * chroma), axis=1)
+    chroma *= math.sqrt(0.40)
     norms = np.sqrt(np.einsum("ij,ij->i", vectors, vectors))
     valid = np.isfinite(norms) & (norms >= 1e-3)
     vectors /= np.where(valid, norms, 1.0)[:, None]
     vectors[~valid] = 0
-    result[indices] = vectors
+    if indices is not None:
+        result[indices] = vectors
     return result
 
 
@@ -168,7 +178,7 @@ def extract_l2(image, kind="action"):
         return np.zeros((L2_SIZE[1], L2_SIZE[0], 3), dtype=np.uint8)
     left, top, right, bottom = bounds
     bgr = cv2.resize(image[top:bottom, left:right], L2_SIZE, interpolation=cv2.INTER_AREA)
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    return cv2.cvtColor(bgr[:, :, :3], cv2.COLOR_BGR2LAB)
 
 
 def extract_search(image, kind="action"):
@@ -187,7 +197,7 @@ def extract_search(image, kind="action"):
                                  max(-x0, 0), max(x1 - width, 0), cv2.BORDER_REPLICATE)
     bgr = cv2.resize(roi, (L2_SIZE[0] + 2 * SHIFT_RADIUS, L2_SIZE[1] + 2 * SHIFT_RADIUS),
                      interpolation=cv2.INTER_AREA)
-    return cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
+    return cv2.cvtColor(bgr[:, :, :3], cv2.COLOR_BGR2LAB)
 
 
 def _similarity(query, template):
@@ -235,21 +245,56 @@ def _alignment_mask(kind):
     return mask
 
 
+@lru_cache(maxsize=None)
+def _shift_rows(kind):
+    return _shift_rows_for_mask(_alignment_mask(kind))
+
+
+def _shift_rows_for_mask(align_mask):
+    ys, xs = np.nonzero(align_mask)
+    width = L2_SIZE[0] + 2 * SHIFT_RADIUS
+    shifts_y, shifts_x = np.mgrid[:2 * SHIFT_RADIUS + 1, :2 * SHIFT_RADIUS + 1]
+    return ((ys[None, :] + shifts_y.reshape(-1, 1)) * width
+            + xs[None, :] + shifts_x.reshape(-1, 1)).astype(np.intp)
+
+
+@lru_cache(maxsize=16)
+def _scaled_mask(scale):
+    transform = cv2.getRotationMatrix2D((L2_SIZE[0] / 2, L2_SIZE[1] / 2), 0, scale)
+    valid = cv2.erode(safe_mask("action").astype(np.uint8), np.ones((3, 3), np.uint8),
+                      borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    mask = cv2.warpAffine(valid, transform, L2_SIZE,
+                          flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) != 0
+    align_mask = cv2.erode((mask & safe_mask("action")).astype(np.uint8), np.ones((9, 9), np.uint8),
+                           borderType=cv2.BORDER_CONSTANT, borderValue=0)
+    mask.setflags(write=False)
+    align_mask.setflags(write=False)
+    return mask, align_mask
+
+
 class PreparedTemplate:
-    def __init__(self, template, kind, template_mask=None):
+    def __init__(self, template, kind, template_mask=None, align_mask=None):
         self.kind = kind
         self.mask = safe_mask(kind) if template_mask is None else template_mask
-        self.align_mask = _alignment_mask(kind) if template_mask is None else cv2.erode(
-            (self.mask & safe_mask(kind)).astype(np.uint8), np.ones((9, 9), np.uint8),
-            borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        if align_mask is not None:
+            self.align_mask = align_mask
+        elif template_mask is None:
+            self.align_mask = _alignment_mask(kind)
+        else:
+            self.align_mask = cv2.erode(
+                (self.mask & safe_mask(kind)).astype(np.uint8), np.ones((9, 9), np.uint8),
+                borderType=cv2.BORDER_CONSTANT, borderValue=0)
+        self.shift_rows = None
         self.luminance = np.ascontiguousarray(template[:, :, 0], dtype=np.float32)
         self.nonflat = np.std(self.luminance[self.align_mask != 0]) >= 2.0
         self.align_weights = self.align_mask.astype(np.float32)
         self.align_count = max(float(self.align_weights.sum()), 1.0)
         centered = (self.luminance - (self.luminance * self.align_weights).sum() / self.align_count) * self.align_weights
         self.align_template = centered / max(float(np.linalg.norm(centered)), 1e-6)
+        self.align_vec = np.ascontiguousarray(self.align_template[self.align_mask != 0], dtype=np.float32)
         self.blocks = template.reshape(6, 12, 4, 12, 3).transpose(0, 2, 1, 3, 4).reshape(24, 144, 3).astype(np.float32)
         self.statistics = {}
+        self.statistics_flat = {}
 
     def Statistics(self, dx, dy):
         key = (dx, dy)
@@ -262,11 +307,24 @@ class PreparedTemplate:
             tl = self.blocks[:, :, 0]
             tl = (tl - (tl * valid).sum(axis=1)[:, None] / safe_counts[:, None]) * valid
             ta = (self.blocks[:, :, 1:] - 128.0) * valid[:, :, None]
-            if len(self.statistics) >= 4:
-                self.statistics.pop(next(iter(self.statistics)))
+            if len(self.statistics) >= 9:
+                oldest = next(iter(self.statistics))
+                self.statistics.pop(oldest)
+                self.statistics_flat.pop(oldest, None)
             self.statistics[key] = (valid, counts >= 72, safe_counts, tl,
                                      (tl * tl).sum(axis=1), ta, (ta * ta).sum(axis=(1, 2)))
-        return self.statistics[key]
+        value = self.statistics.pop(key)
+        self.statistics[key] = value
+        return value
+
+    def StatisticsFlat(self, dx, dy):
+        key = (dx, dy)
+        cached = self.statistics_flat.get(key)
+        if cached is not None:
+            return cached
+        valid, usable, counts, tl, tl_energy, ta, ta_energy = self.Statistics(dx, dy)
+        self.statistics_flat[key] = (valid, usable, counts, tl, tl_energy, ta.reshape(24, 288), ta_energy)
+        return self.statistics_flat[key]
 
 
 @lru_cache(maxsize=None)
@@ -278,15 +336,15 @@ def _query_mask(kind, dx, dy):
     return mask
 
 
-def score_l2(search_lab, template_lab, kind="action", template_mask=None, prepared=None, alignment_cache=None):
+def _align_l2(search_lab, template_lab, kind="action", template_mask=None, prepared=None, alignment_cache=None):
     if search_lab is None or not np.isfinite(search_lab).all() or not np.isfinite(template_lab).all():
-        return -1.0, None, (0, 0)
+        return None, (0, 0), prepared
     height, width = template_lab.shape[:2]
     if search_lab.shape[0] < height or search_lab.shape[1] < width:
-        return -1.0, None, (0, 0)
+        return None, (0, 0), prepared
     prepared = PreparedTemplate(template_lab, kind, template_mask) if prepared is None else prepared
     if not prepared.nonflat:
-        return -1.0, None, (0, 0)
+        return None, (0, 0), prepared
     alignment_cache = {} if alignment_cache is None else alignment_cache
     key = id(prepared.align_mask)
     if key not in alignment_cache:
@@ -301,10 +359,18 @@ def score_l2(search_lab, template_lab, kind="action", template_mask=None, prepar
     scores = np.where(np.isfinite(scores), scores, -1.0)
     y, x = np.unravel_index(int(np.argmax(scores)), scores.shape)
     if scores[y, x] <= -1.0:
-        return -1.0, None, (0, 0)
+        return None, (0, 0), prepared
     aligned = search_lab[y:y + height, x:x + width]
     offset_x = x - (search_lab.shape[1] - width) // 2
     offset_y = y - (search_lab.shape[0] - height) // 2
+    return aligned, (int(offset_x), int(offset_y)), prepared
+
+
+def score_l2(search_lab, template_lab, kind="action", template_mask=None, prepared=None, alignment_cache=None):
+    aligned, (offset_x, offset_y), prepared = _align_l2(
+        search_lab, template_lab, kind, template_mask, prepared, alignment_cache)
+    if aligned is None:
+        return -1.0, None, (0, 0)
     valid, usable, safe_counts, tl, tl_energy, ta, ta_energy = prepared.Statistics(int(offset_x), int(offset_y))
     if not np.any(usable):
         return -1.0, aligned, (int(offset_x), int(offset_y))
@@ -322,6 +388,83 @@ def score_l2(search_lab, template_lab, kind="action", template_mask=None, prepar
     return score, aligned, (int(offset_x), int(offset_y))
 
 
+def score_l2_batch(search_lab, templates, kind="action", masks=None, prepared=None, alignment_cache=None):
+    """Batch shared-mask alignment and reuse query planes across candidates."""
+    count = len(templates)
+    masks = [None] * count if masks is None else masks
+    prepared = [None] * count if prepared is None else prepared
+    alignment_cache = {} if alignment_cache is None else alignment_cache
+    standard = (search_lab is not None and search_lab.shape == (80, 56, 3)
+                and (search_lab.dtype == np.uint8 or np.isfinite(search_lab).all()))
+    if search_lab is not None and "search_planes" not in alignment_cache:
+        sl_f = search_lab[:, :, 0].astype(np.float32)
+        sab_f = search_lab[:, :, 1:].astype(np.float32) - 128.0
+        alignment_cache["search_planes"] = (sl_f, sab_f,
+                                             sab_f[:, :, 0] ** 2 + sab_f[:, :, 1] ** 2)
+    aligned = [None] * count
+    groups = {}
+    for i, (template, mask, cached) in enumerate(zip(templates, masks, prepared)):
+        p = PreparedTemplate(template, kind, mask) if cached is None else cached
+        if standard and p.nonflat and (template.dtype == np.uint8 or np.isfinite(template).all()):
+            groups.setdefault(id(p.align_mask), []).append((i, p))
+        else:
+            aligned[i] = _align_l2(search_lab, template, kind, mask, p, alignment_cache)
+    for mask_id, entries in groups.items():
+        key = ("batch_align", mask_id, search_lab.shape[:2])
+        if key not in alignment_cache:
+            p = entries[0][1]
+            if p.shift_rows is None:
+                p.shift_rows = (_shift_rows(kind) if p.align_mask is _alignment_mask(kind) else
+                                _shift_rows_for_mask(p.align_mask))
+            windows = alignment_cache["search_planes"][0].ravel()[p.shift_rows]
+            sums = windows.sum(axis=1, dtype=np.float64)
+            sq_sums = np.einsum("ij,ij->i", windows, windows, dtype=np.float64)
+            norms = np.sqrt(np.maximum(sq_sums - sums * sums / windows.shape[1], 0.0)).astype(np.float32)
+            inv_norms = np.divide(1.0, norms, out=np.zeros_like(norms), where=norms > 0)
+            alignment_cache[key] = windows, norms, inv_norms
+        windows, norms, inv_norms = alignment_cache[key]
+        tpl_mat = np.stack([p.align_vec for _, p in entries])
+        scores = (windows @ tpl_mat.T) * inv_norms[:, None]
+        scores[norms <= 0] = -1.0
+        scores[~np.isfinite(scores)] = -1.0
+        for column, (i, p) in enumerate(entries):
+            best = int(np.argmax(scores[:, column]))
+            y, x = divmod(best, 2 * SHIFT_RADIUS + 1)
+            aligned[i] = ((search_lab[y:y + 72, x:x + 48], (x - SHIFT_RADIUS, y - SHIFT_RADIUS), p)
+                          if scores[best, column] > -1.0 else (None, (0, 0), p))
+    results = []
+    blocks_by_offset = {}
+    for image, (dx, dy), p in aligned:
+        if image is None:
+            results.append((-1.0, None, (0, 0)))
+            continue
+        rx = dx + (search_lab.shape[1] - 48) // 2
+        ry = dy + (search_lab.shape[0] - 72) // 2
+        if (rx, ry) not in blocks_by_offset:
+            blocks = []
+            for plane in alignment_cache["search_planes"]:
+                crop = plane[ry:ry + 72, rx:rx + 48]
+                if plane.ndim == 3:
+                    blocks.append(crop.reshape(6, 12, 4, 12, 2).transpose(0, 2, 1, 3, 4).reshape(24, 288))
+                else:
+                    blocks.append(crop.reshape(6, 12, 4, 12).transpose(0, 2, 1, 3).reshape(24, 144))
+            blocks_by_offset[rx, ry] = blocks
+        ql, qab, qab2 = blocks_by_offset[rx, ry]
+        valid, usable, sc, tl, tl_e, ta_288, ta_e = p.StatisticsFlat(dx, dy)
+        qm = np.einsum("ij,ij->i", ql, valid) / sc
+        ql_c = (ql - qm[:, None]) * valid
+        ql_e = np.einsum("ij,ij->i", ql_c, ql_c)
+        nonflat = (ql_e >= 4.0 * sc) & (tl_e >= 4.0 * sc)
+        lum = np.divide(np.einsum("ij,ij->i", ql_c, tl), np.sqrt(ql_e * tl_e),
+                        out=np.zeros(24, np.float32), where=nonflat)
+        qa_e = np.einsum("ij,ij->i", qab2, valid)
+        chr_s = np.einsum("ij,ij->i", qab, ta_288) / (np.sqrt(qa_e * ta_e) + 80.0)
+        block_scores = np.sort(np.clip(0.60 * lum + 0.40 * chr_s, -1.0, 1.0)[usable])
+        score = float(block_scores[len(block_scores) // 4:].mean()) if len(block_scores) else -1.0
+        results.append((score, image, (dx, dy)))
+    return results
+
+
 @dataclass(frozen=True)
 class RecognitionResult:
     card_id: int
@@ -332,14 +475,21 @@ class RecognitionResult:
 
 class CardRecognizer:
     def __init__(self, data, templates, config=None):
+        cv2.cvtColor(np.zeros((1, 1, 3), np.uint8), cv2.COLOR_BGR2LAB)
         self.data = data
         self.templates = templates
+        self.templates_l1_T = {kind: np.ascontiguousarray(templates[kind + "_l1"].T)
+                               for kind in ("action", "char", "char_ingame") if kind + "_l1" in templates}
+        self.l1_mask_indices = {kind: np.flatnonzero(safe_mask(kind, L1_SIZE))
+                                for kind in self.templates_l1_T}
         count = len(data["actions"])
         mask = action_center_mask()
         self.action_center_l1 = np.asarray([
             vector_from_lab(cv2.resize(lab, L1_SIZE, interpolation=cv2.INTER_AREA), mask)
             for lab in templates["action_l2"][:count]
         ], dtype=np.float32).reshape(count, int(mask.sum()) * 3)
+        self.action_center_l1_T = np.ascontiguousarray(self.action_center_l1.T)
+        self.action_center_mask_indices = np.flatnonzero(mask)
         self.l1_gate = getattr(config, "cv_l1_gate", 0.50)
         self.action_l1_gate = getattr(config, "cv_l1_gate", 0.62)
         self.l2_threshold = getattr(config, "cv_l2_threshold", 0.72)
@@ -379,7 +529,7 @@ class CardRecognizer:
             raise ValueError("Precomputed descriptors must align with images")
         results = [RecognitionResult(-1, 100.0, 0.0, {"reason": "zero_energy"}) for _ in images]
         for kind in dict.fromkeys(kinds):
-            indices, vectors = [], []
+            indices = []
             rows = {}
             for index, image in enumerate(images):
                 if kinds[index] != kind:
@@ -395,14 +545,15 @@ class CardRecognizer:
                             and np.isfinite(sims).all()):
                         rows[index] = sims
                         continue
-                vector = extract_l1(image, kind)
-                if np.isfinite(vector).all() and np.linalg.norm(vector) >= 1e-3:
-                    indices.append(index)
-                    vectors.append(vector)
-            if vectors:
-                matrix = self.templates[kind + "_l1"]
-                similarities = (matrix @ vectors[0])[None, :] if len(vectors) == 1 else np.stack(vectors) @ matrix.T
-                rows.update(zip(indices, similarities))
+                indices.append(index)
+            if indices:
+                labs = extract_l1_labs_batch([images[i] for i in indices], kind)
+                vectors = vectors_from_labs_batch(labs, safe_mask(kind, L1_SIZE), self.l1_mask_indices[kind])
+                valid = np.isfinite(vectors).all(axis=1) & (np.linalg.norm(vectors, axis=1) >= 1e-3)
+                selected = [i for i, keep in zip(indices, valid) if keep]
+                if selected:
+                    similarities = vectors[valid] @ self.templates_l1_T[kind]
+                    rows.update(zip(selected, similarities))
             for index, similarities_row in rows.items():
                 results[index] = self._Recognize(images[index], kind, similarities_row,
                                                  events[index], observed_costs[index])
@@ -422,10 +573,7 @@ class CardRecognizer:
             transform = cv2.getRotationMatrix2D((L2_SIZE[0] / 2, L2_SIZE[1] / 2), 0, scale)
             template = cv2.warpAffine(self.templates["action_l2"][index], transform, L2_SIZE,
                                       flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
-            valid = cv2.erode(safe_mask("action").astype(np.uint8), np.ones((3, 3), np.uint8),
-                              borderType=cv2.BORDER_CONSTANT, borderValue=0)
-            mask = cv2.warpAffine(valid, transform, L2_SIZE,
-                                  flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT) != 0
+            mask, _ = _scaled_mask(scale)
             self.scaled_templates[key] = (template, mask)
         return self.scaled_templates[key]
 
@@ -436,13 +584,28 @@ class CardRecognizer:
         l2_threshold = self.char_ingame_l2_threshold if kind == "char_ingame" else self.l2_threshold
         margin_min = self.char_ingame_margin if kind == "char_ingame" else self.margin_min
         details = {"l1": -1.0, "l2": -1.0, "margin": 0.0, "scale": scale, "candidates": []}
+        partial = len(similarities) > 24
+        if partial:
+            k = min(24, len(similarities))
+            top = np.argpartition(-similarities, k - 1)[:k]
+            boundary = np.min(similarities[top])
+            partial = np.count_nonzero(similarities >= boundary) == k
+            if partial:
+                order = top[np.lexsort((top, -similarities[top]))]
+        if not partial:
+            order = np.argsort(-similarities, kind="stable")
         candidates = {}
-        for index in np.argsort(-similarities, kind="stable"):
-            canonical = self._CanonicalId(int(index), kind, event)
-            if canonical >= 0 and canonical not in candidates:
-                candidates[canonical] = int(index)
-                if len(candidates) == 5:
-                    break
+        while True:
+            for index in order:
+                canonical = self._CanonicalId(int(index), kind, event)
+                if canonical >= 0 and canonical not in candidates:
+                    candidates[canonical] = int(index)
+                    if len(candidates) == 5:
+                        break
+            if len(candidates) == 5 or not partial:
+                break
+            order = np.argsort(-similarities, kind="stable")
+            partial = False
         if not candidates:
             return RecognitionResult(-1, 100.0, 0.0, details)
         details["l1"] = float(similarities[next(iter(candidates.values()))])
@@ -450,7 +613,7 @@ class CardRecognizer:
             details["reason"] = "l1_gate"
             return RecognitionResult(-1, 100.0, 0.0, details)
         top_candidates = list(candidates.items())
-        if (kind in ("action", "char") and len(top_candidates) > 2
+        if (kind in ("action", "char", "char_ingame") and len(top_candidates) > 2
                 and details["l1"] >= 0.85
                 and details["l1"] - float(similarities[top_candidates[1][1]]) >= 0.12
                 and top_candidates[0][0] not in self.member_clusters):
@@ -460,19 +623,26 @@ class CardRecognizer:
         evaluated = {}
         alignment_cache = {}
 
-        def evaluate(canonical, index):
-            template, mask = self._ScaledTemplate(index, scale) if scale != 1.0 else (templates[index], None)
-            key = (kind, index, scale)
-            if key not in self.prepared_templates:
-                if len(self.prepared_templates) >= 768:
-                    self.prepared_templates.pop(next(iter(self.prepared_templates)))
-                self.prepared_templates[key] = PreparedTemplate(template, kind, mask)
-            score, aligned, offset = score_l2(search, template, kind, mask, self.prepared_templates[key], alignment_cache)
-            evaluated[canonical] = {"card_id": canonical, "template_id": index, "l2": score,
-                                    "aligned": aligned, "offset": offset, "final": score}
+        def evaluate(pairs):
+            pairs = list(pairs)
+            batch, masks, prepared = [], [], []
+            for canonical, index in pairs:
+                template, mask = self._ScaledTemplate(index, scale) if scale != 1.0 else (templates[index], None)
+                key = (kind, index, scale)
+                if key not in self.prepared_templates:
+                    if len(self.prepared_templates) >= 768:
+                        self.prepared_templates.pop(next(iter(self.prepared_templates)))
+                    align_mask = _scaled_mask(scale)[1] if scale != 1.0 else None
+                    self.prepared_templates[key] = PreparedTemplate(template, kind, mask, align_mask)
+                batch.append(template)
+                masks.append(mask)
+                prepared.append(self.prepared_templates[key])
+            results = score_l2_batch(search, batch, kind, masks, prepared, alignment_cache)
+            for (canonical, index), (score, aligned, offset) in zip(pairs, results):
+                evaluated[canonical] = {"card_id": canonical, "template_id": index, "l2": score,
+                                        "aligned": aligned, "offset": offset, "final": score}
 
-        for canonical, index in candidates.items():
-            evaluate(canonical, index)
+        evaluate(candidates.items())
         ranked = sorted(evaluated.values(), key=lambda item: (-item["l2"], item["card_id"]))
         cluster = self.member_clusters.get(ranked[0]["card_id"]) if kind == "action" else None
         first_margin = ranked[0]["l2"] - ranked[1]["l2"] if len(ranked) > 1 else 1.0
@@ -484,7 +654,7 @@ class CardRecognizer:
             for canonical in cluster["members"]:
                 canonical = int(canonical)
                 if canonical not in evaluated or evaluated[canonical]["template_id"] != canonical:
-                    evaluate(canonical, canonical)
+                    evaluate([(canonical, canonical)])
             for canonical in cluster["members"]:
                 item = evaluated[int(canonical)]
                 template, mask = self._ScaledTemplate(item["template_id"], scale) if scale != 1.0 else (templates[item["template_id"]], safe_mask(kind))

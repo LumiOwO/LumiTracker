@@ -24,24 +24,25 @@ os.chdir(REPO)
 
 import cv2
 import numpy as np
-from watcher import clock, config
+from watcher.engine import clock as clock
+from watcher import config
 from watcher.capture import win32_gdi
 from watcher.capture.bit_blt import BitBlt
 from watcher.capture.synthetic import SyntheticFrameSource
 from watcher.capture.video_file import OpenVideoCapture, VideoFileCapture
 from watcher.capture.windows_capture import WindowsCapture
-from watcher.clock import VirtualClock
-from watcher.context import RuntimeContext
+from watcher.engine.clock import VirtualClock
+from watcher.engine.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
-from watcher.mailbox import FrameMailbox, FramePacket
+from watcher.engine.mailbox import FrameMailbox, FramePacket
 from watcher.main import CapturePipeline
-from watcher.pacer import FramePacer, IPacer, NoOpPacer
+from watcher.engine.pacer import FramePacer, IPacer, NoOpPacer
 from watcher.protocol.command_server import CommandServer
 from watcher.protocol.mailer import ProtocolWriter
 from watcher.protocol.schema import InitConfig, ProtocolError, json_text
 from watcher.protocol.session import SessionController
 from watcher.main import BackendRuntime
-from watcher.threading_utils import BackendThreadHost, BackendThreadSlot
+from watcher.engine.threading_utils import BackendThreadHost, BackendThreadSlot
 from pipeline.test_pipeline import fake_database, workspace
 from test_m5_threading import ControlledSource
 from test_protocol import FakeManager, RecordingStream, SID, command
@@ -101,7 +102,7 @@ class UnifiedRuntimeTests(unittest.TestCase):
             except Exception as exc:
                 errors.append(exc)
         with patch("watcher.main.ProtocolWriter", return_value=writer), \
-                patch("watcher.context.RuntimeContext", side_effect=context), \
+                patch("watcher.engine.context.RuntimeContext", side_effect=context), \
                 patch("watcher.engine.frame_manager.FrameManager", side_effect=manager):
             runner = threading.Thread(target=run)
             runner.start()
@@ -351,7 +352,7 @@ class BackendThreadLifecycleTests(unittest.TestCase):
             description._obj.value = "native caller"
             return 0
 
-        with patch("watcher.threading_utils._kernel32") as native:
+        with patch("watcher.engine.threading_utils._kernel32") as native:
             native.GetCurrentThread.return_value = 123
             native.GetThreadDescription.side_effect = get_description
             with host.BindMainThread():
@@ -786,8 +787,8 @@ class PipelineWorkerLifecycleTests(unittest.TestCase):
 
 class PacingClockTests(unittest.TestCase):
     def TestPacerInterfacesAndBalancedTimerLease(self):
-        with patch("watcher.pacer.winmm.timeBeginPeriod", return_value=0) as begin, \
-                patch("watcher.pacer.winmm.timeEndPeriod", return_value=0) as end:
+        with patch("watcher.engine.pacer.winmm.timeBeginPeriod", return_value=0) as begin, \
+                patch("watcher.engine.pacer.winmm.timeEndPeriod", return_value=0) as end:
             pacer = FramePacer(50)
             self.assertIsInstance(pacer, IPacer)
             self.assertEqual(pacer.frame_interval, .02)
@@ -796,16 +797,16 @@ class PacingClockTests(unittest.TestCase):
             pacer.__del__()
             begin.assert_called_once_with(1)
             end.assert_called_once_with(1)
-        with patch("watcher.pacer.winmm.timeBeginPeriod", return_value=1), \
-                patch("watcher.pacer.winmm.timeEndPeriod") as end:
+        with patch("watcher.engine.pacer.winmm.timeBeginPeriod", return_value=1), \
+                patch("watcher.engine.pacer.winmm.timeEndPeriod") as end:
             pacer = FramePacer(50)
             pacer.Close()
             end.assert_not_called()
 
     def TestNoOpPacerHasNoTimerLeaseOrClockAccess(self):
-        with patch("watcher.pacer.winmm.timeBeginPeriod") as begin, \
-                patch("watcher.pacer.winmm.timeEndPeriod") as end, \
-                patch("watcher.pacer.time.perf_counter", side_effect=AssertionError("Clock access")):
+        with patch("watcher.engine.pacer.winmm.timeBeginPeriod") as begin, \
+                patch("watcher.engine.pacer.winmm.timeEndPeriod") as end, \
+                patch("watcher.engine.pacer.time.perf_counter", side_effect=AssertionError("Clock access")):
             pacer = NoOpPacer()
             self.assertIsInstance(pacer, IPacer)
             self.assertEqual(pacer.frame_interval, 0)
@@ -822,8 +823,8 @@ class PacingClockTests(unittest.TestCase):
         def wait(deadline, stop_event=None):
             waits.append(deadline - now[0])
             now[0] = deadline + .0007
-        with patch("watcher.pacer.time.perf_counter", side_effect=lambda: now[0]), \
-                patch("watcher.pacer.winmm.timeBeginPeriod", return_value=1):
+        with patch("watcher.engine.pacer.time.perf_counter", side_effect=lambda: now[0]), \
+                patch("watcher.engine.pacer.winmm.timeBeginPeriod", return_value=1):
             pacer = FramePacer(50)
             pacer.WaitUntil = wait
             pacer.Pace()
@@ -846,8 +847,8 @@ class PacingClockTests(unittest.TestCase):
         now = [10.0]
         def oversleep(deadline, stop_event=None):
             now[0] = deadline + .08
-        with patch("watcher.pacer.time.perf_counter", side_effect=lambda: now[0]), \
-                patch("watcher.pacer.winmm.timeBeginPeriod", return_value=1):
+        with patch("watcher.engine.pacer.time.perf_counter", side_effect=lambda: now[0]), \
+                patch("watcher.engine.pacer.winmm.timeBeginPeriod", return_value=1):
             pacer = FramePacer(50)
             pacer.Pace()
             now[0] += .006
@@ -877,8 +878,8 @@ class PacingClockTests(unittest.TestCase):
                         waits.append(timeout)
                         now[0] += timeout + .0007
                         return False
-                    with patch("watcher.pacer.time.perf_counter", side_effect=lambda: now[0]), \
-                            patch("watcher.pacer.winmm.timeBeginPeriod", return_value=1), \
+                    with patch("watcher.engine.pacer.time.perf_counter", side_effect=lambda: now[0]), \
+                            patch("watcher.engine.pacer.winmm.timeBeginPeriod", return_value=1), \
                             patch.object(source._stop, "wait", side_effect=wait):
                         if bound:
                             source._pacer = FramePacer(50)
@@ -921,8 +922,8 @@ class PacingClockTests(unittest.TestCase):
                         waits.append(timeout)
                         now[0] += timeout + .0007
                         return False
-                    with patch("watcher.pacer.time.perf_counter", side_effect=lambda: now[0]), \
-                            patch("watcher.pacer.winmm.timeBeginPeriod", return_value=1), \
+                    with patch("watcher.engine.pacer.time.perf_counter", side_effect=lambda: now[0]), \
+                            patch("watcher.engine.pacer.winmm.timeBeginPeriod", return_value=1), \
                             patch.object(source._stop, "wait", side_effect=wait), \
                             patch.object(source, "CaptureWindow", side_effect=capture), \
                             patch.object(source, "OnFrameArrived") as publish:
@@ -951,7 +952,7 @@ class PacingClockTests(unittest.TestCase):
             self.assertEqual(clock.Now(), virtual.Now())
         finally:
             clock.ResetClock()
-        with patch("watcher.clock.time.perf_counter", return_value=17):
+        with patch("watcher.engine.clock.time.perf_counter", return_value=17):
             self.assertEqual(clock.RealClock().PerfCounter(), 17)
         self.assertIsInstance(clock.RealClock().Now(), datetime)
 
@@ -1258,9 +1259,8 @@ class ProductionBudgetTests(unittest.TestCase):
                                                            Now=lambda: datetime(2020, 1, 1)),
                                      event_sink=writer, db=fake_database())
                 manager = FrameManager(ctx=ctx)
-                state = SimpleNamespace(GetState=lambda: 0, Next=lambda: 0, CollectTasks=lambda: ())
-                manager.state = manager.states[0] = state
-                manager.tasks = ()
+                state = SimpleNamespace(GetState=lambda: 0)
+                manager.state = state
                 source = BitBlt(ctx=ctx) if native else WindowsCapture(False, ctx=ctx)
                 source.GetClientRect = lambda: ((0, 0, 64, 36), (0, 0))
                 original, old_bitmap = None, None
@@ -1302,7 +1302,7 @@ class ProductionBudgetTests(unittest.TestCase):
                         lock.by_thread.clear()
                     with patch.object(mailbox, "_slot_allocator", side_effect=AssertionError("Frame allocation")), \
                             patch.object(mailbox, "_slot_releaser", side_effect=AssertionError("Frame release")), \
-                            patch("watcher.mailbox.FrameSlot", side_effect=AssertionError("Slot allocation")), \
+                            patch("watcher.engine.mailbox.FrameSlot", side_effect=AssertionError("Slot allocation")), \
                             patch.object(np, "empty", side_effect=AssertionError("Pixel allocation")), \
                             patch.object(np, "copyto", wraps=np.copyto) as copies, \
                             patch.object(win32_gdi, "CreateDIBSection", side_effect=AssertionError("DIB allocation")), \

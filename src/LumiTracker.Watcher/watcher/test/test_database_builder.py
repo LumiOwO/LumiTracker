@@ -21,7 +21,7 @@ import cv2
 import numpy as np
 from watcher.db import CardDatabase
 from watcher.enums import EAnnType, ECostType, ECtrlType
-from watcher.image_io import LoadImage, SaveImage
+from watcher.cv.image_io import LoadImage, SaveImage
 from pipeline.test_pipeline import workspace
 
 spec = importlib.util.spec_from_file_location("build_database", REPO / "cicd/card_studio/build_database.py")

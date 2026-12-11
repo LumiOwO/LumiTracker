@@ -1,7 +1,7 @@
 """Compatibility imports; database generation is an explicit offline command."""
 
 from .db import CardDatabase as Database
-from .image_io import LoadImage, SaveImage
+from watcher.cv.image_io import LoadImage, SaveImage
 
 __all__ = ["Database", "LoadImage", "SaveImage"]
 

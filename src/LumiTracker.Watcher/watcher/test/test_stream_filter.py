@@ -8,11 +8,8 @@ from types import SimpleNamespace
 REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / "src/LumiTracker.Watcher"))
 
-from watcher.clock import VirtualClock
-from watcher.stream_filter import (
-    CARD_FLOW_PROFILE, CARD_PLAYED_PROFILE, CHAR_IN_GAME_FALLBACK_PROFILE, DEFAULT_PROFILE,
-    FAST_PROFILE, ROUND_PROFILE, StreamFilter,
-)
+from watcher.engine.clock import VirtualClock
+from watcher.logic.stream_filter import CARD_FLOW_PROFILE, CARD_PLAYED_PROFILE, CHAR_IN_GAME_FALLBACK_PROFILE, DEFAULT_PROFILE, FAST_PROFILE, ROUND_PROFILE, StreamFilter
 
 
 def make_filter(profile=None, **overrides):

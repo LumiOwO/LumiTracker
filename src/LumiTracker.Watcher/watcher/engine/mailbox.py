@@ -7,7 +7,7 @@ from typing import Any, Optional
 
 import numpy as np
 
-from .config import LogWarning
+from watcher.config import LogWarning
 
 _UINT8 = np.dtype(np.uint8)
 

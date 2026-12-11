@@ -9,8 +9,7 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from watcher.logic import (GameLogicEngine, FrameObservation, DepartureProbeObs,
-                           SensorDirective)
+from watcher.logic import GameLogicEngine, FrameObservation, DepartureProbeObs, SensorDirective
 
 assert "cv2" not in sys.modules, "watcher.logic must not load OpenCV"
 
@@ -34,7 +33,8 @@ class PureLogicTests(unittest.TestCase):
         return events, directive
 
     def test_zero_cv_import(self):
-        self.assertNotIn("cv2", sys.modules)
+        for module in ("cv2", "watcher.cv", "watcher.sensors", "watcher.engine"):
+            self.assertNotIn(module, sys.modules)
 
     def test_nature_long_think_and_empty_watchdog(self):
         for normal in (True, False):
@@ -285,7 +285,8 @@ class PureLogicTests(unittest.TestCase):
                 self.assertTrue(any(v.event == "MyDiscard" and v.payload["cards"] == [44] for v in events))
                 results.append([(v.event, v.payload) for v in events])
         self.assertEqual(results[0], results[1])
-        self.assertNotIn("cv2", sys.modules)
+        for module in ("cv2", "watcher.cv", "watcher.sensors", "watcher.engine"):
+            self.assertNotIn(module, sys.modules)
 
     def test_departure_probe_deadline_and_idempotent_directive(self):
         e = self.Action()

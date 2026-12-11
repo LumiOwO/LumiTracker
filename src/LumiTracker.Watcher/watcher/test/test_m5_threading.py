@@ -20,15 +20,15 @@ os.chdir(REPO)
 
 import numpy as np
 from watcher import config
-from watcher import pacer as pacer_module
+from watcher.engine import pacer as pacer_module
 from watcher.capture.base import IFrameSource
-from watcher.pacer import FramePacer
+from watcher.engine.pacer import FramePacer
 from watcher.capture.bit_blt import BitBlt
 from watcher.main import CapturePipeline
-from watcher.mailbox import FrameMailbox, FramePacket
+from watcher.engine.mailbox import FrameMailbox, FramePacket
 from watcher.capture.synthetic import SyntheticFrameSource
 from watcher.capture.windows_capture import WindowsCapture
-from watcher.context import RuntimeContext
+from watcher.engine.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
 from watcher.protocol.schema import ProtocolError, MAX_FRAME_BYTES
 from watcher.protocol.session import SessionController
@@ -1092,10 +1092,8 @@ class CaptureTests(unittest.TestCase):
             ctx = RuntimeContext(cfg=config.LoadConfig(overrides={"LOG_INTERVAL":1}), clock=clock,
                                  event_sink=lambda level, data: payloads.append(data), db=fake_database())
             manager = FrameManager(ctx=ctx)
-            state = SimpleNamespace(GetState=lambda: 0, Next=lambda: 0, CollectTasks=lambda: [])
+            state = SimpleNamespace(GetState=lambda: 0)
             manager.state = state
-            manager.states[0] = state
-            manager.tasks = []
             writer = ProtocolWriter(SID, RecordingStream())
             session = SessionController(manager, writer)
             pipeline = CapturePipeline(ControlledSource(), session)
@@ -1252,7 +1250,7 @@ class EntrypointTests(unittest.TestCase):
             source = SyntheticFrameSource(frames=[])
             source.OnStart = lambda hwnd: self.assertTrue(writer.Flush())
             try:
-                with patch("watcher.context.RuntimeContext", side_effect=context), \
+                with patch("watcher.engine.context.RuntimeContext", side_effect=context), \
                         patch("ctypes.windll",
                               SimpleNamespace(shcore=SimpleNamespace(SetProcessDpiAwareness=fail_dpi))):
                     self.assertTrue(BackendRuntime().Run(params, source, writer))
@@ -1285,15 +1283,17 @@ class EntrypointTests(unittest.TestCase):
 
     def TestProtectedDependencyFailuresKeepLoadedSessionForBothEntrypoints(self):
         bootstrap = """
-import builtins, runpy, sys
+import builtins, importlib.util, runpy, sys
 sys.path.insert(0, sys.argv.pop(1))
 entry = sys.argv.pop(1)
 blocked = sys.argv.pop(1)
 original_import = builtins.__import__
-def guarded_import(name, *args, **kwargs):
-    if name == blocked:
+def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+    package = (globals or {}).get('__package__')
+    resolved = importlib.util.resolve_name('.' * level + name, package) if level and package else name
+    if resolved == blocked:
         raise ImportError("Unavailable runtime dependency: " + name)
-    return original_import(name, *args, **kwargs)
+    return original_import(name, globals, locals, fromlist, level)
 builtins.__import__ = guarded_import
 runpy.run_module(entry, run_name="__main__")
 """
@@ -1302,7 +1302,7 @@ runpy.run_module(entry, run_name="__main__")
             init.write_text(json.dumps(dict(hwnd=0, client_type="YuanShen",
                                             capture_type="Synthetic", session_id=SID)), encoding="utf-8")
             for entry in ("watcher.main", "watcher"):
-                for blocked in ("config", "context", "engine.frame_manager", "pacer"):
+                for blocked in ("watcher.config", "watcher.engine.context", "watcher.engine.frame_manager", "watcher.engine.pacer"):
                     with self.subTest(entry=entry, blocked=blocked):
                         child = subprocess.run([sys.executable, "-E", "-B", "-c", bootstrap,
                                                 str(REPO / "src/LumiTracker.Watcher"), entry,
@@ -1317,7 +1317,7 @@ runpy.run_module(entry, run_name="__main__")
                         self.assertIn("Unavailable runtime dependency", messages[0]["error"]["message"])
 
     def TestHostSpawnAndWriterMountFailuresEmitOneSynchronousFatal(self):
-        from watcher.threading_utils import BackendThreadHost
+        from watcher.engine.threading_utils import BackendThreadHost
         from watcher.protocol.schema import InitConfig
         params = InitConfig(0, "YuanShen", "Synthetic", session_id=SID)
         original_start = threading.Thread.start
@@ -1330,7 +1330,7 @@ runpy.run_module(entry, run_name="__main__")
                         raise OSError("Native thread unavailable")
                     original_start(thread)
                 failure = (patch.object(threading.Thread, "start", start) if site == "spawn" else
-                           patch("watcher.threading_utils.BackendThreadSlot.Mount",
+                           patch("watcher.engine.threading_utils.BackendThreadSlot.Mount",
                                  side_effect=OSError("Mount unavailable")))
                 with patch("watcher.main.BackendThreadHost", return_value=host), \
                         patch("watcher.main.InitConfig.Load", return_value=params), \
@@ -1401,7 +1401,7 @@ runpy.run_module(entry, run_name="__main__")
             writer = ProtocolWriter(SID, RecordingStream(), async_writer=True)
             watcher = BackendRuntime()
             original_name = threading.current_thread().name
-            with patch("watcher.context.RuntimeContext", side_effect=context), \
+            with patch("watcher.engine.context.RuntimeContext", side_effect=context), \
                     patch("watcher.protocol.session.CommandServer", side_effect=OSError("Port unavailable")):
                 with self.assertRaisesRegex(OSError, "Port unavailable"):
                     watcher.Run(params, source, writer)
@@ -1553,9 +1553,9 @@ import pathlib, sys, threading, time
 sys.path.insert(0, str(pathlib.Path(sys.argv[1]) / 'src/LumiTracker.Watcher'))
 import numpy as np
 from watcher.config import LoadConfig
-from watcher.context import RuntimeContext
+from watcher.engine.context import RuntimeContext
 from watcher.main import CapturePipeline
-from watcher.mailbox import FrameMailbox
+from watcher.engine.mailbox import FrameMailbox
 from watcher.protocol.session import SessionController
 from watcher.protocol.mailer import ProtocolWriter
 headless = len(sys.argv) > 2 and sys.argv[2] == 'headless'

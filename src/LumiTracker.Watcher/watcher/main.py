@@ -4,10 +4,10 @@ import sys
 import time
 import uuid
 
-from .clock import RealClock, VirtualClock
+from watcher.engine.clock import RealClock, VirtualClock
 from .protocol.schema import InitConfig, ProtocolError
 from .protocol.mailer import ProtocolWriter
-from .threading_utils import BackendThreadSlot, BackendThreadHost
+from watcher.engine.threading_utils import BackendThreadSlot, BackendThreadHost
 
 
 class CapturePipeline:
@@ -17,9 +17,9 @@ class CapturePipeline:
         try:
             from .capture.base import CaptureBase
             from .capture.synthetic import SyntheticFrameSource
-            from .mailbox import FrameMailbox
+            from watcher.engine.mailbox import FrameMailbox
             from .config import cfg, LogInfo, LogWarning
-            from .pacer import FramePacer, NoOpPacer
+            from watcher.engine.pacer import FramePacer, NoOpPacer
 
             self.source, self.session = source, session
             fm = session.frame_manager
@@ -263,7 +263,7 @@ class BackendRuntime:
             self.capture = capture
             try:
                 from .config import LoadConfig, SetLogListener, ResetLogListener
-                from .context import RuntimeContext
+                from watcher.engine.context import RuntimeContext
                 from .engine.frame_manager import FrameManager
                 from .protocol.session import SessionController
                 from .capture.synthetic import SyntheticFrameSource

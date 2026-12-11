@@ -12,13 +12,10 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / "src/LumiTracker.Watcher"))
 
-from watcher.cv_recognition import (
-    CardRecognizer, PreparedTemplate, RecognitionResult, extract_l1, extract_l2, extract_search,
-    safe_mask, score_l2, score_patch,
-)
+from watcher.cv.recognition import CardRecognizer, PreparedTemplate, RecognitionResult, extract_l1, extract_l2, extract_search, safe_mask, score_l2, score_patch
 from watcher.db.runtime import ExactIndex
 from watcher.enums import EGameEvent
-from watcher.feature import ActionCardHandler, CharacterCardHandler, CropBox
+from watcher.cv.feature import ActionCardHandler, CharacterCardHandler, CropBox
 
 
 def make_art(seed=1):
@@ -200,7 +197,7 @@ class CvEngineTests(unittest.TestCase):
         def fake_patch(aligned, template, bounds, mask):
             return .99 if template[0, 0, 0] == 6 else .80
 
-        with patch("watcher.cv_recognition.score_l2", side_effect=fake_l2), patch("watcher.cv_recognition.score_patch", side_effect=fake_patch):
+        with patch("watcher.cv.recognition.score_l2_batch", side_effect=lambda search, templates, kind, *args: [fake_l2(search, template, kind) for template in templates]), patch("watcher.cv.recognition.score_patch", side_effect=fake_patch):
             result = engine._Recognize(images[0], "action", similarities, None, None)
         self.assertEqual(set(seen), set(range(7)))
         self.assertEqual(result.card_id, 6)
@@ -212,7 +209,7 @@ class CvEngineTests(unittest.TestCase):
         engine = make_recognizer(images, clusters)
         engine.templates["action_l2"][0, 0, 0, 0] = 0
         engine.templates["action_l2"][1, 0, 0, 0] = 1
-        with patch("watcher.cv_recognition.score_l2", side_effect=lambda search, template, kind, *args: (.9 if template[0, 0, 0] == 0 else .6, template, (0, 0))), patch("watcher.cv_recognition.score_patch", side_effect=lambda aligned, template, bounds, mask: .1 if template[0, 0, 0] == 0 else 1.0):
+        with patch("watcher.cv.recognition.score_l2_batch", side_effect=lambda search, templates, kind, *args: [(.9 if template[0, 0, 0] == 0 else .6, template, (0, 0)) for template in templates]), patch("watcher.cv.recognition.score_patch", side_effect=lambda aligned, template, bounds, mask: .1 if template[0, 0, 0] == 0 else 1.0):
             result = engine._Recognize(images[0], "action", np.array([1, .99]), None, None)
         self.assertEqual(result.card_id, -1)
         self.assertEqual(result.details["reason"], "l2_gate")
@@ -221,7 +218,7 @@ class CvEngineTests(unittest.TestCase):
         images = [make_art(1), make_art(2)]
         clusters = {"0": {"members": [0, 1], "patches": [[20, 30, 30, 40]]}}
         engine = make_recognizer(images, clusters, cv_cluster_margin=.015)
-        with patch("watcher.cv_recognition.score_l2", side_effect=lambda search, template, kind, *args: (.90, template, (0, 0))), patch("watcher.cv_recognition.score_patch", return_value=.90):
+        with patch("watcher.cv.recognition.score_l2_batch", side_effect=lambda search, templates, kind, *args: [(.90, template, (0, 0)) for template in templates]), patch("watcher.cv.recognition.score_patch", return_value=.90):
             ambiguous = engine._Recognize(images[0], "action", np.array([1, .99]), None, None)
             result = engine._Recognize(images[0], "action", np.array([1, .99]), None, 1)
         self.assertEqual(ambiguous.card_id, -1)

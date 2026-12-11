@@ -3,7 +3,7 @@
 import socket
 import threading
 
-from ..threading_utils import BackendThreadSlot
+from watcher.engine.threading_utils import BackendThreadSlot
 from .framing import FramedNdjsonReader
 from .schema import Envelope, ProtocolError, parse_json
 
