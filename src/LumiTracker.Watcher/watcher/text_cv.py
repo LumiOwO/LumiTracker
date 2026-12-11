@@ -1,6 +1,7 @@
 """Compact, deterministic text and HUD matchers without runtime OCR."""
 
 import math
+from functools import lru_cache
 
 import cv2
 import numpy as np
@@ -118,3 +119,71 @@ def MatchTuningChevron(gray_crop, template, width, height):
             max(24, round(gray_crop.shape[0] * 24 / max(1, height))))
     roi = cv2.resize(gray_crop, size, interpolation=cv2.INTER_AREA if width > 24 else cv2.INTER_LINEAR)
     return float(cv2.minMaxLoc(cv2.matchTemplate(roi.astype(np.float32), template, cv2.TM_CCOEFF_NORMED))[1])
+
+
+@lru_cache(maxsize=1)
+def _replay_templates():
+    templates = []
+    for scale in (0.88, 0.96, 1.04, 1.12):
+        w, h = round(42 * scale), round(20 * scale)
+        y, x = np.mgrid[:h, :w].astype(np.float32)
+        x, y = (x + 0.5) / scale, (y + 0.5) / scale
+        left = np.hypot(x - 10.5, y - 10)
+        right = np.hypot(x - 31.5, y - 10)
+        capsule = np.hypot(x - np.clip(x, 10, 32), y - 10) < 9.5
+        mask = capsule & (left >= 2.8) & (right >= 2.8)
+        rings = [(r >= 2.8) & (r <= 6.4) for r in (left, right)]
+        background = mask & (left > 7.2) & (right > 7.2)
+        target = (rings[0] | rings[1]).astype(np.float32)
+        weights = mask.astype(np.float32)
+        target = (target - target[mask].mean()) * weights
+        templates.append((target, weights, rings, background, float(np.sum(target * target))))
+    return templates
+
+
+def MatchReplayControlBar(bgr_crop):
+    if bgr_crop is None or not bgr_crop.size:
+        return False, 0.0, 0.0
+    gray = bgr_crop if bgr_crop.ndim == 2 else cv2.cvtColor(bgr_crop[:, :, :3], cv2.COLOR_BGR2GRAY)
+    gray = cv2.resize(gray, (68, 31), interpolation=cv2.INTER_LINEAR).astype(np.float32)
+    best = (False, 0.0, 0.0)
+    for target, mask, rings, background, energy in _replay_templates():
+        count = float(mask.sum())
+        total = cv2.matchTemplate(gray, mask, cv2.TM_CCORR)
+        squared = cv2.matchTemplate(gray * gray, mask, cv2.TM_CCORR)
+        numerator = cv2.matchTemplate(gray, target, cv2.TM_CCORR)
+        variance = np.maximum(squared - total * total / count, 0.0)
+        scores = np.divide(numerator, np.sqrt(np.maximum(variance * energy, 1e-6)),
+                           out=np.zeros_like(numerator), where=variance >= count)
+        np.clip(scores, -1.0, 1.0, out=scores)
+        _, score, _, (x, y) = cv2.minMaxLoc(scores)
+        patch = gray[y:y+mask.shape[0], x:x+mask.shape[1]]
+        contrast = min(float(patch[ring].mean() - patch[background].mean()) for ring in rings)
+        accepted = score >= 0.70 and contrast >= 45.0
+        if (accepted, score) > best[:2]:
+            best = (accepted, float(score), contrast)
+    return best
+
+
+def ReadDiceCount(bgr_or_gray_crop, digits_glyphs):
+    if bgr_or_gray_crop is None or not bgr_or_gray_crop.size:
+        return -1
+    gray = (bgr_or_gray_crop if bgr_or_gray_crop.ndim == 2 else
+            cv2.cvtColor(bgr_or_gray_crop[:, :, :3], cv2.COLOR_BGR2GRAY))
+    h, w = gray.shape
+    y, x = np.ogrid[:h, :w]
+    inside = ((x - (w - 1) / 2) / (0.30 * w)) ** 2 + ((y - (h - 1) / 2) / (0.30 * h)) ** 2 <= 1
+    binary = ((gray >= 185) & inside).astype(np.uint8) * 255
+    contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    boxes = sorted(cv2.boundingRect(contour) for contour in contours)
+    boxes = [(x, y, cw, ch) for x, y, cw, ch in boxes if ch >= 0.22 * h and cw >= 3]
+    if not 1 <= len(boxes) <= 2:
+        return -1
+    templates = digits_glyphs if isinstance(digits_glyphs, dict) else {"digits_glyphs": digits_glyphs}
+    value = 0
+    for x, y, cw, ch in boxes:
+        digit, _ = MatchDigit(binary[y:y+ch, x:x+cw], templates, is_cost=False)
+        if digit < 0:
+            return -1
+        value = value * 10 + digit
+    return value if value <= 16 else -1

@@ -327,7 +327,7 @@ class CvTaskTests(unittest.TestCase):
         self.assertEqual(timelines[0], timelines[1])
         self.assertLess(evaluations[1], evaluations[0])
 
-    def TestFallbackScansFiveHzBothPositionsAndStopsWhenKnown(self):
+    def TestFallbackSlicesOneSlotPerTickAndStopsWhenKnown(self):
         manager = self.MakeManager()
         task = manager.task_registry.AllCharacters
         task.SetRegionType(ERegionType.CharInGame)
@@ -338,15 +338,16 @@ class CvTaskTests(unittest.TestCase):
             results = []
             for index, handler in enumerate(handlers):
                 handler.quality = 1.0
-                results.append((index // 2, 10 if index % 2 else 20, []))
+                owner = next(child.index for child in task.tasks if handler in child.fallback_handlers)
+                results.append((owner, 10 if index % 2 else 20, []))
             return results
         with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch", side_effect=recognize), \
                 patch("watcher.tasks.characters.ChracterName", side_effect=lambda card, db: str(card)):
-            for tick in range(51):
+            for tick in range(61):
                 manager.ctx.clock.AdvanceTo(tick / 50)
                 task.Tick()
-        self.assertEqual(len(calls), 4)
-        self.assertTrue(all(len(boxes) == 12 for boxes in calls))
+        self.assertEqual(len(calls), 18)
+        self.assertTrue(all(len(boxes) == 2 for boxes in calls))
         self.assertNotEqual(calls[0][0], calls[0][1])
         self.assertEqual([single.card_id for single in task.tasks], list(range(6)))
         emitted = [payload for _, payload in self.events if payload.get("type") in ("MyCharacters", "OpCharacters")]
@@ -395,7 +396,7 @@ class CvTaskTests(unittest.TestCase):
         task.SetFrameBuffer(np.zeros((height, width, 4), np.uint8))
         with patch("watcher.tasks.characters.CharacterCardHandler.UpdateBatch", return_value=[]) as update:
             task.Tick()
-        self.assertEqual(len(update.call_args.args[0]), 12)
+        self.assertEqual(len(update.call_args.args[0]), 2)
         self.assertEqual(update.call_args.args[0][0].crop_box.top, top)
 
     def TestDeckPositiveFramesKeepEveryTimestampAndSourceChangesInvalidate(self):
@@ -498,10 +499,16 @@ class CvTaskTests(unittest.TestCase):
                 task.Reset()
                 task.SetFrameBuffer(frame)
                 task.SetRegionType(ERegionType.CharInGame)
-                for when in (0.0, 0.2, 0.4, 0.6):
+                for when in (i * 0.06 for i in range(24)):
                     ctx.clock.AdvanceTo(when)
                     task.Tick()
                 self.assertEqual([slot.card_id for slot in task.tasks], expected)
+
+
+def load_tests(loader, tests, pattern):
+    capital = unittest.TestLoader()
+    capital.testMethodPrefix = "Test"
+    return unittest.TestSuite(capital.loadTestsFromTestCase(cls) for cls in (CvTaskTests, DirtyGateTests))
 
 
 if __name__ == "__main__":

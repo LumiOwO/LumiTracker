@@ -1,3 +1,4 @@
+from ..logic.card_flow import CardFlowLogic, DeckBurst
 from .base import TaskBase
 
 from ..enums import EGameEvent, ERegionType, EAnnType, ETurn
@@ -470,21 +471,9 @@ class CenterCropTask(TaskBase):
 
         return min(detected)[1] if detected else -1
 
-class DeckBurst:
-    def __init__(self, timestamp, x):
-        self.t_start = self.t_end = timestamp
-        self.x_first = self.x_last = x
-        self.vx = 0
-        self.direction = "unknown"
-        self.consumed = False
-
-    def Update(self, timestamp, x):
-        self.t_end, self.x_last = timestamp, x
-        self.vx = self.x_last - self.x_first
-        self.direction = "exit" if self.vx >= 3 else "enter" if self.vx <= -3 else "unknown"
 
 
-class CardFlowTask(CenterCropTask):
+class CardFlowTask(CenterCropTask, CardFlowLogic):
     WAIT_TIME        = 1.2  # seconds
     QUEUE_TIME_RANGE = 8.0  # seconds
 
@@ -706,31 +695,7 @@ class CardFlowTask(CenterCropTask):
             self._last_recognized_num_cards = 0
             self.ctx.LogDebug(info="[CardFlow]", t_end=info.t_end)
 
-    def _CanConfirmCountFromGeometry(self, num_cards, now):
-        if (num_cards == 0 or self.signaled_num_cards != 0
-                or num_cards != self._last_recognized_num_cards
-                or not self.filter.HasPendingCandidate()):
-            return False
-        cards, valid = self.GetRecordedCards(num_cards)
-        if not valid:
-            return False
-        for card, votes in zip(cards, self.card_recorder[num_cards]):
-            real_votes = [vote for vote in votes if vote[1] == card]
-            if (len(real_votes) < self.filter.min_frames
-                    or now - real_votes[-1][0] > self.filter.max_dt + 1e-12):
-                return False
-        # Fresh geometry can finish count confirmation during a brief card flip.
-        return True
 
-    def _PruneRecordedCards(self, now):
-        cutoff = now - self.filter.window_time
-        for num_cards, recorder in list(self.card_recorder.items()):
-            for votes in recorder:
-                while votes and votes[0][0] < cutoff:
-                    votes.popleft()
-            if not any(recorder):
-                del self.card_recorder[num_cards]
-                self._best_slots.pop(num_cards, None)
 
     def _IsCardBackValid(self, is_op):
         card_back = self.fm.op_card_back if is_op else self.fm.my_card_back
@@ -754,6 +719,16 @@ class CardFlowTask(CenterCropTask):
         return True
 
     def _DetectDeck(self, is_op):
+        x = self.DetectDeckPosition(is_op)
+        now = self.ctx.clock.PerfCounter()
+        side = int(is_op)
+        if x is not None:
+            self._RecordDeckBurst(is_op, now, x, self._deck_absent_since[side])
+            self._deck_absent_since[side] = None
+        elif self._deck_absent_since[side] is None:
+            self._deck_absent_since[side] = now
+
+    def DetectDeckPosition(self, is_op):
         if not self._IsCardBackValid(is_op):
             return
 
@@ -764,8 +739,6 @@ class CardFlowTask(CenterCropTask):
         name = "op_deck" if is_op else "my_deck"
         dependencies = (id(self.fm.op_card_back if is_op else self.fm.my_card_back), card_back.shape)
         if self.CanSkip(name, deck_crop, idle=True, dependencies=dependencies):
-            if self._deck_absent_since[side] is None:
-                self._deck_absent_since[side] = now
             return
         deck_buffer = self.frame_buffer[
             deck_crop.top  : deck_crop.bottom, 
@@ -794,26 +767,7 @@ class CardFlowTask(CenterCropTask):
                 self.op_deck_buffer = deck_buffer
                 self.op_deck_bboxes = bboxes
 
-        if found:
-            self._RecordDeckBurst(is_op, now, max_loc[0], self._deck_absent_since[side])
-            self._deck_absent_since[side] = None
-        elif self._deck_absent_since[side] is None:
-            self._deck_absent_since[side] = now
-
-    def _RecordDeckBurst(self, is_op, now, x, absent_since=None):
-        queue = self.op_deck_queue if is_op else self.my_deck_queue
-        while queue and now - queue[0].t_end > self.QUEUE_TIME_RANGE:
-            queue.popleft()
-        burst = queue[-1] if queue else None
-        dx = x - burst.x_last if burst is not None else 0
-        max_step = max(45, round(0.30 * self.deck_dst_size[0])) if self.deck_dst_size else 45
-        reversal = burst is not None and abs(burst.vx) >= 3 and (
-            (dx >= 4 and burst.vx < 0) or (dx <= -4 and burst.vx > 0))
-        if (burst is None or reversal or abs(dx) >= max_step or now - burst.t_end >= 0.40
-                or (absent_since is not None and now - absent_since >= 0.08)):
-            queue.append(DeckBurst(now, x))
-        else:
-            burst.Update(now, x)
+        return int(max_loc[0]) if found else None
 
     def _PrepareFlipTemplates(self, box):
         my_gray, op_gray = self.fm.my_card_back, self.fm.op_card_back
@@ -866,6 +820,8 @@ class CardFlowTask(CenterCropTask):
         shared_back = (not self._backs_distinguishable and "my" in self._flip_cache and "op" in self._flip_cache
                        and self._flip_cache["my"][0] == self._flip_cache["op"][0])
         probes = (("my", self._flip_cache["my"]),) if shared_back else self._flip_cache.items()
+        if not getattr(info, "need_flip", True):
+            probes = ()
         for side, (is_bgr, templates) in probes:
             patch = bgr_patch if is_bgr else gray_patch
             score = max(float(cv2.minMaxLoc(cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED))[1]) for template in templates)
@@ -873,7 +829,8 @@ class CardFlowTask(CenterCropTask):
             setattr(info, name, max(getattr(info, name), score))
             if shared_back:
                 info.max_op_flip = max(info.max_op_flip, score)
-        if info.max_down_glide >= 0.65 or not info.slot_thumbs:
+        if (not getattr(info, "need_glide", True) or max(info.max_my_flip, info.max_op_flip) >= 0.58
+                or info.max_down_glide >= 0.65 or not info.slot_thumbs):
             return
         height, width = self.frame_buffer.shape[:2]
         left, right = max(0, box.left - round(0.14*width)), min(width, box.right + round(0.14*width))
@@ -894,62 +851,6 @@ class CardFlowTask(CenterCropTask):
     '''
         Return (bool): whether this signal is dumped
     '''
-    def _DumpDetected(self, info):
-        if info.num_cards == 0:
-            return True
-        now = self.ctx.clock.PerfCounter()
-        disappear = info.t_disappear if info.t_disappear is not None else info.t_end
-        flip = max(info.max_my_flip, info.max_op_flip) >= 0.58
-        deadline = disappear + (0.90 if flip else 0.45)
-        pre_exit = next((b for b in self.my_deck_queue if not b.consumed
-            and (b.direction == "exit" or (b.direction == "unknown" and b.t_end < info.t_begin))
-            and info.t_begin - 1.2 <= b.t_start <= info.t_begin + 0.05), None)
-        my_enter = next((b for b in self.my_deck_queue if not b.consumed
-            and (b.direction == "enter" or (b.direction == "unknown" and flip and b.t_start > disappear))
-            and info.t_begin <= b.t_start <= deadline), None)
-        op_enter = next((b for b in self.op_deck_queue if not b.consumed
-            and (b.direction == "enter" or (b.direction == "unknown" and flip))
-            and disappear <= b.t_start <= deadline), None)
-        event_type = EGameEvent.Invalid
-        if (pre_exit is not None and info.max_my_flip < 0.58 and self.fm.my_card_back.size
-                and (pre_exit.t_end < info.t_begin or now - disappear >= 0.15)):
-            pre_exit.consumed = True
-            if info.num_cards >= 2:
-                consumed = 1
-                for burst in self.my_deck_queue:
-                    if consumed >= info.num_cards:
-                        break
-                    if (not burst.consumed and pre_exit.t_start <= burst.t_start <= pre_exit.t_start + 0.60
-                            and burst.t_end < info.t_onset):
-                        burst.consumed = True
-                        consumed += 1
-            event_type = EGameEvent.MyDrawn
-        elif my_enter is not None:
-            my_enter.consumed = True
-            event_type = EGameEvent.MyCreateDeck
-        elif now < deadline:
-            return False
-        elif op_enter is not None:
-            op_enter.consumed = True
-            event_type = EGameEvent.OpCreateDeck
-        elif flip:
-            if self._backs_distinguishable:
-                if info.max_my_flip >= info.max_op_flip + 0.08:
-                    event_type = EGameEvent.MyCreateDeck
-                elif info.max_op_flip >= info.max_my_flip + 0.08:
-                    event_type = EGameEvent.OpCreateDeck
-        elif info.max_down_glide >= 0.55:
-            if self.fm.my_card_back.size:
-                event_type = EGameEvent.MyCreateHand
-            elif not self.invalid_card_back_notified:
-                self.ctx.LogDebug(info="card_back_uncalibrated_skip")
-                self.invalid_card_back_notified = True
-        elif self.fm.my_card_back.size and info.probe_frames >= 2 and info.observed_turn == ETurn.My and not info.occluded:
-            event_type = EGameEvent.MyDiscard
-        if event_type == EGameEvent.Invalid:
-            self.ctx.LogDebug(info="card_flow_unresolved", cards=info.cards)
-        self._DumpEventType(event_type, info)
-        return True
 
     def _DumpEventType(self, event_type, info):
         if event_type != EGameEvent.Invalid:
@@ -960,26 +861,3 @@ class CardFlowTask(CenterCropTask):
                     cards=cards,
                     names=[CardName(card, self.db) for card in cards],
                     **({"reason": "effect"} if event_type == EGameEvent.MyDiscard else {}))
-
-    def GetRecordedCards(self, num_cards):
-        recorder = self.card_recorder.get(num_cards, [])
-        if not recorder:
-            return [], False
-
-        valid = True
-        cards = [-1] * num_cards
-        for i, votes in enumerate(recorder):
-            weights = defaultdict(float)
-            hits = defaultdict(int)
-            best_dists = {}
-            for _, card_id, weight, dist in votes:
-                weights[card_id] += weight
-                hits[card_id] += 1
-                best_dists[card_id] = min(best_dists.get(card_id, dist), dist)
-            card = max(weights, key=weights.get) if weights else -1
-            if card >= 0 and hits[card] == 1 and best_dists[card] > self.ctx.cfg.strict_threshold:
-                card = -1
-            if card == -1:
-                valid = False
-            cards[i] = card
-        return cards, valid

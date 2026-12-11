@@ -20,7 +20,7 @@ ROUND_PROFILE = {**DEFAULT_PROFILE, "confirm_time": 0.22, "leave_time": 0.60}
 FAST_PROFILE = {**DEFAULT_PROFILE, "window_time": 0.40, "confirm_time": 0.10, "leave_time": 0.15}
 CHAR_IN_GAME_FALLBACK_PROFILE = {
     **DEFAULT_PROFILE, "window_time": 1.60, "confirm_time": 0.50,
-    "max_dt": 0.25, "min_frames": 3, "strict_weight": 1.25, "leave_time": 0.40,
+    "max_dt": 0.45, "min_frames": 3, "strict_weight": 1.25, "leave_time": 0.40,
 }
 
 

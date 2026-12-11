@@ -327,3 +327,141 @@ Empirically driven by full forensic tracing across 11 PC-only clips (`!test0..3`
   - `self._entry_valid_after`: frozen from `self._preview_valid_after` on tuning entry (`score >= self.chevron_threshold and not self.in_tuning`). Also require `pre_dice_lab` baseline candidates to satisfy **`self._preview_valid_after < sample[0] <= now - 0.15`** so a `MyPlayed -> fast tuning-cancel` sequence cannot compare pre-play dice against post-play dice and fabricate a false `MyDiscard([-1], reason="tuned")`.
   - `self._pending_valid_after`: transferred from `self._entry_valid_after` on dimmed->un-dimmed exit (`if self.in_tuning:`) alongside the existing **4-field** `self.pending_confirm = (now, self.enter_t, self.pre_dice_lab, self.frozen_previews)` tuple (keeping 100% compatibility with 4-field `pending_confirm` test fixtures).
 - On confirmation (`now >= exit_t + 0.25`): **snapshot `valid_after = self._pending_valid_after` into a local variable BEFORE clearing `self.pending_confirm = None` and `self._pending_valid_after = float("-inf")`**, and pass that local `valid_after` snapshot into `_ResolvePreview(enter_t, previews, valid_after=float("-inf"))`, skipping samples with `timestamp <= valid_after`. Reset `_pending_valid_after = float("-inf")` on every invalidation branch (`played`, turn change, re-dim, uncalibrated, null baseline). Prevents both pre-play Card A preview cross-attribution and `play -> tuning-cancel` dice-delta false discards while preserving duplicate-card play+tune accuracy.
+
+## 9. v2.2 Complete `Detect ↔ Logic` Two-Layer Decoupling, Fixes (A1–A4) & Enhancements (B5–B8)
+
+### 9.1 Two-Layer Architecture (`watcher/sensors/` ↔ `watcher/logic/`)
+Eliminate implicit task-ordering dependencies and task-level business/CV entanglement without duplicating any CV kernels or breaking `FrameManager` / Stage 1A / IPC / C# contracts:
+
+```text
+Frame (BGRA) + timestamp t
+   │
+   ▼
+Layer 1: watcher/sensors/ (VisualSensorPipeline + FrameScheduler)
+   - Pure perception & GPU/CPU budget control (NO game-state mutation, NO EmitEvent).
+   - Owns DirtyGate, BoardGuard, card-back image storage (gray + BGR), PreviewSensor ring buffer,
+     DiceCount reader, ReplayControlBar detector, and single-source visual kernels (reused by
+     TaskRegistry single-image adapters so zero CV code is duplicated).
+   - Follows SensorDirective from previous Logic step (active sensor mask, time-sliced CharInGame
+     slot selection, on-demand departure probes, staggered periodic timers).
+   - Emits one JSON-serializable FrameObservation(t=..., ...).
+   │
+   ▼
+Layer 2: watcher/logic/ (GameLogicEngine — ZERO cv2, ZERO numpy image arrays, ZERO resolution logic)
+   - Consumes FrameObservation(t, ...) sequentially; internal _ObservationClock tracks obs.t directly
+     (100% deterministic under MediaClock, VirtualClock, and pure offline signal simulation).
+   - Drives all 4 macro states (GameNotStarted, StartingHand, ActionPhase, NatureAndWisdom),
+     all StreamFilter instances, cross-region arbiters (CardFlow, CardPlayed, ElementalTuning,
+     ObserverTuning, AllCharacters, CardBack readiness), and watchdogs.
+   - Emits (list[EmittedEvent], SensorDirective).
+   - Lazy preview callback: Step(obs, resolve_preview=...) invokes resolve_preview(from_t, to_t)
+     ONLY on confirmed self-POV tuning (mockable in pure-logic tests; backed by PreviewSensor in live runs).
+```
+
+#### Core Data Contracts (`watcher/logic/observation.py`)
+All structs are lightweight `@dataclass` objects with `to_dict()` / `from_dict()` JSONL round-trip:
+- `FrameObservation`:
+  - `t: float`, `now_iso: str | None = None`, `resized: bool = False` (pure lifecycle marker stamped on resize / WeMeet content-box resize — zero pixel dimensions — so live execution and offline JSONL tape replay deterministically clear `CardFlow` episodes and `ElementalTuning` state)
+  - `board_calibrated: bool`, `board_dimmed: bool`, `board_v: float`
+  - `game_start: bool`, `game_start_dist: float`
+  - `game_over: str` (`"Null" | "Win" | "Lose"`), `game_over_dist: float`
+  - `game_phase: str` (`"Null" | "Action"`), `game_phase_dist: float`
+  - `round_num: int` (`-1` if absent), `turn_raw: str` (`"Null" | "My" | "Op"`), `turn_dist: float`
+  - `my_card_back_ready: bool`, `op_card_back_ready: bool`, `backs_distinguishable: bool`
+  - `history_detected: bool`, `history_dist: float`
+  - `observer_bar_detected: bool` (state-invariant bottom-right replay pill hit)
+  - `my_played: tuple[int, float, float | None]` (`card_id, dist, quality`)
+  - `op_played: tuple[int, float, float | None]` (`card_id, dist, quality`)
+  - `char_vs: list[tuple[int, int, float, float | None]]` (`(slot_idx, card_id, dist, quality)`)
+  - `char_ingame: list[tuple[int, int, float, float | None]]` (time-sliced: contains ONLY the slot(s) actually scanned this tick; unsampled slots are omitted, NEVER reported as `-1`)
+  - `center_count: int`, `center_slots: list[tuple[int, float, float | None]]`, `center_snapshot_id: int | None` (sensor-owned handle to best-frame `(slot0_box, slot0_thumb_24x36)` — zero pixel arrays in `FrameObservation`!)
+  - `my_deck_x: int | None`, `op_deck_x: int | None`, `deck_dst_w: int`
+  - `departure_probes: dict[int, DepartureProbeObs]` (`snapshot_id -> (my_flip, op_flip, down_glide)`)
+  - `tuning_chevron_score: float`, `tuning_chevron_threshold: float`
+  - `dice_visible: bool`, `dice_delta_frac: float | None`, `dice_delta_mean: float | None`, `pre_dice_count: int`, `post_dice_count: int`, `has_pre_dice: bool`
+  - `resolved_tuning_preview: int | None = None` (populated post-`Step` before writing to `observation_sink` whenever lazy preview resolution was invoked, so JSONL observation tapes replay named tuning events bit-identically with zero CV!)
+- `SensorDirective`:
+  - `reset_epoch: int`, `dirty_invalidate: bool`, `clear_card_backs: bool`, `clear_tuning_state: bool` (strictly separated lifecycle flags: `dirty_invalidate` clears dirty/throttle caches on ordinary transitions like `StartingHand -> ActionPhase` and `ActionPhase <-> NatureAndWisdom` while preserving calibrated card backs; `clear_card_backs` is set ONLY on fresh `VS` `StartNewGame`, post-`GameOver` `GameNotStarted.OnEnter`, or pre-game rollback — NEVER on ordinary transitions or mid-match `GameNotStarted -> ActionPhase` recovery, preserving card-back object identity; `clear_tuning_state` clears tuning ring/baselines on `ActionPhase.OnExit` or resize!)
+  - `state_name: str`, `need_game_start: bool`, `need_game_over: bool`, `need_game_phase: bool`
+  - `need_round: bool`, `need_turn: bool`, `need_card_back: bool`, `card_back_allow_calibrate: bool`, `card_back_pre_game: bool`, `history_capture_armed: bool`
+  - `need_my_played: bool`, `need_op_played: bool`, `need_center: bool`, `center_respect_board_guard: bool`, `need_deck: bool`
+  - `char_mode: str` (`"none" | "vs" | "ingame"`), `unknown_char_slots: tuple[int, ...]`
+  - `need_observer_bar: bool` (True in `"auto"` mode until latched)
+  - `need_tuning_ring: bool` (self-POV preview + dice), `need_observer_dice_ring: bool` (observer-only lightweight `16x96` dice ring, zero preview crops!), `need_tuning_chevron: bool`, `freeze_dice_baseline_before_s: float | None` (e.g. `0.40` on tuning/observer-card entry), `eval_dice_change_token: int | None`, `clear_dice_baseline: bool`, `invalidate_preview_before_t: float | None`
+  - `active_center_snapshot_id: int | None` (armed WHILE `signaled_num_cards > 0` so the VERY FIRST frame `center_count == 0` immediately runs `flip_back + down_glide` on that same tick with zero lost departure frame!), `departure_probes: list[DepartureDirective]` (`snapshot_id, need_flip, need_glide`)
+  - `idle_flags: dict[str, bool]` (per-sensor `StreamFilter.IsIdle()` feedback for `DirtyGate`: `game_start`, `game_over`, `game_phase`, `round`, `history`, `my_played`, `op_played`, `center`)
+
+#### Compatibility Facade, Config & Rollback Semantics (`watcher/engine/frame_manager.py`, `watcher/config.py`, `watcher/main.py`)
+- Add `observer_mode: str = "auto"` (`"auto" | "self" | "observer"`, validated strictly on load/construction) to `watcher/config.py` and forward it in `watcher/main.py` when creating `FrameManager(observer_mode=ctx.cfg.observer_mode, ...)`. Neither `ctx.observer` (overlay collector) nor an OB proxy connection implies `observer_mode="observer"`.
+- `FrameManager` also accepts optional `observation_sink=None` (callable receiving each finalized `FrameObservation`, AFTER `resolved_tuning_preview` is stamped).
+- **Bidirectional Compatibility Properties**: Keep full getter+setter forwarding on `FrameManager` for `state`, `round`, `turn`, `first_turn`, `game_started`, `op_characters`, `starting_hand`, `my_card_back`, `op_card_back`, `my_card_back_bgr`, `op_card_back_bgr`, and `mid_match_join` so existing consumers (`pipeline/backend.py:199` setting `manager.turn`, `test_cv_tasks.py:380` setting `manager.state`, and direct card-back/round mutations in unit tests) stay 100% compatible without breaking any test!
+- **Component-Specific Clock Rollback Semantics**: On backward clock jump (`obs.t < prev_t`), preserve `CardSelect` (`StartingHand` / `NatureAndWisdom_Select`) recorded cards & `prev_counts` baseline while resetting filter timestamps (matching `test_center_layout.py:521`), while `CardFlow` clears pending episodes/queues/snapshots, `ElementalTuning`/`BoardGuard` reset cleanly, and `GameNotStarted` clears recovery evidence/cooldown.
+- `FrameManager.OnFrameArrived(frame_buffer)` runs:
+  1. Optional WeMeet crop + capture test (if `Resize()` occurred since the last frame, stamp `obs.resized = True` on the next `FrameObservation` — or step a synthetic resize observation if invoked directly — so Layer 2 and offline tapes deterministically clear `CardFlow` episodes and `ElementalTuning` state);
+  2. `obs = self.sensors.Sense(frame_buffer, self.ctx.clock.PerfCounter(), self.ctx.clock.Now(), self._directive)` — inside `Sense()`, sense `Turn` FIRST on the current frame and allow `MyPlayed`/`OpPlayed` sensing whenever EITHER the previous `directive.need_*_played` is True OR the **current frame's** `turn_raw` matches that side (preserving ineligible-side skipping for `test_cv_tasks.py:241` while never losing frame 1 of a 2-frame `leading` card; arbitration remains 100% inside `GameLogicEngine`);
+  3. Define tapped preview callback wrapping `self.sensors.ResolveTuningPreview` so any returned `card_id` is recorded onto `obs.resolved_tuning_preview`;
+  4. `events, self._directive = self.logic.Step(obs, resolve_preview=tapped_resolve)`;
+  5. If `self.observation_sink`: `self.observation_sink(obs)`;
+  6. Sync mirror fields and emit each `EmittedEvent` via `self.ctx.EmitEvent(...)` (preserving `[GameState]` `LogDebug` lines for `LogSink.transitions` parity).
+- `TaskRegistry` continues to expose the existing named adapters (`GameStart`, `GameOver`, `GamePhase`, `Round`, `CardBack`, `CardFlow`, `AllCharacters`, `MyPlayed`, `OpPlayed`, `ElementalTuning`, `StartingHand`, `NatureAndWisdom_*`) backed by the exact same single-source sensor kernels so Stage 1A `pipeline/backend.py` (`observe_image`) and all existing unit tests remain 100% green with zero duplicated CV code.
+
+### 9.2 Audit Defect Fixes (A1–A4)
+1. **A1 — `NatureAndWisdom` Select Long-Think Protection**:
+   - In `Select` stage, refresh `_last_progress_t = obs.t` whenever **any center cards are still visible** (`obs.center_count > 0`, indicating the selection overlay is still open and the player is legitimately thinking for 30–90s!), NOT only when `cards` IDs mutate!
+   - When `obs.center_count == 0` in `Select` (selection UI has vanished without emitting `GamePhase == Action`, `Round` advance, or `Turn` reappearance), trigger non-flushing forced watchdog exit after **`10.0s`** of continuous empty-center absence.
+   - Keep an automatic-animation timeout of **`15.0s`** for `Draw` and `Count` stages (where the player cannot stall indefinitely).
+2. **A2 — Self-POV Tuning Slow-Drag Preview Window (`0.80s -> 1.80s`)**:
+   - Expand `PreviewSensor.ResolveTuningPreview(valid_after, enter_t)` search window to **strict `timestamp > valid_after` AND `enter_t - 1.80 <= timestamp <= enter_t`** across the 36-slot (50ms) ring buffer so slow 0.9–1.5s card drags still resolve their exact card name, while strict `timestamp > _preview_valid_after` (updated on every `MyPlayed` and confirmed tuning) blocks cross-attribution to any earlier card.
+3. **A3 — `CardBack` Path A (`History`) Anti-Corruption Guard Across All States**:
+   - Apply the same safety guards uniformly to `History` button capture across **all** states (`GameNotStarted`, `StartingHand`, `ActionPhase`), not only `pre_game`:
+     - Require `not board_guard.is_dimmed`;
+     - Require real texture (`my_patch.std() >= 15.0` before writing `my_card_back*`; `op_patch.std() >= 15.0` before writing `op_card_back*`);
+     - **Persistent capture arming + temporal stability**: Because `History`'s `StreamFilter` emits a one-shot edge signal and enters cooldown, latch `history_capture_armed = True` when `History` confirms (and also begin sampling the lightweight `::2` deck pile tracker while `History` is pending or armed) until both sides lock (or state resets). Capture each side as soon as `not is_dimmed`, `std >= 15.0`, and `mean_abs_diff < 4.0` across `>= 2` consecutive samples (`>= 0.05s`) so a flying card/particle on the History confirmation frame can neither poison card backs nor permanently drop the capture! Update the single-tick History test (`test_logic_pipeline_v2.py:642`) to supply 2-frame temporal evidence.
+     - Keep Path B (`_CalibrateDecks`: `not is_dimmed`, `round >= 1 or turn != Null`, `std >= 15.0`, `>= 0.25s` & `>= 3` frames stable) running independently as fallback until both backs are locked.
+4. **A4 — `StartingHand` All-`-1` Flush Skip**:
+   - On `StartingHand -> ActionPhase` transition, if `all(card == -1 for card in starting_hand_cards)`, ALWAYS skip emitting `MyDrawn([-1, -1, -1, -1, -1])` and call `Reset()` instead of `Flush()` (removing the fragile `round > 1` prerequisite that leaked `[-1]*5` on `clip_spectator_1080p.mp4 @ t=7.00s` before Round 11 banner appeared). Preserve `-1` placeholders whenever at least 1 of the 5 slots was recognized cleanly (normal partial starting hand).
+
+### 9.3 Architectural & Feature Enhancements (B5–B8)
+5. **B5 — State-Invariant Bottom-Right Observer/Replay Mode Detection & Observer Tuning**:
+   - Add `AuxiliaryRegion(ratio_type, "ReplayControlBar", w, h)` covering the bottom-right play/pause + speed pill:
+     - `E16_9`: `(0.790, 0.840, 0.205, 0.150)` (search area enclosing the pill across 720p/1080p/2K/4K)
+     - `E16_10`: `(0.790, 0.855, 0.205, 0.135)` (bottom-pinned `0.90` vertical scale)
+     - 21:9 series: standard horizontal pillarbox scaling.
+   - **Zero-Overfit Twin-Ring Capsule Detector (`watcher/text_cv.py:MatchReplayControlBar`)**:
+     - Downscale crop to `(68, 31)` grayscale and evaluate a masked twin-ring capsule template (`tw=42, th=20`, 4 scales `0.88/0.96/1.04/1.12`) where the **inner icon core (`r < 2.8`) of BOTH circles is masked out ("don't care")** — strictly invariant to user clicks toggling `⏸`↔`▶` or `1×`↔`2×` highlight colors!
+     - Require BOTH `masked_zncc >= 0.70` AND `min(left_ring_mean - capsule_bg, right_ring_mean - capsule_bg) >= 45.0` (empirically `0.786–0.808` / `65.4–112.3` on 720p/1080p/16:10 replays vs `<= 0.635` / `<= 26.1` across all 9 self-POV/non-replay clips!).
+     - NEVER inspect the bottom-left player avatar (which is present in both self-POV and observer views) and NEVER rely on `⊘` disabled skill buttons (which also appear during opponent turns in self-POV).
+     - Polled at low cadence (`0.50s` / 2 Hz) in `"auto"` mode; once confirmed over `>= 2` hits (or `observer_mode == "observer"` explicitly configured), latches `is_observer = True` for the remainder of the match (`0.000 ms` thereafter; resets on `StartNewGame`).
+   - **Observer/Replay Elemental Tuning Logic (Mutually Exclusive with `OpPlayed`!)**:
+     - When `is_observer` is True:
+       - Disable self-POV `ElementalTuning` (`need_tuning_ring = False`, `need_tuning_chevron = False`), and enable lightweight **`need_observer_dice_ring = True`** (10 Hz `16x96` `RightDice` Lab + tiny raw `DiceCount` badge crop ring, zero `PreviewCard` crops and zero idle digit matching!).
+       - Keep `OpPlayed` sensor active during `ETurn.My` (in addition to `ETurn.Op`), routed into a dedicated `observer_tune_filter` (`CARD_PLAYED_PROFILE`) inside `GameLogicEngine` ONLY when **`turn == ETurn.My` AND `raw_turn != ETurn.Op` AND `op_played_filter` has no active trailing candidate AND `op_played_filter` is NOT currently holding that same card in post-emit cooldown (`not (not op_played_filter.PrevSignalHasLeft() and card_id == op_played_filter.value)`)** (strictly mutually exclusive across `leading`, `trailing`, AND already-confirmed `OpPlayed` departure frames!).
+       - When `observer_tune_filter` confirms a card on the right-side `OpPlayed` slot (verified on `clip_pc_720p @ 83.2s` `割舍软弱之心` and `clip_1610_replay @ 100.8s` `唯此一心`!), arm pending observer tuning by freezing the pre-card `RightDice` baseline (`t_card - 0.40s`, falling back to earliest ring sample if younger) and waiting `0.55s` (or until card leaves + `0.25s`, canceling immediately if `turn` becomes `ETurn.Op` or `OpPlayed` triggers!).
+       - **Explicit Visible vs Hidden Dice Policy**:
+         - If `obs.dice_visible` is True (right dice column present, not collapsed): REQUIRE `dice_delta_frac >= 0.04 and dice_delta_mean >= 3.5` AND `(pre_dice_count < 0 or post_dice_count < 0 or post_dice_count >= pre_dice_count)`. If visible dice are unchanged (or shrunk), REJECT!
+         - If `obs.dice_visible` is False (spectator explicitly collapsed the `<` right dice tray so `pre_dice_count < 0 and post_dice_count < 0` and dice strip is uniform dark felt): emit `MyDiscard(reason="tuned")` iff `turn == ETurn.My` and `raw_turn == ETurn.My` stayed stable through confirmation.
+6. **B6 — Tuning Cancel-vs-Spend Race Guard via `DiceCount`**:
+   - Add `AuxiliaryRegion(ratio_type, "DiceCount", w, h)` for the circular total-dice badge directly above `RightDice`:
+     - `E16_9`: `(0.954, 0.102, 0.036, 0.046)`
+     - `E16_10`: `(0.954, 0.095, 0.036, 0.044)`
+     - 21:9 series: standard pillarbox scaling.
+   - Add `ReadDiceCount(bgr_crop, templates)` in `watcher/text_cv.py`: mask the inner circle (`0.30 * cw/ch`, excluding the outer golden rim!), threshold bright white text (`>= 185`), filter contours (`h >= 0.22 * ch`, `w >= 3`), and classify digits left-to-right via existing `MatchDigit(..., is_cost=False)` (returning `-1` if unreadable/occluded). Zero new template arrays and `0.000 ms` idle cost: store only the tiny raw `DiceCount` badge crop (`~40x40` gray) alongside `(t, ..., dice_lab)` in the self-POV and observer dice rings, and decode `ReadDiceCount()` lazily ONLY on the selected historical baseline sample at freeze time (temporally paired with `pre_dice_lab`!) and on the post-settle frame at confirm time!
+   - In `GameLogicEngine` tuning confirmation: require `dice_delta_frac >= 0.04 and dice_delta_mean >= 3.5` **AND** `(pre_dice_count < 0 or post_dice_count < 0 or post_dice_count >= pre_dice_count)`. If both pre and post counts are cleanly read and `post_dice_count < pre_dice_count` (dice spent by a skill/switch right after cancel), reject the tuning event cleanly!
+7. **B7 — Single-Frame Peak Flattening & Redundant Probe Elimination**:
+   - **Time-Sliced `CharInGame` Fallback**: Instead of scanning up to `6 × 2 = 12` character boxes in a single frame (`18–28.6 ms` peak at 1080p), `SensorPipeline` scans **at most 1 unknown character slot (2 offset boxes: base + `active_deltaY`, `~3 ms`)** per `0.06s` tick in round-robin order across `directive.unknown_char_slots` (giving each unknown slot a `~0.36s` revisit cadence when 6 are unknown and speeding up to `0.06s` as slots lock — cutting single-frame peak by ~8× while completing full 6-character recovery in `0.72–1.02s`!).
+   - **CRITICAL Filter Rule**: Update `CHAR_IN_GAME_FALLBACK_PROFILE["max_dt"] = 0.45`, and in `GameLogicEngine`, advance `fallback_filter.Filter(...)` **ONLY for slot indices actually present in `obs.char_ingame`** (NEVER feeding `-1` to unsampled slots!).
+   - **Phase-Staggered Periodic Scheduling**: Offset periodic throttled sensor timers (`GameStart` 100ms phase `+0.00s`, `GameOver` 100ms phase `+0.033s`, `CharInGame` 60ms phase `+0.017s`, `ReplayControlBar` 500ms phase `+0.05s`) to reduce same-frame periodic overlap under steady frame cadence.
+   - **Immediate `down_glide` Pruning**: In `SensorDirective.departure_probes`, once `max(my_flip, op_flip) >= 0.58`, set `need_glide = False` immediately so `SensorPipeline` skips `down_glide` for all remaining frames of the `0.90s` flip window.
+8. **B8 — Pure-Signal Simulation Suite, Observation-Tape Tooling & Unified Remote Video Corpus**:
+   - Add `src/LumiTracker.Watcher/watcher/test/test_logic_engine_pure.py` (wired into `cicd/scripts/verify.ps1`): imports ONLY `watcher.logic` (asserting `'cv2' not in sys.modules`!) and exercises pure `FrameObservation` timelines covering:
+     - `NatureAndWisdom` 40s Select long-think (stays alive & flushes accurately) vs 10s empty-center watchdog recovery;
+     - Self-POV slow-drag `1.4s` tuning preview resolution + strict `timestamp > valid_after` boundary + scalar cancel-then-immediate-skill (`post_dice_count < pre_dice_count` reject vs `-1` fallback) + `obs.resized` episode/tuning reset parity;
+     - `CardBack` Path A persistent `history_capture_armed` logic and `clear_card_backs` vs `dirty_invalidate` directive separation;
+     - `StartingHand` all-`-1` flush skip at Round 0 & Round 11 vs partial-read preservation;
+     - Observer/Replay mode latch + `ETurn.My` right-side tuning emission + visible-unchanged reject + collapsed-dice allow + `OpPlayed` leading/trailing/cooldown exclusion;
+     - `CharInGame` round-robin unsampled-slot preservation (confirming 6 slots in `~1.0s`);
+     - `CardFlow` 15fps teleport draw + create-deck + create-hand + effect-discard + `active_center_snapshot_id` first-frame probe + `flip >= 0.58` `need_glide=False` directive pruning;
+     - 1x vs 2x synthetic timeline parity & lossless JSONL `FrameObservation` tape replay (including `resolved_tuning_preview` named tuning reproduction and `resized` markers)!
+   - Separate visual CV tests in `test_logic_pipeline_v2.py` (`ReadDiceCount` on `0`/`10`/occluded/unreadable, `MatchReplayControlBar` including synthetic clicked `⏸`/`▶`/`1×`/`2×` icon flips, `CardBack` Path A visual texture/stability rejection), and explicitly migrate legacy test assertions superseded by A3/A4/B7 (`test_logic_pipeline_v2.py:642` 2-frame History stability, `test_logic_pipeline_v2.py:871` Round 0/1 all-`-1` starting-hand skip while keeping partial-hand preservation, and `test_cv_tasks.py:348,398` time-sliced 2-box/tick `CharInGame` round-robin batches).
+   - Add lightweight CLI helper `src/LumiTracker.Watcher/watcher/logic/tape.py` (`record_tape` / `replay_tape`) enabling sub-second offline logic regression across saved `FrameObservation` JSONL tapes.
+   - Unify `cards/testcases/pack.json` (add `"remote_media": "media/remote"`) and `cards/testcases/cases/videos.json` (register all 8 curated PC remote videos with exact `remote: {url, clip, quality}` matching local files placed in `cards/testcases/media/remote/` alongside matching `complete: true` `.remote.json` sidecars — never deleting originals in `media/videos/`!), verifying BOTH `run_pipeline.py validate --all` AND `run_pipeline.py fetch --suite videos --offline` / offline replay availability.

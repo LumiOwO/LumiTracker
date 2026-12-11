@@ -59,28 +59,7 @@ class RoundTask(TaskBase):
         self.TickRound()
 
     def TickTurn(self):
-        buffer = self.frame_buffer[
-            self.turn_crop_box.top  : self.turn_crop_box.bottom, 
-            self.turn_crop_box.left : self.turn_crop_box.right
-        ]
-        if "turn_lab" in getattr(self.db, "templates", {}):
-            detected, dist = MatchTurn(buffer, self.db.templates)
-        else:
-            feature = ExtractFeature_Control_Single(buffer, ctx=self.ctx)
-            # self.buffer = buffer  # debug
-
-            detected = ETurn.Null
-            dist = 100
-            if True:
-                dist = FeatureDistance(feature, self.my_turn_feature)
-                if dist <= self.ctx.cfg.strict_threshold:
-                    detected = ETurn.My
-
-            if detected == ETurn.Null:
-                dist = FeatureDistance(feature, self.op_turn_feature)
-                if dist <= self.ctx.cfg.strict_threshold:
-                    detected = ETurn.Op
-
+        detected, dist = self.DetectTurn()
         self.raw_turn = detected
         detected = self.turn_filter.Filter(detected, dist)
         if detected != ETurn.Null:
@@ -96,7 +75,7 @@ class RoundTask(TaskBase):
             self.filter.Filter(-1)
             return
         buffer = self.frame_buffer[
-            self.crop_box.top  : self.crop_box.bottom, 
+            self.crop_box.top  : self.crop_box.bottom,
             self.crop_box.left : self.crop_box.right
         ]
 
@@ -212,3 +191,28 @@ class RoundTask(TaskBase):
         merged_bboxes.append(current_bbox)
 
         return merged_bboxes
+
+    def DetectTurn(self):
+        buffer = self.frame_buffer[
+            self.turn_crop_box.top  : self.turn_crop_box.bottom,
+            self.turn_crop_box.left : self.turn_crop_box.right
+        ]
+        if "turn_lab" in getattr(self.db, "templates", {}):
+            detected, dist = MatchTurn(buffer, self.db.templates)
+        else:
+            feature = ExtractFeature_Control_Single(buffer, ctx=self.ctx)
+            # self.buffer = buffer  # debug
+
+            detected = ETurn.Null
+            dist = 100
+            if True:
+                dist = FeatureDistance(feature, self.my_turn_feature)
+                if dist <= self.ctx.cfg.strict_threshold:
+                    detected = ETurn.My
+
+            if detected == ETurn.Null:
+                dist = FeatureDistance(feature, self.op_turn_feature)
+                if dist <= self.ctx.cfg.strict_threshold:
+                    detected = ETurn.Op
+
+        return detected, float(dist)

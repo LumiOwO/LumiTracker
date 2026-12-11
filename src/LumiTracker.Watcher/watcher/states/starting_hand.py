@@ -44,7 +44,7 @@ class GameStateStartingHand(GameState):
     @override
     def OnExit(self, to_state):
         if to_state == EGameState.ActionPhase:
-            if self.fm.round > 1 and all(card == -1 for card in self.task_registry.StartingHand.cards):
+            if all(card == -1 for card in self.task_registry.StartingHand.cards):
                 self.task_registry.StartingHand.Reset()
             else:
                 self.task_registry.StartingHand.Flush()

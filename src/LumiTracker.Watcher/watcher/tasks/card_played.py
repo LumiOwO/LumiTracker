@@ -46,18 +46,7 @@ class CardPlayedTask(TaskBase):
         if self._detection_mode is None:
             self.card_handler.region_buffer = None
             return -1, 100
-        dependencies = (self.fm.turn, self._detection_mode, self._TrailingCandidate())
-        box = self.card_handler.crop_box
-        if self.CanSkip("main", box, dependencies=dependencies):
-            return -1, 100
-        card_id, dist, dists = self.card_handler.Update(self.frame_buffer, self.db)
-        self.ObserveRegion("main", box, card_id < 0, dependencies=dependencies)
-        self._updated_this_tick = True
-        if self.ctx.cfg.DEBUG and False:
-            # if (self.event_type == EGameEvent.MyPlayed) and True: #(card_id != -1):
-                # SaveImage(self.card_handler.region_buffer, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}{self.fm.frame_count}.png"))
-            if (True) and (card_id != -1):
-                self.ctx.LogDebug(info=f'{dists=}, {self.event_type.name}: {CardName(card_id, self.db)}')
+        card_id, dist = self.SenseCard((self.fm.turn, self._detection_mode, self._TrailingCandidate()))
         # Fresh owned evidence retains trailing eligibility across raw-turn jitter.
         if self._detection_mode == "leading" and card_id >= 0 and card_id == self._TrailingCandidate():
             self._detection_mode = "trailing"
@@ -129,3 +118,12 @@ class CardPlayedTask(TaskBase):
         if self.ctx.cfg.DEBUG_SAVE and self._updated_this_tick:
             image = self.card_handler.region_buffer
             SaveImage(image, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}{self.fm.frame_count}.png"))
+
+    def SenseCard(self, dependencies=None):
+        box = self.card_handler.crop_box
+        if self.CanSkip("main", box, dependencies=dependencies):
+            return -1, 100
+        card_id, dist, dists = self.card_handler.Update(self.frame_buffer, self.db)
+        self.ObserveRegion("main", box, card_id < 0, dependencies=dependencies)
+        self._updated_this_tick = True
+        return card_id, dist

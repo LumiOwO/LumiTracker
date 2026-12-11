@@ -12,22 +12,33 @@ from .dirty_gate import DirtyGate
 from .board_guard import BoardGuard
 
 from ..states import *
+from ..logic import GameLogicEngine
+from ..sensors import VisualSensorPipeline
+from ..feature import CardName, ChracterName
 
 class FrameManager:
-    def __init__(self, client_type=EClientType.YuanShen, log_dir="", test_on_resize=False, db=None, ctx=None):
+    def __init__(self, client_type=EClientType.YuanShen, log_dir="", test_on_resize=False, db=None, ctx=None,
+                 observer_mode=None, observation_sink=None):
         self.ctx = RuntimeContext(db=db) if ctx is None else ctx
         if db is not None:
             self.ctx.db = db
         self.db = self.ctx.db
         if db is None and not self.db.data:
             self.db.Load()
-        self.match_state = MatchState(game_start_time=self.ctx.clock.Now())
+        resolved_mode = getattr(self.ctx.cfg, "observer_mode", "auto") if observer_mode is None else observer_mode
+        self.logic = GameLogicEngine(observer_mode=resolved_mode, cfg=self.ctx.cfg, logger=self.ctx.LogDebug)
+        self.logic.game_start_time = self.ctx.clock.Now()
         self.cropper = WeMeetContentCropper(self.ctx)
         self.dirty_gate = DirtyGate(self.ctx.clock)
         self.turn_changed_at = self.ctx.clock.PerfCounter()
         self.turn_epoch = 0
         self.board_guard = BoardGuard(self.ctx)
         self.task_registry = TaskRegistry(self)
+
+        self.sensors = VisualSensorPipeline(self)
+        self.match_state = MatchState(self.logic, self.sensors)
+        self.observation_sink = observation_sink
+        self._directive = self.logic.directive
 
         # game states for state machine
         self.states = [
@@ -93,6 +104,8 @@ class FrameManager:
         self.content_not_found_warned = False
         self.board_guard.OnResize(client_width, client_height, ratio_type)
         self.task_registry.OnResize(client_width, client_height, ratio_type)
+        self.sensors.OnResize(client_width, client_height, ratio_type)
+        self.logic.Resize()
 
         if self.client_type != EClientType.WeMeet.name:
             self._ResizeCardBacks(client_width, client_height, ratio_type)
@@ -146,6 +159,8 @@ class FrameManager:
                 ratio_type = self.ctx.regions.GetRatioType(width, height)
                 self.board_guard.OnResize(width, height, ratio_type)
                 self.task_registry.OnResize(width, height, ratio_type)
+                self.sensors.OnResize(width, height, ratio_type)
+                self.logic.Resize()
                 if (width, height) != self._last_card_back_size:
                     self._ResizeCardBacks(width, height, ratio_type)
 
@@ -157,38 +172,30 @@ class FrameManager:
             self.CaptureTest(frame_buffer)
             self.need_capture = False
 
-        ####################
-        # Main tasks
-        # Note: No PreTick & PostTick is needed right now.
-        if self.state.GetState() != EGameState.GameNotStarted:
-            self.board_guard.Tick(frame_buffer, self.task_registry.ElementalTuning.in_tuning)
-        self.dirty_gate.Prepare(frame_buffer, self.tasks)
-        for task in self.tasks:
-            task.SetFrameBuffer(frame_buffer)
-            if self.state.GetState() == EGameState.ActionPhase and task in (
-                    self.task_registry.GameStart, self.task_registry.GameOver):
-                if task.CanThrottle(0.10):
-                    task.SkipIdleTick()
-                    continue
-            task.Tick()
+        self._directive = self.logic._Directive(self._directive)
+        obs = self.sensors.Sense(frame_buffer, self.ctx.clock.PerfCounter(), self.ctx.clock.Now(), self._directive)
 
-        # State transfer
-        old_state = self.state.GetState()
-        if self.task_registry.GameStart.detected:
-            new_state = EGameState.StartingHand
-        else:
-            new_state = self.state.Next()
-        transfer = (self.task_registry.GameStart.detected) or (new_state != old_state)
+        def resolve_preview(valid_after, enter_t, lookback_s=1.80):
+            card = self.sensors.ResolveTuningPreview(valid_after, enter_t, lookback_s=lookback_s)
+            obs.resolved_tuning_preview = card
+            return card
 
-        if transfer:
-            self.dirty_gate.Invalidate()
-            self.ctx.LogDebug(info=f"[GameState] {old_state.name} ---> {new_state.name}")
+        events, self._directive = self.logic.Step(obs, resolve_preview=resolve_preview)
+        if self.observation_sink is not None:
+            self.observation_sink(obs)
 
-            self.state.OnExit(to_state=new_state)
-            self.state = self.states[new_state.value]
-            self.state.OnEnter(from_state=old_state)
-
-        self.tasks = self.state.CollectTasks()
+        for event in events:
+            payload = dict(event.payload)
+            if "card_id" in payload:
+                payload["name"] = CardName(payload["card_id"], self.db)
+            if "cards" in payload:
+                cards = payload["cards"]
+                if event.event in ("MyCharacters", "OpCharacters"):
+                    named = cards[3:] if event.event == "OpCharacters" else cards
+                    payload["names"] = [ChracterName(card, self.db) for card in named]
+                else:
+                    payload["names"] = [CardName(card, self.db) for card in cards]
+            self.ctx.EmitEvent(EGameEvent[event.event], **payload)
 
         # Logs
         self.frame_count += 1
@@ -264,35 +271,35 @@ class FrameManager:
 
     @property
     def my_card_back(self):
-        return self.match_state.my_card_back
+        return self.sensors.my_card_back
 
     @my_card_back.setter
     def my_card_back(self, value):
-        self.match_state.my_card_back = value
+        self.sensors.my_card_back = value
 
     @property
     def op_card_back(self):
-        return self.match_state.op_card_back
+        return self.sensors.op_card_back
 
     @op_card_back.setter
     def op_card_back(self, value):
-        self.match_state.op_card_back = value
+        self.sensors.op_card_back = value
 
     @property
     def my_card_back_bgr(self):
-        return self.match_state.my_card_back_bgr
+        return self.sensors.my_card_back_bgr
 
     @my_card_back_bgr.setter
     def my_card_back_bgr(self, value):
-        self.match_state.my_card_back_bgr = value
+        self.sensors.my_card_back_bgr = value
 
     @property
     def op_card_back_bgr(self):
-        return self.match_state.op_card_back_bgr
+        return self.sensors.op_card_back_bgr
 
     @op_card_back_bgr.setter
     def op_card_back_bgr(self, value):
-        self.match_state.op_card_back_bgr = value
+        self.sensors.op_card_back_bgr = value
 
     @property
     def op_characters(self):
@@ -325,3 +332,40 @@ class FrameManager:
     @starting_hand.setter
     def starting_hand(self, value):
         self.match_state.starting_hand = value
+
+    @property
+    def state(self):
+        return self.states[EGameState[self.logic.state_name].value]
+
+    @state.setter
+    def state(self, value):
+        raw = value.GetState()
+        self.logic.state_name = raw.name if hasattr(raw, "name") else EGameState(raw).name
+
+    @property
+    def turn_changed_at(self):
+        return self.logic.turn_changed_at
+
+    @turn_changed_at.setter
+    def turn_changed_at(self, value):
+        self.logic.turn_changed_at = value
+
+    @property
+    def turn_epoch(self):
+        return self.logic.turn_epoch
+
+    @turn_epoch.setter
+    def turn_epoch(self, value):
+        self.logic.turn_epoch = value
+
+    @property
+    def my_card_back_ready(self):
+        return bool(self.my_card_back.size)
+
+    @property
+    def mid_match_join(self):
+        return self.match_state.mid_match_join
+
+    @mid_match_join.setter
+    def mid_match_join(self, value):
+        self.match_state.mid_match_join = value

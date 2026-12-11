@@ -44,18 +44,8 @@ class GameStartTask(TaskBase):
         if self.CanSkip("main", self.crop_box):
             self.SkipIdleTick()
             return
-        buffer = self.frame_buffer[
-            self.crop_box.top  : self.crop_box.bottom, 
-            self.crop_box.left : self.crop_box.right
-        ]
-
-        if "ctrls_strips" in getattr(self.db, "templates", {}):
-            identity, distance = MatchControlBanner(buffer, cv2.cvtColor(buffer, cv2.COLOR_BGR2GRAY), self.db.templates, [0])
-            start, dists = identity == 0, [distance]
-        else:
-            feature = ExtractFeature_Control(buffer, ctx=self.ctx)
-            ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
-            start = (dists[0] <= self.ctx.cfg.strict_threshold) and (ctrl_ids[0] == ECtrlType.GAME_START.value)
+        start, distance = self.DetectStart()
+        dists = [distance]
         self.ObserveRegion("main", self.crop_box, not start)
         # self.ctx.LogDebug(start=start, dists=dists[0])
         start = self.filter.Filter(start, dists[0])
@@ -69,10 +59,27 @@ class GameStartTask(TaskBase):
                 info=f"Game Started, last dist in window = {dists[0]}",
                 )
             if self.ctx.cfg.DEBUG_SAVE:
-                SaveImage(buffer, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}.png"))
+                box = self.crop_box
+                SaveImage(self.frame_buffer[box.top:box.bottom, box.left:box.right],
+                          os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}.png"))
 
             if self.filter.PrevSignalHasLeft():
                 self.Reset()
 
     def SkipIdleTick(self):
         self.detected = self.filter.Filter(False)
+
+    def DetectStart(self):
+        buffer = self.frame_buffer[
+            self.crop_box.top  : self.crop_box.bottom,
+            self.crop_box.left : self.crop_box.right
+        ]
+
+        if "ctrls_strips" in getattr(self.db, "templates", {}):
+            identity, distance = MatchControlBanner(buffer, cv2.cvtColor(buffer, cv2.COLOR_BGR2GRAY), self.db.templates, [0])
+            start, dists = identity == 0, [distance]
+        else:
+            feature = ExtractFeature_Control(buffer, ctx=self.ctx)
+            ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
+            start = (dists[0] <= self.ctx.cfg.strict_threshold) and (ctrl_ids[0] == ECtrlType.GAME_START.value)
+        return bool(start), float(dists[0])

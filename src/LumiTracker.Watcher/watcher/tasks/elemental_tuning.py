@@ -117,9 +117,10 @@ class ElementalTuningTask(TaskBase):
                                                 interpolation=cv2.INTER_LINEAR)[:, :, :3], self._DiceLab()))
             self._last_sample_t = now
 
-    def _ResolvePreview(self, enter_t, previews, valid_after=float("-inf")):
-        for timestamp, crop, _ in reversed(previews):
-            if timestamp <= valid_after or not enter_t - 0.80 <= timestamp <= enter_t:
+    def _ResolvePreview(self, enter_t, previews, valid_after=float("-inf"), lookback_s=1.80):
+        for sample in reversed(previews):
+            timestamp, crop = sample[:2]
+            if timestamp <= valid_after or not enter_t - lookback_s <= timestamp <= enter_t:
                 continue
             result = self.db.RecognizeCards([crop], ["action"])[0]
             if result.card_id >= 0 and result.details.get("l2", 0.0) >= 0.74:

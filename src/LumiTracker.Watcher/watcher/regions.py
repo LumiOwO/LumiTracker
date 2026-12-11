@@ -11,10 +11,14 @@ def AuxiliaryRegion(ratio_type, name, client_width, client_height):
         "TuningChevron": (0.486, 0.752, 0.028, 0.048),
         "TuningChevronSearch": (0.476, 0.740, 0.048, 0.072),
         "RightDice": (0.958, 0.160, 0.030, 0.360),
+        "ReplayControlBar": (0.790, 0.840, 0.205, 0.150),
+        "DiceCount": (0.954, 0.102, 0.036, 0.046),
         "BoardLuminance": (0.660, 0.180, 0.070, 0.145),
     }
     if ratio_type == ERatioType.E16_10:
         boxes.update(PreviewCard=(0.026, 0.086, 0.114, 0.310),
+                     ReplayControlBar=(0.790, 0.855, 0.205, 0.135),
+                     DiceCount=(0.954, 0.095, 0.036, 0.044),
                      RightDice=(0.958, 0.144, 0.030, 0.324),
                      TuningChevron=(0.486, 0.777, 0.028, 0.043),
                      TuningChevronSearch=(0.476, 0.730, 0.048, 0.105),

@@ -24,6 +24,8 @@ class TaskBase(ABC):
         return [("main", box)] if box is not None else []
 
     def FiltersAreIdle(self):
+        if hasattr(self, "sensor_idle"):
+            return self.sensor_idle
         filters = getattr(self, "filters", None)
         if filters is None:
             stream = getattr(self, "filter", None)

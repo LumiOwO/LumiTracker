@@ -11,7 +11,7 @@
   },
   {
     "site": "engine/frame_manager.py",
-    "index": 1,
+    "index": 2,
     "payload": {
       "type": "LogFps",
       "fps": "24.0"

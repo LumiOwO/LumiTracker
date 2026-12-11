@@ -267,8 +267,8 @@ class Stage2CorrectnessTests(unittest.TestCase):
         manager = self.MakeManager("WeMeet")
         manager.my_card_back = np.arange(120, dtype=np.uint8).reshape(12, 10)
         manager.op_card_back = manager.my_card_back.copy()
-        manager.tasks = []
-        manager.state.CollectTasks = lambda: []
+        from watcher.logic import FrameObservation
+        manager.sensors.Sense = lambda frame, t, now, directive: FrameObservation(t)
         manager.FindContentBox = lambda frame: setattr(manager, "content_box", (40, 20, 680, 380))
         frame = np.zeros((420, 760, 4), np.uint8)
         with patch.object(manager, "_ResizeCardBacks", wraps=manager._ResizeCardBacks) as resize_backs, \

@@ -5,6 +5,7 @@ from types import MappingProxyType, SimpleNamespace
 
 INTERNAL_DEFAULTS = MappingProxyType({
     "frame_limit": 50,
+    "observer_mode": "auto",
     "dirty_roi_gating": True,
     "stable_slot_l2_reuse": True,
     "feature_crop_box0": (0.16666666666666666, 0.4444444444444444, 0.23809523809523808, 0.4166666666666667),
@@ -63,6 +64,8 @@ def LoadConfig(user_config_path=None, overrides=None, base_config_path=None):
         if not valid:
             LogWarning(info="Invalid " + key + "; using internal default")
             data[key] = INTERNAL_DEFAULTS[key]
+    if data["observer_mode"] not in ("auto", "self", "observer"):
+        raise ValueError("observer_mode must be auto, self, or observer")
     return dict_to_simplenamespace(data)
 
 

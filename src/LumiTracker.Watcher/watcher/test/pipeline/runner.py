@@ -184,8 +184,8 @@ def parser():
             select.add_argument("--all", dest="all_cases", action="store_true")
         if command in ("fetch", "run"):
             child.add_argument("--refresh-media", action="store_true")
-        if command == "run":
             child.add_argument("--offline", action="store_true")
+        if command == "run":
             child.add_argument("--observe", action="store_true")
             child.add_argument("--benchmark", action="store_true")
             child.add_argument("--repeat", type=int, default=1)

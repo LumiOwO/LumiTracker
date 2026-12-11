@@ -88,6 +88,7 @@ class AllCharactersTask(TaskBase):
         self.my_emitted = False
         self.op_emitted = False
         self._last_fallback_scan = None
+        self._fallback_cursor = 0
         self.my_active_filter = StreamFilter(ctx=self.ctx, null_val=-1, **FAST_PROFILE)
         self.op_active_filter = StreamFilter(ctx=self.ctx, null_val=-1, **FAST_PROFILE)
         for i in range(6):
@@ -214,30 +215,16 @@ class AllCharactersTask(TaskBase):
         now = self.ctx.clock.PerfCounter()
         if self._last_fallback_scan is not None:
             elapsed = now - self._last_fallback_scan
-            if 0 <= elapsed < 0.20 - 1e-12:
+            if 0 <= elapsed < 0.06 - 1e-12:
                 return
             if elapsed < 0:
                 for task in unknown:
                     task.fallback_filter.Reset()
         self._last_fallback_scan = now
-        height, width = self.frame_buffer.shape[:2]
-        frame_box = CropBox(0, 0, width, height)
-        handlers, owners = [], []
-        for task in unknown:
-            for handler, dy in zip(task.fallback_handlers, (0, task.active_deltaY)):
-                box = task.crop_box
-                shifted = CropBox(box.left, box.top + dy, box.right, box.bottom + dy)
-                if not shifted.Inside(frame_box) or self._IsDefeated(shifted):
-                    continue
-                handler.OnResize(shifted)
-                handlers.append(handler)
-                owners.append(task)
-        results = CharacterCardHandler.UpdateBatch(handlers, self.frame_buffer, self.db) if handlers else []
-        best = {}
-        for task, handler, result in zip(owners, handlers, results):
-            card_id, dist, _ = result
-            if card_id >= 0 and (task not in best or dist < best[task][1]):
-                best[task] = (card_id, dist, handler.quality)
+        selected = next((task for task in unknown if task.index >= self._fallback_cursor), unknown[0])
+        self._fallback_cursor = (selected.index + 1) % 6
+        best = self.SenseInGame([selected.index])
+        unknown = [selected]
         for task in unknown:
             card_id, dist, quality = best.get(task, (-1, 100, None))
             signal = task.fallback_filter.Filter(card_id, dist=dist, quality=quality)
@@ -294,3 +281,25 @@ class AllCharactersTask(TaskBase):
                 op=self.op_active,
                 names=[ChracterName(my_card_id, self.db), ChracterName(op_card_id, self.db)]
                 )
+
+    def SenseInGame(self, indices):
+        selected = [self.tasks[i] for i in indices]
+        height, width = self.frame_buffer.shape[:2]
+        frame_box = CropBox(0, 0, width, height)
+        handlers, owners = [], []
+        for task in selected:
+            for handler, dy in zip(task.fallback_handlers, (0, task.active_deltaY)):
+                box = task.crop_box
+                shifted = CropBox(box.left, box.top + dy, box.right, box.bottom + dy)
+                if not shifted.Inside(frame_box) or self._IsDefeated(shifted):
+                    continue
+                handler.OnResize(shifted)
+                handlers.append(handler)
+                owners.append(task)
+        results = CharacterCardHandler.UpdateBatch(handlers, self.frame_buffer, self.db) if handlers else []
+        best = {}
+        for task, handler, result in zip(owners, handlers, results):
+            card_id, dist, _ = result
+            if card_id >= 0 and (task not in best or dist < best[task][1]):
+                best[task] = (card_id, dist, handler.quality)
+        return best
