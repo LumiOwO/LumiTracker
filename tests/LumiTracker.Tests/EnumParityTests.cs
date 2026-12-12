@@ -21,7 +21,7 @@ namespace LumiTracker.Tests
             var python = ParsePython(File.ReadAllText(Path.Combine(root, "src/LumiTracker.Watcher/watcher/enums.py"))
                 + "\n" + File.ReadAllText(Path.Combine(root, "src/LumiTracker.Watcher/watcher/_enums_gen.py")));
             Assert.Equal(Shared.Append("EClosingBehavior").Order(), csharp.Keys.Order());
-            Assert.Equal(Shared.Concat(["EGamePhase", "ETurn", "ECtrlType", "EAnnType"]).Order(), python.Keys.Order());
+            Assert.Equal(Shared.Concat(["EGamePhase", "ETurn"]).Order(), python.Keys.Order());
             foreach (string name in Shared)
             {
                 Assert.Equal(csharp[name].OrderBy(pair => pair.Key), python[name].OrderBy(pair => pair.Key));

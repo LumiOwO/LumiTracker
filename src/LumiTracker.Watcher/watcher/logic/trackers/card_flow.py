@@ -5,7 +5,7 @@ from statistics import median
 
 from watcher.enums import EGameEvent, ETurn
 from watcher.logic.base import LogicTracker
-from watcher.logic.observation import DepartureDirective
+from watcher.logic.observation import FLIP_THRESHOLD, DepartureDirective
 from watcher.logic.stream_filter import StreamFilter, CARD_FLOW_PROFILE
 
 
@@ -52,7 +52,7 @@ class CardFlowLogic:
     @staticmethod
     def _ProbeDeadline(info):
         disappear = info.t_disappear if info.t_disappear is not None else info.t_end
-        return disappear + (0.90 if max(info.max_my_flip, info.max_op_flip) >= 0.58 else 0.45)
+        return disappear + (0.90 if max(info.max_my_flip, info.max_op_flip) >= FLIP_THRESHOLD else 0.45)
 
     def Observe(self, obs):
         now = obs.t
@@ -216,7 +216,7 @@ class CardFlowLogic:
             return True
         now = self.ctx.clock.PerfCounter()
         disappear = info.t_disappear if info.t_disappear is not None else info.t_end
-        flip = max(info.max_my_flip, info.max_op_flip) >= 0.58
+        flip = max(info.max_my_flip, info.max_op_flip) >= FLIP_THRESHOLD
         deadline = disappear + (0.90 if flip else 0.45)
         pre_exit = next((b for b in self.my_deck_queue if not b.consumed
             and (b.direction == "exit" or (b.direction == "unknown" and b.t_end < info.t_begin))
@@ -228,7 +228,7 @@ class CardFlowLogic:
             and (b.direction == "enter" or (b.direction == "unknown" and flip))
             and disappear <= b.t_start <= deadline), None)
         event_type = EGameEvent.Invalid
-        if (pre_exit is not None and info.max_my_flip < 0.58 and self.fm.my_card_back_ready
+        if (pre_exit is not None and info.max_my_flip < FLIP_THRESHOLD and self.fm.my_card_back_ready
                 and (pre_exit.t_end < info.t_begin or now - disappear >= 0.15)):
             pre_exit.consumed = True
             if info.num_cards >= 2:
@@ -321,4 +321,4 @@ class CardFlowTracker(CardFlowLogic, LogicTracker):
             if item.t_disappear is not None and machine.clock.t >= self._ProbeDeadline(item):
                 continue
             d.departure_probes.append(DepartureDirective(item.snapshot_id, True,
-                max(item.max_my_flip, item.max_op_flip) < 0.58 and item.max_down_glide < 0.65))
+                max(item.max_my_flip, item.max_op_flip) < FLIP_THRESHOLD and item.max_down_glide < 0.65))

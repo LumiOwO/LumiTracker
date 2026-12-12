@@ -121,8 +121,8 @@ data, replacing static per-card fixtures. The current dataset matches 737/737 as
 3-4 seconds. It also checks integrity and close pairs across five recognition families.
 Canonical card IDs are append-only; expectations need no content digests or database bindings.
 In test expectations (`expect` and video event `payload`), `identity`, `card_id`, `cards`, and
-`starting_hand` accept stable enum member names (`EActionCard`, `ECharacterCard`, `ECtrlType`,
-such as `"CountdownToTheShow2"` or `"ROUND_EN"`) so token expectations never break when new
+`starting_hand` accept stable enum member names (`EActionCard`, `ECharacterCard`) or semantic
+control group names (such as `"CountdownToTheShow2"`, `"round"`, or `"game_start"`) so expectations never break when new
 sharable cards shift numeric offsets; numeric IDs remain supported, and production IPC stays integer.
 
 Use `context.input_mode: "crop"` for control/digit crops and `digit_style: "outlined"` for

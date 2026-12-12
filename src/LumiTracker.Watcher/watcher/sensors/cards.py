@@ -5,13 +5,13 @@ import os
 import cv2
 import numpy as np
 from .base import VisualSensor
-from watcher.enums import EAnnType, EGameEvent, ERegionType, ETurn
-from watcher.cv.feature import CropBox, ActionCardHandler, CharacterCardHandler, ExtractFeature_Digit_Binalized
+from watcher.enums import EGameEvent, ERegionType, ETurn
+from watcher.cv.feature import CropBox, ActionCardHandler, CharacterCardHandler
 from watcher.cv.text import MatchDigit
 from watcher.cv.image_io import SaveImage
 from watcher.cv.recognition import (L1_SIZE, action_center_mask, extract_l1_labs_batch,
     safe_mask, vector_from_lab, vectors_from_labs_batch)
-from watcher.logic.observation import DepartureProbeObs
+from watcher.logic.observation import FLIP_THRESHOLD, DepartureProbeObs
 
 
 class PlayedCardSensor(VisualSensor):
@@ -37,12 +37,7 @@ class PlayedCardSensor(VisualSensor):
         self._l2_cache = None
         self._precomputed_l1 = None
         region_type = ERegionType.OpPlayed if self.event_type == EGameEvent.OpPlayed else ERegionType.MyPlayed
-        box = self.ctx.regions[ratio_type][region_type]
-        left   = round(client_width  * box[0])
-        top    = round(client_height * box[1])
-        width  = round(client_width  * box[2])
-        height = round(client_height * box[3])
-        self.card_handler.OnResize(CropBox(left, top, left + width, top + height))
+        self.card_handler.OnResize(self.ResolveRegion(region_type, client_width, client_height, ratio_type))
 
     @staticmethod
     def _ReuseLifetime(result, recognizer):
@@ -140,11 +135,14 @@ class CharacterSlot:
 
 
 class CharacterSensor(VisualSensor):
+    MAX_CHAR_VS_PER_FRAME = 2
+
     def __init__(self, ctx):
         super().__init__(ctx)
         self.slots = [CharacterSlot(ctx, i) for i in range(6)]
         self.region = ERegionType.CharVS
         self._char_cursor = 0
+        self._vs_cursor = 0
 
     def SetRegionType(self, region):
         self.InvalidateDirtyCache()
@@ -159,11 +157,8 @@ class CharacterSensor(VisualSensor):
     def OnResize(self, client_width, client_height, ratio_type):
         self.InvalidateDirtyCache()
         self._resize_size = (client_width, client_height)
-        box          = self.ctx.regions[ratio_type][self.region]
-        left         = round(client_width  * box[0])
-        top          = round(client_height * box[1])
-        width        = round(client_width  * box[2])
-        height       = round(client_height * box[3])
+        region = self.ResolveRegion(self.region, client_width, client_height, ratio_type)
+        left, top, width, height = region.left, region.top, region.width, region.height
 
         box          = self.ctx.regions[ratio_type][ERegionType.CharMargin]
         marginVS     = round(client_width  * box[0])
@@ -236,7 +231,7 @@ class CharacterSensor(VisualSensor):
         recognizer = getattr(self.db, "recognizer", None)
         if handlers and recognizer is not None:
             labs = extract_l1_labs_batch([
-                self.frame_buffer[h.crop_box.top:h.crop_box.bottom, h.crop_box.left:h.crop_box.right]
+                self.Crop(h.crop_box)
                 for h in handlers], "char_ingame")
             vectors = vectors_from_labs_batch(labs, safe_mask("char_ingame", L1_SIZE),
                                                recognizer.l1_mask_indices["char_ingame"])
@@ -265,6 +260,7 @@ class CharacterSensor(VisualSensor):
     def Reset(self, scope="all"):
         super().Reset(scope)
         self._char_cursor = 0
+        self._vs_cursor = 0
 
     def Sense(self, frame, t, directive, obs):
         self.Begin(frame, directive)
@@ -275,6 +271,8 @@ class CharacterSensor(VisualSensor):
         if self.region != region:
             self.SetRegionType(region)
         if directive.char_mode == "vs":
+            indices = sorted(indices, key=lambda i: (i - self._vs_cursor) % 6)[:self.MAX_CHAR_VS_PER_FRAME]
+            self._vs_cursor = (indices[-1] + 1) % 6
             handlers = [self.slots[i].handler for i in indices]
             results = CharacterCardHandler.UpdateBatch(handlers, frame, self.db)
             obs.char_vs = [(i, int(card), float(dist), handler.quality)
@@ -288,6 +286,8 @@ class CharacterSensor(VisualSensor):
 
 class CenterLayoutSensor(VisualSensor):
     idle_key = "center"
+    MAX_FRESH_L2_PER_FRAME = 2
+    DEFERRED_SLOT = -2
     LAYOUT_SPAN_H = 4.90
     L1_STRONG = 0.66
     L1_FLOOR = 0.52
@@ -323,7 +323,9 @@ class CenterLayoutSensor(VisualSensor):
         self.last_fresh_l2_count = 0
         self._slot_l2_cache = {}
         self._slot_count = 0
+        self._fresh_cursor = 0
         self._slot_last_time = None
+        self._last_scan_boxes = 0
 
     def _Handlers(self, bboxes):
         while len(self._handler_pool) < len(bboxes):
@@ -342,12 +344,14 @@ class CenterLayoutSensor(VisualSensor):
         precomputed_l1 = self._ConsumePrecomputedL1(self.frame_buffer, bboxes)
         recognizer = getattr(self.db, "recognizer", None)
         can_cache = self.ctx.cfg.stable_slot_l2_reuse and precomputed_l1 is not None and recognizer is not None
+        if num_bboxes != self._slot_count:
+            self._fresh_cursor = 0
         if num_bboxes != self._slot_count or not can_cache:
             self._slot_l2_cache.clear()
         self._slot_count = num_bboxes
         results = [None] * num_bboxes
         fresh = []
-        confirmed_count = 0
+        confirmed_count = len(self._confirm_cache)
         for i, (bbox, handler) in enumerate(zip(bboxes, handlers)):
             cached = self._slot_l2_cache.get(i) if can_cache else None
             cur_l1 = None if precomputed_l1 is None or precomputed_l1[i] is None else precomputed_l1[i][0]
@@ -355,7 +359,6 @@ class CenterLayoutSensor(VisualSensor):
             confirmed = self._confirm_cache.get((id(self.frame_buffer), self._BoxKey(bbox), size))
             if (confirmed is not None and recognizer is not None
                     and confirmed.card_id not in recognizer.member_clusters):
-                confirmed_count += 1
                 handler._ExtractRegion(self.frame_buffer)
                 handler.quality, handler.details = confirmed.quality, confirmed.details
                 results[i] = (confirmed.card_id, confirmed.distance, confirmed.details)
@@ -377,7 +380,20 @@ class CenterLayoutSensor(VisualSensor):
                     if self.ctx.observer is not None:
                         self.ctx.observer.OnCardUpdated(handler, self.frame_buffer, result)
                     continue
+            self._slot_l2_cache.pop(i, None)
             fresh.append(i)
+        scan_cost = 1 if self._last_scan_boxes >= 24 else 0
+        # Keep at least one rotating fresh slot while under the hard L2 cap to prevent starvation.
+        floor = 1 if confirmed_count < self.MAX_FRESH_L2_PER_FRAME else 0
+        remaining = max(floor, self.MAX_FRESH_L2_PER_FRAME - confirmed_count - scan_cost)
+        if len(fresh) > remaining:
+            fresh.sort(key=lambda i: (i - self._fresh_cursor) % num_bboxes)
+            for i in fresh[remaining:]:
+                results[i] = (self.DEFERRED_SLOT, 100.0, {})
+                handlers[i].quality = 0.0
+            fresh = fresh[:remaining]
+            if fresh:
+                self._fresh_cursor = (fresh[-1] + 1) % num_bboxes
         self.last_fresh_l2_count = len(fresh) + confirmed_count
         if fresh:
             if self._l1_sims_stale and precomputed_l1 is not None and recognizer is not None:
@@ -396,7 +412,6 @@ class CenterLayoutSensor(VisualSensor):
                 precomputed_l1=None if precomputed_l1 is None else [precomputed_l1[i] for i in fresh])
             for i, result in zip(fresh, fresh_results):
                 results[i] = result
-                self._slot_l2_cache.pop(i, None)
                 if (can_cache and precomputed_l1[i] is not None and result[0] >= 0
                         and result[0] not in recognizer.member_clusters and self._ReusableDetails(result[2])):
                     self._slot_l2_cache[i] = (self._BoxKey(bboxes[i]), precomputed_l1[i][0].copy(),
@@ -431,19 +446,8 @@ class CenterLayoutSensor(VisualSensor):
         self._ClearSlotReuseCache()
         self._active_layout_cache = None
         self._l1_sims_stale = False
-        box    = self.ctx.regions[ratio_type][ERegionType.Center]        # left, top, width, height
-        left   = round(client_width  * box[0])
-        top    = round(client_height * box[1])
-        width  = round(client_width  * box[2])
-        height = round(client_height * box[3])
-        self.center_crop = CropBox(left, top, left + width, top + height)
-
-        box    = self.ctx.regions[ratio_type][ERegionType.FlowAnchor]
-        left   = round(client_width  * box[0])
-        top    = round(client_height * box[1])
-        width  = round(client_width  * box[2])
-        height = round(client_height * box[3])
-        self.flow_anchor = CropBox(left, top, left + width, top + height)
+        self.center_crop = self.ResolveRegion(ERegionType.Center, client_width, client_height, ratio_type)
+        self.flow_anchor = self.ResolveRegion(ERegionType.FlowAnchor, client_width, client_height, ratio_type)
 
         self._last_l1_cache = None
         recognizer = getattr(self.db, "recognizer", None)
@@ -463,6 +467,7 @@ class CenterLayoutSensor(VisualSensor):
             self._center_l1_T = np.ascontiguousarray(self._center_l1.T)
         self._action_l1_T = (None if self._center_l1 is None else
                              np.ascontiguousarray(self.db.templates["action_l1"][:len(self._center_l1)].T))
+        top, width, height = self.flow_anchor.top, self.flow_anchor.width, self.flow_anchor.height
         self.center_art_crop = CropBox(self.center_crop.left, top, self.center_crop.right, top + height)
         self._layout_boxes = {}
         bounds = CropBox(0, 0, client_width, client_height)
@@ -490,12 +495,12 @@ class CenterLayoutSensor(VisualSensor):
         cached = self._frame_labs
         if cached is None or cached[0] is not self.frame_buffer:
             return extract_l1_labs_batch([
-                self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in boxes], "action")
+                self.Crop(box) for box in boxes], "action")
         labs_by_box = cached[2]
         missing = [box for box in boxes if self._BoxKey(box) not in labs_by_box]
         if missing:
             labs = extract_l1_labs_batch([
-                self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in missing], "action")
+                self.Crop(box) for box in missing], "action")
             labs_by_box.update((self._BoxKey(box), lab) for box, lab in zip(missing, labs))
         return [labs_by_box[self._BoxKey(box)] for box in boxes]
 
@@ -505,7 +510,7 @@ class CenterLayoutSensor(VisualSensor):
         self._l1_sims_stale = False
         if not self.ctx.cfg.stable_slot_l2_reuse:
             self._active_layout_cache = None
-            self._ClearSlotReuseCache()
+            self._slot_l2_cache.clear()
         if self.ctx.cfg.DEBUG:
             self.bboxes = []
             self.center_buffer = self.frame_buffer[
@@ -526,6 +531,7 @@ class CenterLayoutSensor(VisualSensor):
         return result
 
     def _DetectCenterCards(self, read_costs=True):
+        self._last_scan_boxes = 0
         now = self.ctx.clock.PerfCounter()
         if self.ctx.cfg.stable_slot_l2_reuse and self._active_layout_cache is not None:
             result = self._TryActiveLayout(now, read_costs)
@@ -554,7 +560,7 @@ class CenterLayoutSensor(VisualSensor):
             if recognizer is None:
                 return len(boxes)
             entries = [cache[self._BoxKey(box)] for box in boxes]
-            images = [self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in boxes]
+            images = [self.Crop(box) for box in boxes]
             if full_mask:
                 vectors = vectors_from_labs_batch([entry[0] for entry in entries],
                     safe_mask("action", L1_SIZE), self._action_mask_idx)
@@ -636,9 +642,17 @@ class CenterLayoutSensor(VisualSensor):
                     continue
                 extras = [box for box, value in zip(extra_layout, values)
                           if value >= self.L1_STRONG and self._BoxKey(box) not in keys]
-                if confirm(extras) + count >= larger - 1:
-                    return [], []
+                # Stop once the remaining slots cannot change the superset veto.
+                needed = larger - 1 - count
+                extras.sort(key=lambda box: cache[self._BoxKey(box)][3])
+                for index, extra in enumerate(extras):
+                    if len(extras) - index < needed:
+                        break
+                    needed -= confirm([extra])
+                    if needed == 0:
+                        return [], []
 
+        self._last_scan_boxes = len(cache)
         entries = [cache[self._BoxKey(box)] for box in boxes]
         vectors = [entry[1] for entry in entries]
         similarities = [entry[2] for entry in entries]
@@ -764,32 +778,23 @@ class CenterLayoutSensor(VisualSensor):
                 continue
             binary  = binary[top:bottom, left:right]
 
-            if "digits_glyphs" in getattr(self.db, "templates", {}):
-                # Cost outlines vary horizontally with the card's perspective animation.
-                matches = [MatchDigit(cv2.resize(binary,
-                    (max(2, round(binary.shape[1] * scale)), binary.shape[0]), interpolation=cv2.INTER_AREA),
-                    self.db.templates, is_cost=True) for scale in (0.85, 0.90, 0.95, 1.0)]
+            # Cost outlines vary horizontally with the card's perspective animation.
+            matches = [MatchDigit(cv2.resize(binary,
+                (max(2, round(binary.shape[1] * scale)), binary.shape[0]), interpolation=cv2.INTER_AREA),
+                self.db.templates, is_cost=True) for scale in (0.85, 0.90, 0.95, 1.0)]
+            digit, _ = min(matches, key=lambda match: match[1] if match[0] >= 0 else float("inf"))
+            if digit < 0:
+                for quantile in (0.15, 0.25):
+                    _, alternate = cv2.threshold(content, min(np.searchsorted(cdf, quantile), 255),
+                                                 255, cv2.THRESH_BINARY_INV)
+                    x, y, w, h = cv2.boundingRect(alternate)
+                    if h < FILTER_H or w >= FILTER_W:
+                        continue
+                    glyph = alternate[y:y+h, x:x+w]
+                    matches.extend(MatchDigit(cv2.resize(glyph,
+                        (max(2, round(w * scale)), h), interpolation=cv2.INTER_AREA),
+                        self.db.templates, is_cost=True) for scale in (0.85, 0.90, 0.95, 1.0))
                 digit, _ = min(matches, key=lambda match: match[1] if match[0] >= 0 else float("inf"))
-                if digit < 0:
-                    for quantile in (0.15, 0.25):
-                        _, alternate = cv2.threshold(content, min(np.searchsorted(cdf, quantile), 255),
-                                                     255, cv2.THRESH_BINARY_INV)
-                        x, y, w, h = cv2.boundingRect(alternate)
-                        if h < FILTER_H or w >= FILTER_W:
-                            continue
-                        glyph = alternate[y:y+h, x:x+w]
-                        matches.extend(MatchDigit(cv2.resize(glyph,
-                            (max(2, round(w * scale)), h), interpolation=cv2.INTER_AREA),
-                            self.db.templates, is_cost=True) for scale in (0.85, 0.90, 0.95, 1.0))
-                    digit, _ = min(matches, key=lambda match: match[1] if match[0] >= 0 else float("inf"))
-            else:
-                feature = ExtractFeature_Digit_Binalized(binary, ctx=self.ctx)
-                results, dists = self.db.SearchByFeature(feature, EAnnType.DIGITS)
-                digit = results[0]
-                if digit < 10 or digit > 19 or dists[0] > self.ctx.cfg.strict_threshold:
-                    digit = -1
-                else:
-                    digit -= 10
 
             if 0 <= digit <= 6:
                 digit_x = crop_left + bbox.left + (left + right) / 2.0
@@ -941,7 +946,7 @@ class DepartureProbeSensor(VisualSensor):
         box = info.slot_boxes[0]
         self.card_backs.PrepareFlipTemplates(box)
         pw, ph = getattr(self.card_backs, "_flip_patch_size", None) or (max(1, box.width // 2), max(1, box.height // 2))
-        crop = self.frame_buffer[box.top:box.bottom, box.left:box.right]
+        crop = self.Crop(box)
         bgr_patch = gray_patch = None
         if any(is_bgr for is_bgr, _ in self.card_backs._flip_cache.values()):
             bgr_patch = np.ascontiguousarray(cv2.resize(crop, (pw, ph), interpolation=cv2.INTER_AREA)[:, :, :3])
@@ -965,7 +970,7 @@ class DepartureProbeSensor(VisualSensor):
             setattr(info, name, max(getattr(info, name), score))
             if shared_back:
                 info.max_op_flip = max(info.max_op_flip, score)
-        if (not getattr(info, "need_glide", True) or max(info.max_my_flip, info.max_op_flip) >= 0.58
+        if (not getattr(info, "need_glide", True) or max(info.max_my_flip, info.max_op_flip) >= FLIP_THRESHOLD
                 or info.max_down_glide >= 0.65 or not info.slot_thumbs):
             return
         height, width = self.frame_buffer.shape[:2]
@@ -975,7 +980,10 @@ class DepartureProbeSensor(VisualSensor):
         size = (round((right-left)*24/box.width), round((bottom-top)*36/box.height))
         if size[0] < 24 or size[1] < 36:
             return
-        compact = cv2.resize(corridor, size, interpolation=cv2.INTER_AREA)
+        # Average a 4x4 grid of bilinear samples to avoid aliasing small card details.
+        compact = cv2.resize(corridor, (size[0] * 4, size[1] * 4), interpolation=cv2.INTER_LINEAR)
+        compact = cv2.resize(compact, (size[0] * 2, size[1] * 2), interpolation=cv2.INTER_LINEAR)
+        compact = cv2.resize(compact, size, interpolation=cv2.INTER_LINEAR)
         gray = cv2.cvtColor(compact, cv2.COLOR_BGRA2GRAY if compact.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
         templates = self._glide_templates.get(info.snapshot_id)
         if templates is None:

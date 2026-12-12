@@ -397,13 +397,14 @@ class SchedulingTests(unittest.TestCase):
     def TestHeavyFramesAt14FpsConfirmAllCharacterSlots(self):
         from watcher.logic import GameStateMachine
         from watcher.enums import ERatioType
-        from watcher.logic.stream_filter import CHAR_IN_GAME_FALLBACK_PROFILE
+        from watcher.logic.stream_filter import CHAR_IN_GAME_FALLBACK_PROFILE, CHAR_VS_PROFILE
         ctx = make_context()
         pipeline = VisualSensorPipeline(ctx)
         pipeline.OnResize(1920, 1080, ERatioType.E16_9)
         machine = GameStateMachine()
         machine.state_name = "ActionPhase"
         tracker = machine.trackers["Characters"]
+        self.assertTrue(all(f.max_dt == CHAR_VS_PROFILE["max_dt"] for f in tracker.char_filters))
         directive = machine._Directive(SensorDirective())
         for sensor in pipeline._sensors:
             sensor.DirtyRegions = Mock(return_value=())

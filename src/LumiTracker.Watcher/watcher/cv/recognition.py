@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 
-DESCRIPTOR_VERSION = 2
+DESCRIPTOR_VERSION = 3
 L1_SIZE = (16, 24)
 L2_SIZE = (48, 72)
 SHIFT_RADIUS = 4
@@ -245,6 +245,28 @@ def _alignment_mask(kind):
     return mask
 
 
+@lru_cache(maxsize=None)
+def _alignment_weights(kind, scale=None):
+    mask = _alignment_mask(kind) if scale is None else _scaled_mask(scale)[1]
+    weights = mask.astype(np.float32)
+    weights.setflags(write=False)
+    return weights, max(float(weights.sum()), 1.0)
+
+
+@lru_cache(maxsize=None)
+def _block_mask_stats(kind, dx, dy, scale=None):
+    base = safe_mask(kind) if scale is None else _scaled_mask(scale)[0]
+    mask = base & _query_mask(kind, dx, dy)
+    valid = mask.reshape(6, 12, 4, 12).transpose(0, 2, 1, 3).reshape(24, 144).astype(np.float32)
+    counts = valid.sum(axis=1)
+    safe_counts = np.maximum(counts, 1)
+    usable = counts >= 72
+    valid.setflags(write=False)
+    usable.setflags(write=False)
+    safe_counts.setflags(write=False)
+    return valid, usable, safe_counts
+
+
 @lru_cache(maxsize=16)
 def _scaled_mask(scale):
     transform = cv2.getRotationMatrix2D((L2_SIZE[0] / 2, L2_SIZE[1] / 2), 0, scale)
@@ -260,43 +282,58 @@ def _scaled_mask(scale):
 
 
 class PreparedTemplate:
-    def __init__(self, template, kind, template_mask=None, align_mask=None):
+    def __init__(self, template, kind, template_mask=None, align_mask=None, scale=None):
         self.kind = kind
+        self._mask_scale = scale if scale is not None and scale != 1.0 else None
+        self._cached_mask = template_mask is None or self._mask_scale is not None
         self.mask = safe_mask(kind) if template_mask is None else template_mask
-        if align_mask is not None:
+        if self._mask_scale is not None:
+            self.align_mask = _scaled_mask(self._mask_scale)[1]
+            self.align_weights, self.align_count = _alignment_weights(kind, self._mask_scale)
+        elif align_mask is not None:
             self.align_mask = align_mask
+            self.align_weights = self.align_mask.astype(np.float32)
+            self.align_count = max(float(self.align_weights.sum()), 1.0)
         elif template_mask is None:
             self.align_mask = _alignment_mask(kind)
+            self.align_weights, self.align_count = _alignment_weights(kind)
         else:
             self.align_mask = cv2.erode(
                 (self.mask & safe_mask(kind)).astype(np.uint8), np.ones((9, 9), np.uint8),
                 borderType=cv2.BORDER_CONSTANT, borderValue=0)
+            self.align_weights = self.align_mask.astype(np.float32)
+            self.align_count = max(float(self.align_weights.sum()), 1.0)
         self.luminance = np.ascontiguousarray(template[:, :, 0], dtype=np.float32)
-        self.nonflat = np.std(self.luminance[self.align_mask != 0]) >= 2.0
-        self.align_weights = self.align_mask.astype(np.float32)
-        self.align_count = max(float(self.align_weights.sum()), 1.0)
-        centered = (self.luminance - (self.luminance * self.align_weights).sum() / self.align_count) * self.align_weights
-        self.align_template = centered / max(float(np.linalg.norm(centered)), 1e-6)
-        self.blocks = template.reshape(6, 12, 4, 12, 3).transpose(0, 2, 1, 3, 4).reshape(24, 144, 3).astype(np.float32)
+        mean_l = float((self.luminance * self.align_weights).sum()) / self.align_count
+        centered = (self.luminance - mean_l) * self.align_weights
+        energy = float(np.einsum("ij,ij->", centered, centered))
+        self.nonflat = (energy / self.align_count) >= 4.0
+        self.align_template = centered / max(math.sqrt(energy), 1e-6)
+        blocks = template.reshape(6, 12, 4, 12, 3).transpose(0, 2, 1, 3, 4).reshape(24, 144, 3)
+        self.block_l = np.ascontiguousarray(blocks[:, :, 0], dtype=np.float32)
+        self.block_ab = np.ascontiguousarray(blocks[:, :, 1:], dtype=np.float32) - 128.0
         self.statistics = {}
         self.statistics_flat = {}
 
     def Statistics(self, dx, dy):
         key = (dx, dy)
         if key not in self.statistics:
-            query = _query_mask(self.kind, dx, dy)
-            mask = self.mask & query
-            valid = mask.reshape(6, 12, 4, 12).transpose(0, 2, 1, 3).reshape(24, 144).astype(np.float32)
-            counts = valid.sum(axis=1)
-            safe_counts = np.maximum(counts, 1)
-            tl = self.blocks[:, :, 0]
+            if self._cached_mask:
+                valid, usable, safe_counts = _block_mask_stats(self.kind, dx, dy, self._mask_scale)
+            else:
+                mask = self.mask & _query_mask(self.kind, dx, dy)
+                valid = mask.reshape(6, 12, 4, 12).transpose(0, 2, 1, 3).reshape(24, 144).astype(np.float32)
+                counts = valid.sum(axis=1)
+                usable = counts >= 72
+                safe_counts = np.maximum(counts, 1)
+            tl = self.block_l
             tl = (tl - (tl * valid).sum(axis=1)[:, None] / safe_counts[:, None]) * valid
-            ta = (self.blocks[:, :, 1:] - 128.0) * valid[:, :, None]
+            ta = self.block_ab * valid[:, :, None]
             if len(self.statistics) >= 9:
                 oldest = next(iter(self.statistics))
                 self.statistics.pop(oldest)
                 self.statistics_flat.pop(oldest, None)
-            self.statistics[key] = (valid, counts >= 72, safe_counts, tl,
+            self.statistics[key] = (valid, usable, safe_counts, tl,
                                      (tl * tl).sum(axis=1), ta, (ta * ta).sum(axis=(1, 2)))
         value = self.statistics.pop(key)
         self.statistics[key] = value
@@ -621,7 +658,7 @@ class CardRecognizer:
                     if len(self.prepared_templates) >= 768:
                         self.prepared_templates.pop(next(iter(self.prepared_templates)))
                     align_mask = _scaled_mask(scale)[1] if scale != 1.0 else None
-                    self.prepared_templates[key] = PreparedTemplate(template, kind, mask, align_mask)
+                    self.prepared_templates[key] = PreparedTemplate(template, kind, mask, align_mask, scale=scale)
                 batch.append(template)
                 masks.append(mask)
                 prepared.append(self.prepared_templates[key])
@@ -630,7 +667,15 @@ class CardRecognizer:
                 evaluated[canonical] = {"card_id": canonical, "template_id": index, "l2": score,
                                         "aligned": aligned, "offset": offset, "final": score}
 
-        evaluate(candidates.items())
+        items = list(candidates.items())
+        if scale != 1.0 and len(items) > 2:
+            evaluate(items[:2])
+            top_two = sorted(evaluated.values(), key=lambda item: (-item["l2"], item["card_id"]))
+            if not (top_two[0]["l2"] >= 0.86 and top_two[0]["l2"] - top_two[1]["l2"] >= 0.08
+                    and top_two[0]["card_id"] not in self.member_clusters):
+                evaluate(items[2:])
+        else:
+            evaluate(items)
         ranked = sorted(evaluated.values(), key=lambda item: (-item["l2"], item["card_id"]))
         cluster = self.member_clusters.get(ranked[0]["card_id"]) if kind == "action" else None
         first_margin = ranked[0]["l2"] - ranked[1]["l2"] if len(ranked) > 1 else 1.0

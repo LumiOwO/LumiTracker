@@ -20,6 +20,8 @@ class CardSelectHelper:
     def Observe(self, obs):
         valid = obs.center_count == self.n_cards and len(obs.center_slots) == self.n_cards
         for i, flt in enumerate(self.filters):
+            if valid and obs.center_slots[i][0] == -2:
+                continue
             card = flt.Filter(*(obs.center_slots[i] if valid else (-1, 0, None)))
             if card >= 0:
                 self.cards[i] = card

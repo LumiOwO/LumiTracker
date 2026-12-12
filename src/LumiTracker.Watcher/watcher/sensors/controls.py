@@ -6,14 +6,15 @@ import cv2
 import numpy as np
 
 from .base import VisualSensor
-from watcher.config import cfg
-from watcher.enums import EAnnType, ECtrlType, EGameEvent, EGamePhase, ERegionType, ETurn
-from watcher.cv.feature import (CropBox, ExtractFeature_Control, ExtractFeature_Control_Grayed,
-    ExtractFeature_Control_Single, ExtractFeature_Digit_Binalized, HashToFeature, FeatureDistance)
+from watcher.enums import EGameEvent, EGamePhase, ERegionType
+from watcher.cv.feature import CropBox
 from watcher.cv.image_io import SaveImage
 from watcher.cv.regions import AuxiliaryRegion
-from watcher.cv.text import (MatchControlBanner, MatchDigit, MatchTurn, MatchReplayControlBar,
-    GAME_OVER_IDS, PHASE_ACTION_IDS, ROUND_IDS)
+from watcher.cv.text import (
+    ControlGroupForId, GroupControlIds, MatchControlBanner, MatchDigit, MatchReplayControlBar, MatchTurn
+)
+
+MIN_CONTENT_PX = 10
 
 
 class EGameResult(enum.Enum):
@@ -22,112 +23,87 @@ class EGameResult(enum.Enum):
     Lose = 2
 
 
-class GameStartSensor(VisualSensor):
-    idle_key = "game_start"
-
-    def __init__(self, ctx):
-        super().__init__(ctx)
-        self.event_type = EGameEvent.GameStart
-        self.crop_box   = None  # init when resize
-        self.Reset()
-
-        # update every frame
-        self.detected = False
+class BannerControlSensor(VisualSensor):
+    poll_interval = None
+    poll_phase = 0.0
 
     def OnResize(self, client_width, client_height, ratio_type):
         self.InvalidateDirtyCache()
-        box    = self.ctx.regions[ratio_type][ERegionType.GameStart]
-        left   = round(client_width  * box[0])
-        top    = round(client_height * box[1])
-        width  = round(client_width  * box[2])
-        height = round(client_height * box[3])
+        self.crop_box = self.ResolveRegion(self.region, client_width, client_height, ratio_type)
 
-        self.crop_box = CropBox(left, top, left + width, top + height)
+    def MatchBanner(self, buffer, gray=None, binary=None):
+        groups = self.db.data["cv_meta"]["control_groups"]
+        ids, colors, threshold = GroupControlIds(self.db, *self.groups)
+        identity, distance = MatchControlBanner(buffer, gray, self.db.templates, ids,
+                                                control_groups=groups, chroma_by_id=colors,
+                                                threshold=threshold, check_chroma=bool(colors),
+                                                precomputed_binary=binary)
+        return ControlGroupForId(groups, identity), distance
 
-    def DetectStart(self):
-        buffer = self.frame_buffer[
-            self.crop_box.top  : self.crop_box.bottom,
-            self.crop_box.left : self.crop_box.right
-        ]
-
-        if "ctrls_strips" in getattr(self.db, "templates", {}):
-            identity, distance = MatchControlBanner(buffer, cv2.cvtColor(buffer, cv2.COLOR_BGR2GRAY), self.db.templates, [0])
-            start, dists = identity == 0, [distance]
-        else:
-            feature = ExtractFeature_Control(buffer, ctx=self.ctx)
-            ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
-            start = (dists[0] <= self.ctx.cfg.strict_threshold) and (ctrl_ids[0] == ECtrlType.GAME_START.value)
-        return bool(start), float(dists[0])
+    def _PollInterval(self, directive):
+        return self.poll_interval
 
     def DirtyRegions(self, directive):
-        return (("main", self.crop_box),) if directive.need_game_start else ()
+        return (("main", self.crop_box),) if getattr(directive, self.need_attr) else ()
 
     def Sense(self, frame, t, directive, obs):
         self.Begin(frame, directive)
-        if not directive.need_game_start:
+        if not getattr(directive, self.need_attr):
             return
-        if not self.Due("poll", t, (0.20 if directive.state_name == "ActionPhase" else 0.10), 0.0, directive.idle_flags.get(self.idle_key, True)):
+        interval = self._PollInterval(directive)
+        if interval is not None and not self.Due(
+                "poll", t, interval, self.poll_phase, directive.idle_flags.get(self.idle_key, True)):
             return
         if not self.CanSkip("main", self.crop_box):
-            result, obs.game_start_dist = self.DetectStart()
-            obs.game_start = result
-            self.ObserveRegion("main", self.crop_box, not result)
+            is_negative = self._ApplyDetection(obs)
+            self.ObserveRegion("main", self.crop_box, is_negative)
 
 
-class GameOverSensor(VisualSensor):
+class GameStartSensor(BannerControlSensor):
+    idle_key = "game_start"
+    need_attr = "need_game_start"
+    region = ERegionType.GameStart
+    groups = ("game_start",)
+    event_type = EGameEvent.GameStart
+
+    def _PollInterval(self, directive):
+        return 0.20 if directive.state_name == "ActionPhase" else 0.10
+
+    def DetectStart(self):
+        group, distance = self.MatchBanner(self.Crop(self.crop_box))
+        return group == "game_start", distance
+
+    def _ApplyDetection(self, obs):
+        result, obs.game_start_dist = self.DetectStart()
+        obs.game_start = result
+        return not result
+
+
+class GameOverSensor(BannerControlSensor):
     idle_key = "game_over"
-
-    def __init__(self, ctx):
-        super().__init__(ctx)
-        self.event_type = EGameEvent.GameOver
-        self.crop_box   = None  # init when resize
-        self.Reset()
-
-    def OnResize(self, client_width, client_height, ratio_type):
-        self.InvalidateDirtyCache()
-        box    = self.ctx.regions[ratio_type][ERegionType.GameOver]
-        left   = round(client_width  * box[0])
-        top    = round(client_height * box[1])
-        width  = round(client_width  * box[2])
-        height = round(client_height * box[3])
-
-        self.crop_box = CropBox(left, top, left + width, top + height)
+    need_attr = "need_game_over"
+    poll_interval = 0.15
+    poll_phase = 0.033
+    region = ERegionType.GameOver
+    groups = ("game_over_win", "game_over_lose")
+    event_type = EGameEvent.GameOver
 
     def DetectGameResult(self):
-        buffer = self.frame_buffer[
-            self.crop_box.top  : self.crop_box.bottom,
-            self.crop_box.left : self.crop_box.right
-        ]
-        # self.buffer = buffer
-
+        buffer = self.Crop(self.crop_box)
         gray = cv2.cvtColor(buffer, cv2.COLOR_BGRA2GRAY)
         bounds, binary = self.MainContentBounds(gray, ctx=self.ctx, return_binary=True)
         if bounds is None:
             return EGameResult.Null, 100
         start, end = bounds
-        if "ctrls_strips" in getattr(self.db, "templates", {}):
-            identity, distance = MatchControlBanner(
-                buffer[start:end], gray[start:end], self.db.templates, GAME_OVER_IDS, check_chroma=True,
-                precomputed_binary=binary if start == 0 and end == gray.shape[0] else None)
-            result = EGameResult.Win if ECtrlType.IsGameWin(identity) else EGameResult.Lose if ECtrlType.IsGameLose(identity) else EGameResult.Null
-            return result, distance
-        feature = ExtractFeature_Control_Grayed(gray[start:end, :], ctx=self.ctx)
-        ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
-        ctrl_id, dist = ctrl_ids[0], dists[0]
-        if dist > self.ctx.cfg.strict_threshold:
-            res = EGameResult.Null
-        elif ECtrlType.IsGameWin(ctrl_id):
-            res = EGameResult.Win
-        elif ECtrlType.IsGameLose(ctrl_id):
-            res = EGameResult.Lose
-        else:
-            res = EGameResult.Null
-
-        # self.ctx.LogDebug(res=f"{res}", dists=dists[:3])
-
         if self.ctx.cfg.DEBUG_SAVE:
-            SaveImage(buffer[start:end, :], os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}.png"))
-        return res, dist
+            SaveImage(buffer[start:end], os.path.join(self.ctx.cfg.debug_dir, "save", self.event_type.name + ".png"))
+        group, distance = self.MatchBanner(buffer[start:end], gray[start:end],
+                                           binary if start == 0 and end == len(gray) else None)
+        if group == "game_over_win":
+            return EGameResult.Win, distance
+        if group == "game_over_lose":
+            return EGameResult.Lose, distance
+        return EGameResult.Null, distance
 
     @staticmethod
     def CropMainContent(buffer, ctx=None):
@@ -157,101 +133,32 @@ class GameOverSensor(VisualSensor):
         max_index = np.argmax(lengths)
         start = start_indices[max_index] # no need to +1 since we insert a 0 at the beginning
         end   = end_indices[max_index]
-        if end - start <= (ctx.cfg if ctx is not None else cfg).hash_size:
+        if end - start <= MIN_CONTENT_PX:
             return (None, binary) if return_binary else None
 
         bounds = (start, end)
         return (bounds, binary) if return_binary else bounds
 
-    def DirtyRegions(self, directive):
-        return (("main", self.crop_box),) if directive.need_game_over else ()
-
-    def Sense(self, frame, t, directive, obs):
-        self.Begin(frame, directive)
-        if not directive.need_game_over:
-            return
-        if not self.Due("poll", t, 0.15, 0.033, directive.idle_flags.get(self.idle_key, True)):
-            return
-        if not self.CanSkip("main", self.crop_box):
-            result, obs.game_over_dist = self.DetectGameResult()
-            obs.game_over = result.name
-            self.ObserveRegion("main", self.crop_box, result.name == "Null")
+    def _ApplyDetection(self, obs):
+        result, obs.game_over_dist = self.DetectGameResult()
+        obs.game_over = result.name
+        return result.name == "Null"
 
 
-class GamePhaseSensor(VisualSensor):
+class GamePhaseSensor(BannerControlSensor):
     idle_key = "game_phase"
-
-    def __init__(self, ctx):
-        super().__init__(ctx)
-        self.crop_box  = None  # init when resize
-        self.Reset()
-
-    def OnResize(self, client_width, client_height, ratio_type):
-        self.InvalidateDirtyCache()
-        box    = self.ctx.regions[ratio_type][ERegionType.Phase]
-        left   = round(client_width  * box[0])
-        top    = round(client_height * box[1])
-        width  = round(client_width  * box[2])
-        height = round(client_height * box[3])
-
-        self.crop_box = CropBox(left, top, left + width, top + height)
+    need_attr = "need_game_phase"
+    region = ERegionType.Phase
+    groups = ("phase_action",)
 
     def DetectGamePhase(self):
-        buffer = self.frame_buffer[
-            self.crop_box.top  : self.crop_box.bottom,
-            self.crop_box.left : self.crop_box.right
-        ]
-        # self.buffer = buffer
+        group, distance = self.MatchBanner(self.Crop(self.crop_box))
+        return (EGamePhase.Action if group == "phase_action" else EGamePhase.Null), distance
 
-        gray = cv2.cvtColor(buffer, cv2.COLOR_BGRA2GRAY)
-
-        if "ctrls_strips" in getattr(self.db, "templates", {}):
-            identity, distance = MatchControlBanner(buffer, gray, self.db.templates, PHASE_ACTION_IDS)
-            return (EGamePhase.Action if identity >= 0 else EGamePhase.Null), distance
-
-        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-
-        # get (y, x) of white pixel
-        white_y, white_x = np.where(binary == 255)
-        if white_y.size == 0 or white_x.size == 0:
-            return EGamePhase.Null, 100
-        left    = np.min(white_x)
-        right   = np.max(white_x) + 1
-        top     = np.min(white_y)
-        bottom  = np.max(white_y) + 1
-        if (right - left <= self.ctx.cfg.hash_size) or (bottom - top <= self.ctx.cfg.hash_size):
-            return EGamePhase.Null, 100
-        content = gray[top:bottom, left:right]
-
-        feature = ExtractFeature_Control_Grayed(content, ctx=self.ctx)
-        ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
-        ctrl_id, dist = ctrl_ids[0], dists[0]
-        # Small text rasterization needs the normal gate and an unambiguous match.
-        ambiguous = dist > self.ctx.cfg.strict_threshold and dists[1] - dist <= 5
-        if dist > self.ctx.cfg.threshold or ambiguous:
-            res = EGamePhase.Null
-        elif ECtrlType.IsPhaseAction(ctrl_id):
-            res = EGamePhase.Action
-        else:
-            res = EGamePhase.Null
-
-        # self.ctx.LogDebug(res=f"{res}", dists=dists[:3])
-
-        if self.ctx.cfg.DEBUG_SAVE:
-            SaveImage(buffer[top:bottom, left:right], os.path.join(self.ctx.cfg.debug_dir, "save", f"{res.name}.png"))
-        return res, dist
-
-    def DirtyRegions(self, directive):
-        return (("main", self.crop_box),) if directive.need_game_phase else ()
-
-    def Sense(self, frame, t, directive, obs):
-        self.Begin(frame, directive)
-        if not directive.need_game_phase:
-            return
-        if not self.CanSkip("main", self.crop_box):
-            result, obs.game_phase_dist = self.DetectGamePhase()
-            obs.game_phase = result.name
-            self.ObserveRegion("main", self.crop_box, result.name == "Null")
+    def _ApplyDetection(self, obs):
+        result, obs.game_phase_dist = self.DetectGamePhase()
+        obs.game_phase = result.name
+        return result.name == "Null"
 
 
 class RoundTurnSensor(VisualSensor):
@@ -261,32 +168,13 @@ class RoundTurnSensor(VisualSensor):
         super().__init__(ctx)
         self.event_type = EGameEvent.Round
         self.crop_box   = None  # init when resize
-
-        idx = ECtrlType.MY_TURN.value - ECtrlType.CTRL_SINGLE_FIRST.value
-        self.my_turn_feature = HashToFeature(self.db["ctrls"][idx])
-        idx = ECtrlType.OP_TURN.value - ECtrlType.CTRL_SINGLE_FIRST.value
-        self.op_turn_feature = HashToFeature(self.db["ctrls"][idx])
-
         self.Reset()
 
     def OnResize(self, client_width, client_height, ratio_type):
         self.InvalidateDirtyCache()
-        box    = self.ctx.regions[ratio_type][ERegionType.Round]
-        left   = round(client_width  * box[0])
-        top    = round(client_height * box[1])
-        width  = round(client_width  * box[2])
-        height = round(client_height * box[3])
-
-        self.crop_box = CropBox(left, top, left + width, top + height)
-
-        box    = self.ctx.regions[ratio_type][ERegionType.Turn]
-        left   = round(client_width  * box[0])
-        top    = round(client_height * box[1])
-        width  = round(client_width  * box[2])
-        height = round(client_height * box[3])
-
+        self.crop_box = self.ResolveRegion(ERegionType.Round, client_width, client_height, ratio_type)
+        self.turn_crop_box = self.ResolveRegion(ERegionType.Turn, client_width, client_height, ratio_type)
         self._turn_cache = None
-        self.turn_crop_box = CropBox(left, top, left + width, top + height)
 
     def DetectCurrentRound(self, buffer):
         # Convert to grayscale
@@ -294,7 +182,6 @@ class RoundTurnSensor(VisualSensor):
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 
         bboxes = self.GetContentBBoxes(binary)
-        hash_size = self.ctx.cfg.hash_size
 
         # detect round count, from right to left
         cur_round = 0
@@ -305,19 +192,10 @@ class RoundTurnSensor(VisualSensor):
 
             # digit should crop from binary image
             content = binary[bbox.top:bbox.bottom, bbox.left:bbox.right]
-            if "digits_glyphs" in getattr(self.db, "templates", {}):
-                digit, _ = MatchDigit(content, self.db.templates)
-            else:
-                feature = ExtractFeature_Digit_Binalized(content, ctx=self.ctx)
-                results, dists = self.db.SearchByFeature(feature, EAnnType.DIGITS)
-                # 0 ~ 9 is for round's digit, which is solid
-                digit = results[0]
-                if digit < 0 or digit > 9 or dists[0] > self.ctx.cfg.strict_threshold:
-                    digit = -1
+            digit, _ = MatchDigit(content, self.db.templates)
 
             # accumulate
             if digit >= 0:
-                # self.ctx.LogDebug(digit=digit, dists=dists[:3])
                 cur_round += digit * base
                 base *= 10
                 index -= 1
@@ -336,22 +214,14 @@ class RoundTurnSensor(VisualSensor):
             remain_bbox.Merge(bboxes[index])
             index -= 1
 
-        if remain_bbox.width < hash_size or remain_bbox.height < hash_size:
+        if remain_bbox.width < MIN_CONTENT_PX or remain_bbox.height < MIN_CONTENT_PX:
             return -1
 
         content = buffer[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right]
-        if "ctrls_strips" in getattr(self.db, "templates", {}):
-            identity, _ = MatchControlBanner(content, gray[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right], self.db.templates, ROUND_IDS)
-            found = identity >= 0
-        else:
-            feature = ExtractFeature_Control_Grayed(
-                gray[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right], ctx=self.ctx)
-            ctrl_ids, dists = self.db.SearchByFeature(feature, EAnnType.CTRLS)
-            # Keep digit matching strict; allow unambiguous small text rasterization.
-            ambiguous = dists[0] > self.ctx.cfg.strict_threshold and dists[1] - dists[0] <= 5
-            found = (dists[0] <= self.ctx.cfg.threshold) and not ambiguous and ECtrlType.IsRound(ctrl_ids[0])
-
-        # self.ctx.LogDebug(found=found, dists=dists[:3], cur_round=cur_round)
+        ids, _, threshold = GroupControlIds(self.db, "round")
+        gray_content = gray[remain_bbox.top:remain_bbox.bottom, remain_bbox.left:remain_bbox.right]
+        identity, _ = MatchControlBanner(content, gray_content, self.db.templates, ids, threshold=threshold)
+        found = identity >= 0
 
         if self.ctx.cfg.DEBUG_SAVE:
             SaveImage(content, os.path.join(self.ctx.cfg.debug_dir, "save", f"{self.event_type.name}.png"))
@@ -386,36 +256,16 @@ class RoundTurnSensor(VisualSensor):
         return merged_bboxes
 
     def DetectTurn(self):
-        buffer = self.frame_buffer[
-            self.turn_crop_box.top  : self.turn_crop_box.bottom,
-            self.turn_crop_box.left : self.turn_crop_box.right
-        ]
-        if "turn_lab" in getattr(self.db, "templates", {}):
-            cur16_bgr = cv2.resize(buffer, (16, 16), interpolation=cv2.INTER_AREA)[:, :, :3]
-            now = self.ctx.clock.PerfCounter()
-            cached = self._turn_cache
-            idle = self._directive is None or self._directive.idle_flags.get("turn", True)
-            if (idle and cached is not None and 0 <= now - cached[0] < 0.10
-                    and np.array_equal(cur16_bgr, cached[1])):
-                return cached[2]
-            detected, dist = MatchTurn(cur16_bgr, self.db.templates)
-            self._turn_cache = (now, cur16_bgr, (detected, float(dist)))
-        else:
-            feature = ExtractFeature_Control_Single(buffer, ctx=self.ctx)
-            # self.buffer = buffer  # debug
-
-            detected = ETurn.Null
-            dist = 100
-            if True:
-                dist = FeatureDistance(feature, self.my_turn_feature)
-                if dist <= self.ctx.cfg.strict_threshold:
-                    detected = ETurn.My
-
-            if detected == ETurn.Null:
-                dist = FeatureDistance(feature, self.op_turn_feature)
-                if dist <= self.ctx.cfg.strict_threshold:
-                    detected = ETurn.Op
-
+        buffer = self.Crop(self.turn_crop_box)
+        cur16_bgr = cv2.resize(buffer, (16, 16), interpolation=cv2.INTER_AREA)[:, :, :3]
+        now = self.ctx.clock.PerfCounter()
+        cached = self._turn_cache
+        idle = self._directive is None or self._directive.idle_flags.get("turn", True)
+        if (idle and cached is not None and 0 <= now - cached[0] < 0.10
+                and np.array_equal(cur16_bgr, cached[1])):
+            return cached[2]
+        detected, dist = MatchTurn(cur16_bgr, self.db.templates)
+        self._turn_cache = (now, cur16_bgr, (detected, float(dist)))
         return detected, float(dist)
 
     def Reset(self, scope="all"):
@@ -433,7 +283,7 @@ class RoundTurnSensor(VisualSensor):
         if (directive.need_round and self.Due("round", t, 0.10, 0.011, directive.idle_flags.get("round", True))
                 and not self.CanSkip("main", self.crop_box, max_age=0.40)):
             box = self.crop_box
-            obs.round_num = int(self.DetectCurrentRound(frame[box.top:box.bottom, box.left:box.right]))
+            obs.round_num = int(self.DetectCurrentRound(self.Crop(box)))
             self.ObserveRegion("main", box, obs.round_num < 0)
 
 class ReplayBarSensor(VisualSensor):

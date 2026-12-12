@@ -5,6 +5,10 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 
 
+# The 32 px flip patches raise background correlation by about 0.03.
+FLIP_THRESHOLD = 0.61
+
+
 @dataclass
 class DepartureProbeObs:
     my_flip: float = 0.0

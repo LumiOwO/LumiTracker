@@ -30,7 +30,7 @@ from watcher.logic.stream_filter import CARD_FLOW_PROFILE, CARD_PLAYED_PROFILE, 
 from watcher.logic.trackers.card_flow import CardFlowLogic, DeckBurst
 from watcher.logic import StepContext, FrameObservation, SensorDirective, DepartureProbeObs
 from sensor_test_support import flush_events
-from watcher.cv.text import ExtractDigitGlyph, MakeSyntheticChevron, MatchDigit, MatchTuningChevron, MatchTurn
+from watcher.cv.text import ExtractDigitGlyph, MatchDigit, MatchTuningChevron, MatchTurn
 from pipeline.test_pipeline import fake_database
 
 
@@ -637,10 +637,10 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.fm.op_card_back_bgr = 255 - color if distinguishable else color.copy()
                 self.fm.op_card_back = cv2.cvtColor(self.fm.op_card_back_bgr, cv2.COLOR_BGR2GRAY)
                 task.PrepareFlipTemplates(box)
-                self.assertEqual(task._flip_patch_size, (48, 64))
+                self.assertEqual(task._flip_patch_size, (32, 43))
                 self.assertEqual(task.backs_distinguishable, distinguishable)
                 self.assertEqual([template.shape for template in task._flip_cache["my"][1]],
-                                 [(round(64 * scale), round(48 * scale), 3)
+                                 [(round(43 * scale), round(32 * scale), 3)
                                   for _ in (0, 1, 3) for scale in (1.0, .70, .65, .60)])
                 info = CardFlowLogic.SignalInfo(1, 0, 0, [1], True)
                 info.t_disappear, info.slot_boxes = 0, [box]
@@ -651,7 +651,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
                     self.Probe(info)
                 self.assertEqual(match.call_count, 24 if distinguishable else 12)
                 self.assertEqual(resize.call_count, 1)
-                self.assertEqual(match.call_args.args[0].shape, (64, 48, 3))
+                self.assertEqual(match.call_args.args[0].shape, (43, 32, 3))
                 self.assertAlmostEqual(info.max_my_flip, .7)
                 self.assertEqual(info.max_my_flip, info.max_op_flip)
 
@@ -1136,7 +1136,8 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestChevronScaleNormalizationAtAllResolutions(self):
-        template = MakeSyntheticChevron()
+        with np.load(REPO / "assets/database/templates.npz") as arrays:
+            template = arrays["tuning_chevron"]
         pixels = np.uint8(np.clip((template - template.min()) / np.ptp(template) * 255, 0, 255))
         for width, height in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
             box = AuxiliaryRegion(ERatioType.E16_9, "TuningChevron", width, height)

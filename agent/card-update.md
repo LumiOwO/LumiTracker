@@ -4,7 +4,7 @@ Run commands from the **repository root**. For human desktop UI usage, see [cicd
 
 ## 1. Role & Hard Boundaries
 
-All deterministic steps (multi-source fetch, image checks, diffing, transactional apply, DB/ANN/enum build, Release build, smoke/fast verification, test-code encoding, workbook diffing) live in **`cicd/card_studio/`**. The Agent handles **only** semantic review and scripted CLI orchestration.
+All deterministic steps (multi-source fetch, image checks, diffing, transactional apply, DB/template/enum build, Release build, smoke/fast verification, test-code encoding, workbook diffing) live in **`cicd/card_studio/`**. The Agent handles **only** semantic review and scripted CLI orchestration.
 
 - **Default fast path + escape hatch**: For routine updates where CLI `--json` succeeds and `anomalies` is empty, rely directly on CLI outputs and `patch_context.py` JSON (do not read `agent/README.md`, `cicd/card_studio/README.md`, `cicd/card_studio/` source code, raw `batch.json`, `new_cards_api_data.json`, or inspect/hash PNGs). **Escape hatch**: if a command fails, `--help` or JSON output contradicts this runbook, or an anomaly / ambiguous card requires deeper evidence, inspect `--help`, raw files, or source as needed.
 - **Read-only on `batch.json`**: never edit `temp/card_studio/updates/<ver>/batch.json` directly; write suggestions solely via `agent/scripts/patch_context.py <ver> --write-hints -` into `review_hints.json`.
@@ -94,7 +94,7 @@ Hard validator limits (`patch_context.py --write-hints` exits 1 without overwrit
 | `decode <ver> <codes...> [--apply-to-batch] --json` | Decode share code(s), detect gaps & order conflicts |
 | `dry-run <ver> --json` / `apply <ver> --json` | Pre-flight validate or transactionally write `cards/` |
 | `run-local <ver> [--build] [--no-fast-verify] [--log-file <p>] --json` | One-shot resumable `dry-run`..`fast` + `encode-test` |
-| `build-db [--images] --json` | Rebuild `db.json`, `.ann`, enums, and runtime images |
+| `build-db [--images] --json` | Rebuild `db.json`, `templates.npz`, enums, and runtime images |
 | `encode-test <ver> [--key <0..255>] --json` | Generate test deck share code(s) for all new cards |
 | `rollback <ver> --json` | Pure-file restore of last `apply` snapshot |
 | `verify-workbook <xlsx> [--save-verified] --json` | Isolated 6-table byte-for-byte QQ Docs verification (optional clean local overwrite) |

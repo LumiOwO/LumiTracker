@@ -11,33 +11,27 @@ MULTISETS = {"MyDrawn", "MyCreateDeck", "OpCreateDeck"}
 IGNORED_FIELDS = {"info", "name", "names"}
 ENUM_SENTINELS = {
     "NumActions", "NumSharables", "NumTokens", "NumExtraGoldens", "NumArcaneLegends",
-    "NumCharacters", "NUM_CTRLS_ANN", "CTRL_SINGLE_FIRST", "CTRL_SINGLE_LAST", "NUM_CTRLS_SINGLE",
-    "GAME_OVER_WIN_FIRST", "GAME_OVER_WIN_LAST", "GAME_OVER_LOSE_FIRST", "GAME_OVER_LOSE_LAST",
-    "GAME_OVER_FIRST", "GAME_OVER_LAST", "ROUND_FIRST", "ROUND_LAST", "PHASE_ACTION_FIRST", "PHASE_ACTION_LAST",
+    "NumCharacters",
 }
+CONTROL_GROUPS = ("game_start", "game_over_win", "game_over_lose", "round", "phase_action")
+INLINE_NAMES = (None, "HISTORY", "MY_TURN", "OP_TURN", "TUNING_CHEVRON")
 
 
-def resolve_enum_id(value, family="action"):
+def resolve_enum_id(value, family="action", control_groups=CONTROL_GROUPS):
     if not isinstance(value, str):
         return value
-    name = value.split(".", 1)[1] if value.startswith(("EActionCard.", "ECharacterCard.", "ECtrlType.")) else value
+    name = value.split(".", 1)[1] if value.startswith(("EActionCard.", "ECharacterCard.")) else value
     if not name or name in ENUM_SENTINELS:
         raise ValueError("Unknown enum identity: " + value)
-    from watcher.enums import EActionCard, ECharacterCard, ECtrlType
+    from watcher.enums import EActionCard, ECharacterCard
     if family == "character":
         member = ECharacterCard.__members__.get(name)
         if member is not None and 0 <= member.value < ECharacterCard.NumCharacters.value:
             return member.value
-    elif family == "control":
-        member = ECtrlType.__members__.get(name)
-        if member is not None and 0 <= member.value < ECtrlType.NUM_CTRLS_ANN.value:
-            return member.value
-    elif family == "inline_control":
-        member = ECtrlType.__members__.get(name)
-        if member is not None:
-            offset = member.value - ECtrlType.CTRL_SINGLE_FIRST.value
-            if 0 <= offset < ECtrlType.NUM_CTRLS_SINGLE.value:
-                return offset
+    elif family in ("control", "inline_control"):
+        names = INLINE_NAMES if family == "inline_control" else control_groups
+        if name in names:
+            return names.index(name)
     else:
         member = EActionCard.__members__.get(name)
         if member is not None and 0 <= member.value < EActionCard.NumActions.value:
@@ -208,7 +202,8 @@ def compare_assertions(assertions, result):
             if op == "eq" and isinstance(expected, str) and (
                 assertion["path"] == "identity" or assertion["path"].endswith(".identity")
             ):
-                expected = resolve_enum_id(expected, identity_family_for(assertion["path"], result))
+                expected = resolve_enum_id(expected, identity_family_for(assertion["path"], result),
+                                           result.get("control_groups", CONTROL_GROUPS))
             if op == "eq":
                 passed = equal_value(actual, expected, assertion.get("tolerance", 0))
             elif op in {"min", "max"}:

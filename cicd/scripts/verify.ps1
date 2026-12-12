@@ -136,7 +136,6 @@ try {
     foreach ($extraTest in @(
         'src\LumiTracker.Watcher\watcher\test\test_protocol.py',
         'src\LumiTracker.Watcher\watcher\test\test_runtime.py',
-        'src\LumiTracker.Watcher\watcher\test\test_database_builder.py',
         'src\LumiTracker.Watcher\watcher\test\test_m5_config_events.py',
         'src\LumiTracker.Watcher\watcher\test\test_m5_threading.py',
         'src\LumiTracker.Watcher\watcher\test\test_triple_buffer.py',
@@ -144,12 +143,14 @@ try {
         'src\LumiTracker.Watcher\watcher\test\test_stage2_correctness.py',
         'src\LumiTracker.Watcher\watcher\test\test_stream_filter.py',
         'src\LumiTracker.Watcher\watcher\test\test_cv_recognition.py',
+        'src\LumiTracker.Watcher\watcher\test\test_cv_engine.py',
         'src\LumiTracker.Watcher\watcher\test\test_center_layout.py',
         'src\LumiTracker.Watcher\watcher\test\test_cv_tasks.py',
         'src\LumiTracker.Watcher\watcher\test\test_logic_pipeline_v2.py',
         'src\LumiTracker.Watcher\watcher\test\test_logic_engine_pure.py',
         'src\LumiTracker.Watcher\watcher\test\test_v23_architecture.py',
-        'src\LumiTracker.Watcher\watcher\test\test_v24_phase9.py'
+        'src\LumiTracker.Watcher\watcher\test\test_v24_phase9.py',
+        'src\LumiTracker.Watcher\watcher\test\test_database_builder.py'
     )) {
         if (Test-Path -LiteralPath (Join-Path $repoRoot $extraTest)) {
             Invoke-Checked $python @('-E', '-B', $extraTest)
@@ -158,6 +159,7 @@ try {
     $cardScriptTest = Join-Path $repoRoot 'src\LumiTracker.Watcher\watcher\test\test_card_scripts.py'
     $toolingPython = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $toolingPython) { throw 'Tooling python is required to run card-script and cicd tests.' }
+    Invoke-Checked $toolingPython.Source @('-B', 'src\LumiTracker.Watcher\watcher\test\test_v25_phase10.py')
     if (Test-Path -LiteralPath $cardScriptTest) {
         Invoke-Checked $toolingPython.Source @('-B', 'src\LumiTracker.Watcher\watcher\test\test_card_scripts.py')
     }

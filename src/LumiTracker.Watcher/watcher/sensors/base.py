@@ -40,6 +40,14 @@ class VisualSensor(SensorBase):
     def Sense(self, frame, t, directive, obs):
         raise NotImplementedError()
 
+    def ResolveRegion(self, region_type, client_width, client_height, ratio_type) -> CropBox:
+        x, y, w, h = self.ctx.regions[ratio_type][region_type]
+        left, top = round(client_width * x), round(client_height * y)
+        return CropBox(left, top, left + round(client_width * w), top + round(client_height * h))
+
+    def Crop(self, box):
+        return self.frame_buffer[box.top:box.bottom, box.left:box.right]
+
     def Due(self, name, t, interval, phase=0.0, idle=True):
         tick = math.floor((t - phase + 1e-9) / interval)
         previous = self._timers.get(name)

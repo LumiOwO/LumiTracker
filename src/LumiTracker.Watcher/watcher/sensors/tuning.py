@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 from .base import VisualSensor
 from watcher.cv.regions import AuxiliaryRegion
-from watcher.cv.text import MatchTuningChevron, MakeSyntheticChevron, ReadDiceCount
+from watcher.cv.text import MatchTuningChevron, ReadDiceCount
 
 
 class TuningDiceSensor(VisualSensor):
@@ -28,17 +28,11 @@ class TuningDiceSensor(VisualSensor):
         self.preview_box, self.dice_box, self.chev_box, self.chev_search = [
             AuxiliaryRegion(ratio_type, name, client_width, client_height)
             for name in ("PreviewCard", "RightDice", "TuningChevron", "TuningChevronSearch")]
-        self.chevron = getattr(self.db, "templates", {}).get("tuning_chevron")
-        synthetic = getattr(self.db, "data", {}).get("tuning_chevron_synthetic", self.chevron is None)
-        if self.chevron is None:
-            self.chevron = MakeSyntheticChevron()
-        self.chevron_threshold = 0.58 if synthetic else 0.62
-
-    def _Crop(self, box):
-        return self.frame_buffer[box.top:box.bottom, box.left:box.right]
+        self.chevron = self.db.templates["tuning_chevron"]
+        self.chevron_threshold = 0.62
 
     def _DiceLab(self):
-        return cv2.cvtColor(cv2.resize(self._Crop(self.dice_box), (16, 96),
+        return cv2.cvtColor(cv2.resize(self.Crop(self.dice_box), (16, 96),
                                       interpolation=cv2.INTER_LINEAR), cv2.COLOR_BGR2LAB).astype(np.float32)
 
     def _ResolvePreview(self, enter_t, previews, valid_after=float("-inf"), lookback_s=1.80):
@@ -52,7 +46,7 @@ class TuningDiceSensor(VisualSensor):
         return -1
 
     def _Badge(self, frame):
-        return cv2.cvtColor(self._Crop(self.badge_box), cv2.COLOR_BGR2GRAY)
+        return cv2.cvtColor(self.Crop(self.badge_box), cv2.COLOR_BGR2GRAY)
 
     def Sense(self, frame, t, directive, obs):
         self.Begin(frame, directive)
@@ -75,13 +69,13 @@ class TuningDiceSensor(VisualSensor):
                 obs.dice_delta_frac = float(np.mean(delta > 18.0))
                 obs.dice_delta_mean = float(delta.mean())
         if directive.need_tuning_chevron and obs.board_dimmed:
-            gray = cv2.cvtColor(self._Crop(self.chev_search), cv2.COLOR_BGR2GRAY)
+            gray = cv2.cvtColor(self.Crop(self.chev_search), cv2.COLOR_BGR2GRAY)
             obs.tuning_chevron_score = MatchTuningChevron(gray, self.chevron, self.chev_box.width, self.chev_box.height)
             obs.tuning_chevron_threshold = self.chevron_threshold
         interval = 0.10 if directive.need_observer_dice_ring else 0.05
         if ((directive.need_tuning_ring or directive.need_observer_dice_ring) and not obs.board_dimmed
                 and obs.board_calibrated and obs.t - self._last_sample_t >= interval - 1e-9):
-            preview = None if directive.need_observer_dice_ring else cv2.resize(self._Crop(self.preview_box), (96, 144),
+            preview = None if directive.need_observer_dice_ring else cv2.resize(self.Crop(self.preview_box), (96, 144),
                                                                  interpolation=cv2.INTER_LINEAR)[:, :, :3]
             ring = self.observer_ring if directive.need_observer_dice_ring else self.tuning_ring
             ring.append((obs.t, preview, self._DiceLab(), self._Badge(frame)))

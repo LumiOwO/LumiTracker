@@ -20,7 +20,7 @@ import numpy as np
 from watcher.cv import text
 from watcher.cv.feature import ActionCardHandler, CropBox
 from watcher.cv.recognition import extract_l2, safe_mask, score_l2, score_l2_batch, RecognitionResult
-from watcher.enums import ECtrlType, ETurn
+from watcher.enums import ETurn
 from watcher.logic import FrameObservation, SensorDirective
 from watcher.sensors import VisualSensorPipeline
 from watcher.sensors.dirty_gate import DirtyGate
@@ -113,7 +113,8 @@ assert not any(name in sys.modules for name in sys.argv[3:]), sorted(sys.modules
 class EquivalenceTests(unittest.TestCase):
     def test_game_over_reuses_only_full_height_binary(self):
         from watcher.sensors.controls import GameOverSensor
-        win = next(i for i in text.GAME_OVER_IDS if ECtrlType.IsGameWin(i))
+        win = 1
+        options = dict(chroma_by_id={1: "warm", 4: "cool"}, check_chroma=True)
         for padding in (0, 8):
             image = np.zeros((40 + 2 * padding, 120, 4), np.uint8)
             image[padding:padding + 40, 10:28, :3] = (20, 190, 240)
@@ -125,15 +126,15 @@ class EquivalenceTests(unittest.TestCase):
             self.assertEqual(actual, bounds)
             np.testing.assert_array_equal(binary, text.foreground(gray)[0])
             start, end = bounds
-            query, meta = text.ExtractControlStrip(image[start:end], gray[start:end])
+            query, meta = text.ExtractControlStrip(gray[start:end])
             bank = {"ctrls_strips": np.zeros((13, 16, 48), np.float32),
-                    "ctrls_meta": np.tile(meta, (13, 1))}
+                    "ctrls_meta": np.full(13, meta, np.float32)}
             bank["ctrls_strips"][win] = query
-            expected = text.MatchControlBanner(image[start:end], gray[start:end], bank, text.GAME_OVER_IDS, True)
+            expected = text.MatchControlBanner(image[start:end], gray[start:end], bank, range(1, 7), **options)
             if not padding:
                 with patch.object(text, "foreground", side_effect=AssertionError("Repeated Otsu")):
-                    self.assertEqual(text.MatchControlBanner(image, gray, bank, text.GAME_OVER_IDS,
-                                                            True, binary), expected)
+                    self.assertEqual(text.MatchControlBanner(image, gray, bank, range(1, 7),
+                                                            precomputed_binary=binary, **options), expected)
             sensor.frame_buffer = image
             sensor.crop_box = CropBox(0, 0, image.shape[1], image.shape[0])
             sensor.db.templates = bank
@@ -403,19 +404,20 @@ class EquivalenceTests(unittest.TestCase):
                         np.testing.assert_array_equal(scalar[1], batch[i][1])
 
     def test_lazy_chroma_reranks_every_candidate_with_native_foreground(self):
-        win = next(i for i in text.GAME_OVER_IDS if ECtrlType.IsGameWin(i))
-        lose = next(i for i in text.GAME_OVER_IDS if ECtrlType.IsGameLose(i))
+        win = 1
+        lose = 4
+        options = dict(chroma_by_id={win: "warm", lose: "cool"}, check_chroma=True)
         for color, correct, wrong in (((20, 190, 240), win, lose), ((240, 160, 50), lose, win)):
             image = np.zeros((40, 120, 3), np.uint8)
             cv2.putText(image, "WIN", (4, 29), cv2.FONT_HERSHEY_SIMPLEX, .9, color, 2)
             gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-            query, meta = text.ExtractControlStrip(image, gray)
+            query, meta = text.ExtractControlStrip(gray)
             bank = {"ctrls_strips": np.zeros((13, 16, 48), np.float32),
-                    "ctrls_meta": np.tile(meta, (13, 1))}
+                    "ctrls_meta": np.full(13, meta, np.float32)}
             bank["ctrls_strips"][correct] = query * .86
             bank["ctrls_strips"][wrong] = query * .96
             with patch.object(text.cv2, "cvtColor", wraps=cv2.cvtColor) as convert:
-                result, distance = text.MatchControlBanner(image, gray, bank, (wrong, correct), True)
+                result, distance = text.MatchControlBanner(image, gray, bank, (wrong, correct), **options)
             self.assertEqual(result, correct)
             self.assertAlmostEqual(distance, 14, places=3)
             self.assertEqual(convert.call_count, 1)
@@ -423,7 +425,7 @@ class EquivalenceTests(unittest.TestCase):
             np.testing.assert_array_equal(convert.call_args.args[0], image[y:y+height, x:x+width])
             bank["ctrls_strips"][:] = 0
             with patch.object(text.cv2, "cvtColor", side_effect=AssertionError("Unnecessary Lab conversion")):
-                self.assertEqual(text.MatchControlBanner(image, gray, bank, (win, lose), True)[0], -1)
+                self.assertEqual(text.MatchControlBanner(image, gray, bank, (win, lose), **options)[0], -1)
 
     def test_turn_resize_cache_uses_exact_bytes_and_idle_age(self):
         sensor = make_task(task_type=RoundTurnSensor)

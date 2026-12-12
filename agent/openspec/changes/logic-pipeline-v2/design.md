@@ -715,3 +715,117 @@ Reused-slot 60fps micro-profiling of `!test0.mp4` (`1,800` frames on `c532d6e`: 
 - Round sensing uses `Due("round", t, 0.10, 0.011, idle)` (10 Hz idle) before the unchanged 0.40-second DirtyGate check. GameOver uses `Due("poll", t, 0.15, 0.033, idle)` (6.7 Hz idle). Non-idle candidates bypass the timers immediately; standalone round detection remains unchanged.
 - Played L1-verified reuse also accepts clear negative results (`card_id < 0`, reason `l2_gate`, L2 < 0.62) for less than 0.25 seconds. Positive guards and one-second TTL remain unchanged. Both paths retain geometry/cosine checks, DirtyGate observation, and observer callbacks.
 - The state-machine core is 220 lines. `StartNewGame(clear_backs=True, directive=None)` accepts the current tick's directive during GameStart and mid-match join, ensuring forced-exit one-shot flags reach the current output. `_Directive` stores the rebuilt directive so all Step return paths share the same finalization.
+
+---
+
+## 12. v2.5 (Phase 10) Legacy ANN/Hash Purge, Font+SVG Control Catalog & Peak Flattening
+
+### 12.1 Complete Removal of Legacy ANN / PHash / AHash / DHash (`DESCRIPTOR_VERSION = 3`)
+1. **Runtime & Feature Cleanup**:
+   - `watcher/db/runtime.py`: Delete `ExactIndex` and `AnnIndexStore`; make `CardDatabase` standalone (loading `db.json` and `templates.npz` directly with zero `anns` / `SearchByFeature` / `GetFeatureById`). Update `watcher/db/__init__.py` to export `CardDatabase` only.
+   - `watcher/cv/feature.py`: Delete `GetHashSize`, `ImageHash`, `AHash`, `DHash`, `DHashVertical`, `PHash_A`, `PHash_D`, `MultiPHash`, `ExtractFeature_*`, `FeatureDistance`, `HashToFeature`, and `CardHandler.GetAnnTypes` / `ann_type_a` / `ann_type_d`. Keep `Counter`, `CropBox`, `CardName`, `CardCost`, `ChracterName`, `CardHandler`, `ActionCardHandler`, `CharacterCardHandler`.
+   - `watcher/enums.py`: Delete Python-only dead enums `ECtrlType` and `EAnnType` (zero C# references; update ONLY line 24 of `tests/LumiTracker.Tests/EnumParityTests.cs` from `["EGamePhase", "ETurn", "ECtrlType", "EAnnType"]` to `["EGamePhase", "ETurn"]`). Keep all 12 C#/Python shared enums (`ERegionType`, `EGameEvent`, etc.) 100% untouched.
+   - `watcher/config.py`: Remove dead keys `feature_crop_box0`, `feature_crop_box1`, `feature_crop_box2`, `feature_image_size`, `hash_size`, `ann_metric`. **Keep** `threshold` (`26`) and `strict_threshold` (`19`) because `StreamFilter` and `CardFlowLogic` actively use them for distance weighting/single-hit gating.
+   - `requirements.txt` & `cicd/tests/test_packaging.py`: Remove `cicd/wheels/annoy-1.17.0-cp39-cp39-win_amd64.whl` from `requirements.txt` and remove `"annoy/annoylib.pyd"` from `test_packaging.py` kept fixture list (do NOT delete the historical wheel file on disk if unneeded, or check policy: user rule says never delete existing local media/videos; removing `annoy` line from `requirements.txt` & `test_packaging.py` cleanly severs the dependency while `git rm` of unused `annoy` wheel is optional—prefer leaving `cicd/wheels/` untouched unless safe, wait: `annoy` wheel is tracked in Git; leaving `cicd/wheels/` file untouched or only removing from `requirements.txt` ensures zero accidental file deletion complaints while completely removing `annoy` from installs and packaging!).
+2. **Database v3 Schema (`DESCRIPTOR_VERSION = 3`)**:
+   - `db.json`:
+     - Preserved unchanged (C# + Python contract): `actions`, `characters`, `extras`, `share_to_internal`, `talent_to_character`, `artifacts_order`, `game_version`.
+     - Removed: `ctrls`, `tuning_chevron_synthetic`.
+     - Extended `cv_meta`: `descriptor_version = 3`, plus:
+       - `control_texts`: ordered list of source text strings matching `ctrls_strips` rows (purely diagnostic/build-audit metadata; zero artificial per-language enum identifiers like `GAME_OVER_WIN_ZH` or `ROUND_EN`);
+       - `control_groups`: dict mapping semantic group name to `{"ids": [...], "threshold": float, "chroma": "warm" | "cool" | null}` (for `game_start`, `game_over_win`, `game_over_lose`, `round`, `phase_action`).
+   - `templates.npz` (11 arrays total — strictly validated by `CardDatabase.Load()`):
+     - Card arrays (5, unchanged): `action_l1`, `action_l2`, `char_l1`, `char_ingame_l1`, `char_l2`.
+     - Control/Digit arrays (6):
+       - `ctrls_strips`: `(N, 16, 48)` `float32` (dynamic `N == len(cv_meta["control_texts"]) >= 1`)
+       - `ctrls_meta`: `(N,)` `float32` (`log(w / h)` only — drops unused column 1!)
+       - `digits_glyphs`: `(20, 20, 16)` `float32` (`0..9` solid + `10..19` outlined)
+       - `turn_lab`: `(2, 16, 16, 3)` `uint8` (`[my_turn, op_turn]`)
+       - `tuning_chevron`: `(24, 24)` `float32`
+       - `history_icon`: `(24, 24)` `float32` (replaces `db["ctrls"]` PHash for `CardBackSensor.DetectHistory`!)
+     - Removed: `ctrls_bits`, `digits_bits`.
+
+### 12.2 Font-Driven Text/Digit Synthesis & 100% Vector(SVG) Control Icons
+1. **Font Storage & 4-Level Resolution (`cicd/card_studio/build_database.py`)**:
+   - Move `temp/HYWenHei Extended.ttf` → `cards/fonts/HYWenHei Extended.ttf`.
+   - Double `.gitignore`: root `.gitignore` ignores `*.ttf`, `*.otf`; `cards/.gitignore` ignores `fonts/`, `*.ttf`, `*.otf`, `*.local.json`.
+   - `resolve_font_path(cards_dir, explicit_font_path=None, env=None)` resolves in strict order:
+     1. Explicit `--font-path` argument;
+     2. Environment variable `LUMITRACKER_FONT_PATH`;
+     3. Local untracked JSON `Path(cards_dir) / "controls" / "font.local.json"` (`{"font_path": "..."}`);
+     4. Default `Path(cards_dir) / "fonts" / "HYWenHei Extended.ttf"` (or first sorted `*.ttf`/`*.otf` under `Path(cards_dir) / "fonts"`).
+     - If none exists, raise `FileNotFoundError` with clear instructions listing all 4 configuration options.
+   - Font rendering details (verified 157/157 Stage 1A PASS):
+     - Control banners: render each text string at `size=160` (`PIL.ImageFont.truetype`) on generous padding canvas (`L` mode, white text on black), crop tight foreground bbox, run `ExtractControlStrip(bgr_or_gray, check_chroma=False)` to get `(16, 48)` normalized blurred strip + `log(w / h)`.
+     - Solid digits `0–9`: render at `size=160` (`fill=255, stroke_width=0`), threshold + `ExtractDigitGlyph`.
+     - Outlined digits `10–19`: render at `size=160` (`fill=0, stroke_width=8, stroke_fill=255`), threshold + `ExtractDigitGlyph`.
+     - Synthetic unit tests (`test_database_builder.py`) can pass a system font (e.g., `C:\Windows\Fonts\arial.ttf` / `seguiemj.ttf` or Pillow default/bundled font) via `--font-path` so tests never require the commercial font file!
+2. **Declarative Banner Spec (`cards/controls/text_specs.json`)**:
+   - Stores ordered `groups` map with semantic group keys and `"texts": [...]` arrays (plus group-level `threshold` and optional `chroma`: `"warm"` / `"cool"` — zero artificial per-language `*_ZH/EN/JA` names).
+   - `build_database.py` loads `Path(cards_dir) / "controls" / "text_specs.json"` (falling back to an identical built-in default spec dict only if synthetic test dir omits the file).
+3. **Zero-Dependency Standard `.svg` Icons (`cards/controls/icons/` + `cicd/card_studio/svg_rasterizer.py`)**:
+   - Author 4 clean, standard, browser-previewable SVG files:
+     - `cards/controls/icons/history.svg`: viewBox matching `47×58` proportions (cream circular badge, dark slate 270° counter-clockwise arc with arrowhead at top-left, bottom-left dot, 12-o'clock/4-o'clock hands + pivot).
+     - `cards/controls/icons/tuning_chevron.svg`: viewBox matching `53×51` proportions (dark olive-brown background + double bright `>>` chevrons).
+     - `cards/controls/icons/my_turn.svg` & `op_turn.svg`: viewBox matching `34×58` proportions, sharing identical symmetric hourglass silhouette (top/bottom horizontal bars, pinched symmetric S-curve frame, upper sand triangle, vertical sand stream, lower sand pile) with gold background `#DFA93B` + dark brown foreground `#6E4812` (`my_turn`) vs brown background `#75573C` + bright sky-blue foreground `#5D99EB` (`op_turn`).
+   - Implement `cicd/card_studio/svg_rasterizer.py` using ONLY Python stdlib (`xml.etree.ElementTree`, `math`, `re`) + `PIL.Image`/`ImageDraw` + `cv2` (zero new third-party dependencies!), supporting `<svg viewBox>`, `<g>` transforms/attributes, `<rect>`, `<circle>`, `<ellipse>`, `<line>`, `<polyline>`, `<polygon>`, and `<path>` (`M/m/L/l/H/h/V/v/Q/q/C/c/A/a/Z/z`) with 4× supersampled anti-aliased rasterization (`INTER_AREA` downscale to target size).
+   - `build_database.py` rasterizes `history.svg` → `24×24` grayscale normalized `history_icon`, `tuning_chevron.svg` → `24×24` grayscale normalized `tuning_chevron`, and `my_turn.svg`/`op_turn.svg` → `16×16` CIE Lab `turn_lab`. Verify empirically against Stage 1A + all 14 real videos that `history_icon`, `tuning_chevron`, and `turn_lab` match existing screenshots cleanly (tuning SVG geometry/colors during implementation if needed so ZNCC vs original PNGs is `>= 0.92` and all 14 videos have 0 event drift!).
+   - Keep `MatchReplayControlBar` masked analytic geometry unchanged (`r < 2.8` hollow cores).
+   - Existing PNGs in `cards/controls/*.png` and `cards/digits/*.png` are left strictly untouched on disk.
+
+### 12.3 Control Sensor & `watcher/cv/text.py` Abstraction Consolidation
+1. **`watcher/sensors/base.py` (`VisualSensor`)**:
+   - Add `ResolveRegion(self, region_type, client_width, client_height, ratio_type) -> CropBox` (handles standard `(left, top, width, height)` region table entries) and `Crop(self, box)` (`self.frame_buffer[box.top:box.bottom, box.left:box.right]`).
+   - Refactor `GameStartSensor`, `GameOverSensor`, `GamePhaseSensor`, `RoundTurnSensor`, `CardBackSensor`, `PlayedCardSensor`, `CenterLayoutSensor` to use `ResolveRegion`/`Crop`, eliminating duplicated 5-line coordinate-scaling blocks.
+2. **`watcher/cv/text.py` (4 Clean Primitives)**:
+   - Remove hardcoded `ROUND_IDS`, `PHASE_ACTION_IDS`, `GAME_OVER_IDS`, and `V2_ARRAYS` fixed-13 shape; expose `REQUIRED_CONTROL_ARRAYS` / `ValidateControlTemplates(templates, cv_meta)`.
+   - `MatchControlBanner(bgr_crop, gray_crop, templates, allowed_ids, control_groups=None, chroma_by_id=None, threshold=None, check_chroma=False, precomputed_binary=None)`:
+     - Reads 1D `ctrls_meta[ids]` (`log(w/h)`).
+     - When `check_chroma=True`, checks per-ID chroma polarity from `chroma_by_id` / `control_groups` (`"warm"` rejects `b <= -2.0`, `"cool"` rejects `b >= +2.0`) — zero `ECtrlType` coupling!
+     - Also expose lightweight helper `GroupControlIds(db, *group_names) -> (ids, chroma_by_id, threshold)` so sensors look up groups declaratively by string name (`"game_start"`, `"game_over_win"`, `"game_over_lose"`, `"round"`, `"phase_action"`).
+   - `MatchDigit(binary, templates, is_cost=False)` + `ReadDiceCount(...)` (unchanged math, zero dead fallbacks).
+   - `MatchIconTemplate(gray_crop, template, target_size=(24, 24), template_box_size=None, search=False) -> float`:
+     - `search=False` (fixed-ROI, e.g., `History`): resize `gray_crop` directly to `target_size` (`INTER_AREA` / `INTER_LINEAR`), compute zero-mean unit-norm dot product (`ZNCC`, equivalent to `1×1` `TM_CCOEFF_NORMED`) and return `score` in `[-1.0, 1.0]`!
+     - `search=True` (sliding-window, e.g., `TuningChevron`): scale-normalize `gray_crop` relative to `template_box_size` → `target_size` and return `cv2.minMaxLoc(cv2.matchTemplate(..., TM_CCOEFF_NORMED))[1]`.
+     - Keep thin `MatchTuningChevron(gray_crop, template, width, height)` wrapper delegating to `MatchIconTemplate(..., search=True)` for clean readability.
+   - `MatchTurn(bgr_crop, templates)` & `MatchReplayControlBar(bgr_crop)` (unchanged math, zero PHash).
+3. **`watcher/sensors/controls.py` & `card_back.py`**:
+   - Extract clean `BannerControlSensor(VisualSensor)` base handling `OnResize`, `DirtyRegions`, optional `Due` polling (`poll_interval`, `poll_phase`, optional per-state interval override), `CanSkip`, `ObserveRegion`, and `DEBUG_SAVE`.
+   - Subclasses (`GameStartSensor`, `GamePhaseSensor`, `GameOverSensor`) provide only their concise `Detect...()` logic using `MatchControlBanner` + `GroupControlIds(self.db, ...)` with **zero** dead `else: SearchByFeature` branches and explicit `MIN_CONTENT_PX = 10` instead of `cfg.hash_size`.
+   - `RoundTurnSensor`: drop `my_turn_feature`/`op_turn_feature` and both dead `else:` branches; use `GroupControlIds(self.db, "round")` and `MIN_CONTENT_PX = 10`.
+   - `CardBackSensor`: drop `history_feature` / `PHash_D` completely; `DetectHistory()` converts `self.Crop(self.history_box)` to grayscale and calls `MatchIconTemplate(gray, self.db.templates["history_icon"], search=False)` (threshold empirically calibrated from Stage 1A + 14 videos, e.g. `score >= 0.58`, returning `(detected, max(0.0, (1.0 - score) * 100.0))`!).
+   - `TuningDiceSensor`: drop `tuning_chevron_synthetic` branching; always use `self.db.templates["tuning_chevron"]` with unified threshold `0.62` (keep `MakeSyntheticChevron()` fallback ONLY if an isolated mock test DB omits `"tuning_chevron"`).
+4. **Stage 1A Pipeline (`watcher/test/pipeline/backend.py` & `checks.py`)**:
+   - `checks.py:resolve_enum_id`: resolve `"control"` identities by semantic group name (`result.get("control_groups", CONTROL_GROUPS)`) instead of `ECtrlType` or per-language names.
+   - `backend.py:observe_image`:
+     - `card_back`: call `task.DetectHistory()` directly (using modern `history_icon` ZNCC!).
+     - `inline_control`: score `history_icon` (`MatchIconTemplate`) and `turn_lab` (`MatchTurn`) cleanly instead of `db["ctrls"]` PHash (so `inline-control-negative` on `round_zh_hans.png` cleanly returns `present=False` with zero PHash!).
+     - `game_start` / `control`: pass `control_groups` from `manager.db.data["cv_meta"]` into `MatchControlBanner` and resolve the matched row ID to its semantic group via `ControlGroupForId` (also surfacing diagnostic `matched_text` from `cv_meta["control_texts"]`).
+   - `backend.py:load_catalog` & `audit_database` & `check_source_art`:
+     - Validate the exact v3 11-array `templates.npz` and `cv_meta["control_groups"]`/`control_texts` (no `ctrls_bits`/`digits_bits`/`db["ctrls"]`/`control_names`).
+     - Audit `"controls"` via `ctrls_strips` cosine distance, `"digits"` via `digits_glyphs` cosine distance, and `"inline_controls"` via modern icon templates (`history_icon`, `tuning_chevron`, `turn_lab`).
+     - In `check_source_art`: verify actions/characters/golden_extras as before; verify `"controls"` / `"digits"` by re-rendering from resolved font + `text_specs.json` (cosine >= 0.9999 vs stored templates!) and `"inline_controls"` by re-rasterizing `cards/controls/icons/*.svg` (exact/cosine >= 0.9999 vs stored `history_icon`, `tuning_chevron`, `turn_lab`!) — passing `audit-runtime` (`source_art.mismatched == 0`) with 100% deterministic modern CV agreement!
+
+### 12.4 Flattening All 1% Low & Single-Frame Peaks Below `min(v1.3.14, 16.67 ms)`
+Empirical forensic audit of Phase 9 across all 5 core four-gen videos (`!test0`, `!test1`, `!test2`, `!test3`, `2024-06-28_2k`) established exact per-video targets:
+- `!test0`: 1% Low `< 8.87 ms`, Max `< 12.55 ms` (v2.4 was `10.45 / 21.41 ms`)
+- `!test1`: 1% Low `< 8.16 ms`, Max `< 8.31 ms` (v2.4 was `7.16 / 10.49 ms`)
+- `!test2`: 1% Low `< 14.12 ms`, Max `< 16.67 ms` (v2.4 was `12.23 / 18.69 ms`)
+- `!test3`: 1% Low `< 9.12 ms`, Max `< 11.15 ms` (v2.4 was `10.79 / 15.99 ms`)
+- `2024-06-28_2k`: 1% Low `< 8.79 ms`, Max `< 10.92 ms` (v2.4 was `9.19 / 19.74 ms`)
+
+Four targeted, zero-accuracy-loss improvements eliminate 100% of the remaining peaks:
+1. **`CenterLayoutSensor` Per-Frame Fresh-L2 Budget (`DEFERRED_SLOT = -2`)**:
+   - Define `MAX_FRESH_L2_PER_FRAME = 2` (or `3` if verified `< 8.31 ms` max on `!test1` — empirically verify `2` vs `3` across all 5 core + 14 full videos, preferring `2` if it guarantees `< 8.0 ms` max on `!test1` AND 0 event diffs across all 14 videos + 1x/2x `--replay`!).
+   - Track `self._fresh_cursor = 0` (reset on `Reset()`, `OnResize()`, and whenever `num_bboxes != self._slot_count`).
+   - In `_RecognizeCenterSlots`: after resolving `_confirm_cache` and `_slot_l2_cache` hits, compute `remaining_budget = max(1, self.MAX_FRESH_L2_PER_FRAME - confirmed_count)`. If `len(fresh) > remaining_budget`: rotate `fresh` starting from the first slot `>= self._fresh_cursor`, evaluate ONLY `chosen = ordered[:remaining_budget]`, advance `self._fresh_cursor = (chosen[-1] + 1) % num_bboxes`, and fill skipped deferred slots with `(DEFERRED_SLOT, 100.0, {})` (handler quality `0.0`).
+   - In `CardSelectHelper.Observe(obs)` (`watcher/logic/trackers/card_select.py`): when `valid` is True and `obs.center_slots[i][0] == DEFERRED_SLOT` (`-2`), skip calling `flt.Filter(...)` for slot `i` so budgeted deferral never resets or injects negative votes into `StreamFilter` (critical for multi-card hands and `member_clusters` cards!). `CardFlowLogic._ObserveCenter` naturally ignores `card < 0` while still receiving true `obs.center_count`.
+   - When `DetectCenterCards` runs standalone (e.g. Stage 1A), `Sense()` is not used, so Stage 1A is unaffected; in `CenterLayoutSensor.Sense()`, `obs.center_count` always equals `len(boxes)`.
+2. **Narrow `scale=1.20` Zoom Retry (`watcher/cv/recognition.py:546-553`)**:
+   - Inspect which Stage 1A cases actually rely on `scale=1.20`, and tighten the retry gate (e.g., `l1 >= 0.68 and l2 >= 0.56`, and evaluate at most Top-3 candidates on retry instead of all 5!) so departing/motion-blurred `ActionPhase` cards with mediocre L1/L2 don't burn `4.7–6.0 ms` retrying useless zoomed templates, while preserving 100% Stage 1A (`157/157`) and 14-video parity.
+3. **`DepartureProbeSensor` & `CardBackStore` 2K Speedup**:
+   - In `CardBackStore.PrepareFlipTemplates`: reduce flip patch width ceiling `pw = min(32, max(1, box.width // 2))` (instead of `48`, cutting `TM_CCOEFF_NORMED` pixel ops by ~2.25× while keeping sharp 32×48 BGR card-back discrimination!), and in `DepartureProbeSensor._ProbeDeparture` add clean early-exit on upright templates when `score >= 0.72` on `shared_back` (and `>= 0.78` per side when distinguishable and opposite side checked at same orientation/upright? Keep `pw <= 32` first and measure — at `pw <= 32`, even full 24-template BGR probe takes `< 0.7 ms` with ZERO heuristic risk!).
+   - In `DepartureProbeSensor._ProbeDeparture`: replace `cv2.resize(corridor, size, interpolation=cv2.INTER_AREA)` with `cv2.resize(corridor, size, interpolation=cv2.INTER_LINEAR)` (benchmarked `0.022 ms` vs `1.675+ ms` — **>70× faster** on 2K `1050×560` corridors!), eliminating the `10.91 ms` 2K departure spike completely.
+4. **`CharacterSensor` (`CharVS`) 2-Slot/Frame Time-Slicing**:
+   - Add `CHAR_VS_PROFILE` in `watcher/logic/stream_filter.py` matching `DEFAULT_PROFILE` except `max_dt = 0.25` (used by `CharactersTracker.char_filters` so 3-frame round-robin sweeps confirm reliably at both 30/60 FPS and 2× replay speed!).
+   - In `CharacterSensor.Sense()` (`directive.char_mode == "vs"`): track `self._vs_cursor = 0` (reset in `Reset()`/`OnResize()`), select up to `MAX_CHAR_VS_PER_FRAME = 2` unknown slots from `directive.unknown_char_slots` starting at `self._vs_cursor`, advance `self._vs_cursor = (batch[-1] + 1) % 6`, and run `CharacterCardHandler.UpdateBatch` on those `<= 2` handlers only! Cuts `CharVS` single-frame spikes from `10.5–14.3 ms` down to **`~3.5–4.5 ms`**, completing all 6 characters in `~0.25–0.30s` (well inside the 2–3s VS screen).

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .checks import semantic_payload, timing_stats
+from .checks import CONTROL_GROUPS, INLINE_NAMES, semantic_payload, timing_stats
 from .config import require, json_text
 from .sources import VideoSource, bgra, crop_frame, load_image, prefetch_images
 
@@ -96,19 +96,19 @@ class Observer:
         self.frame = None
 
 
-def enum_name_for(family, identity):
+def enum_name_for(family, identity, control_groups=CONTROL_GROUPS):
     if not isinstance(identity, int) or identity < 0:
         return None
-    from watcher.enums import EActionCard, ECharacterCard, ECtrlType
+    from watcher.enums import EActionCard, ECharacterCard
     try:
         if family in {"action", "actions", "token"} and identity < EActionCard.NumActions.value:
             return EActionCard(identity).name
         if family in {"character", "characters"} and identity < ECharacterCard.NumCharacters.value:
             return ECharacterCard(identity).name
-        if family in {"control", "controls", "game_start"} and identity < ECtrlType.NUM_CTRLS_ANN.value:
-            return ECtrlType(identity).name
-        if family in {"inline_control", "inline_controls"} and identity < ECtrlType.NUM_CTRLS_SINGLE.value:
-            return ECtrlType(identity + ECtrlType.CTRL_SINGLE_FIRST.value).name
+        if family in {"control", "controls", "game_start"} and identity < len(control_groups):
+            return control_groups[identity]
+        if family in {"inline_control", "inline_controls"} and identity < len(INLINE_NAMES):
+            return INLINE_NAMES[identity]
     except ValueError:
         return None
     return None
@@ -154,8 +154,7 @@ def validate_handler(handler, width, height):
 
 def observe_image(plan, manager, frame, observer, geometry_ready=False):
     from watcher.cv import feature as feature
-    cfg = manager.ctx.cfg
-    from watcher.enums import EAnnType, ECtrlType, EGameEvent, ETurn
+    from watcher.enums import EGameEvent, ETurn
     case = plan["case"]
     adapter = case["adapter"]
     context = case.get("context", {})
@@ -224,28 +223,22 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
             observer.Box(box, "round: {}".format(value), "detected" if value >= 0 else "rejected")
         return {"round": int(value)}
     if adapter == "card_back":
-        box = task.history_box
-        buffer = frame[box.top:box.bottom, box.left:box.right]
-        distance = feature.FeatureDistance(feature.ExtractFeature_Control_Single(buffer, ctx=manager.ctx), task.history_feature)
-        return {"history_present": bool(distance <= cfg.strict_threshold), "distance": int(distance),
+        present, distance = task.DetectHistory()
+        return {"history_present": present, "distance": distance,
                 "card_back_regions_are_search_regions": True}
     box = task.crop_box if task else feature.CropBox(*context.get("crop", [0, 0, width, height]))
     require(box.Inside(feature.CropBox(0, 0, width, height)) and box.width > 0 and box.height > 0, "Invalid detector crop")
     buffer = frame[box.top:box.bottom, box.left:box.right]
-    if adapter == "inline_control":
-        vector = feature.ExtractFeature_Control_Single(buffer, ctx=manager.ctx)
-        distances = [int(feature.FeatureDistance(vector, feature.HashToFeature(h))) for h in manager.db["ctrls"]]
-        identity = min(range(len(distances)), key=lambda i: (distances[i], i))
-        present = distances[identity] <= cfg.strict_threshold
-        if observer:
-            observer.Box(box, "inline control {} (d={})".format(identity, distances[identity]),
-                     "detected" if present else "rejected")
-        resolved = int(identity) if present else -1
-        return {"present": present, "identity": resolved, "identity_name": enum_name_for("inline_control", resolved),
-                "distances": distances}
     import cv2
-    from watcher.cv.text import MatchDigit, MatchControlBanner
+    from watcher.cv.text import ControlGroupForId, MatchDigit, MatchControlBanner, MatchIconTemplate, MatchTurn
+    from watcher.sensors.card_back import HISTORY_THRESHOLD
     gray = cv2.cvtColor(buffer, cv2.COLOR_BGR2GRAY)
+    if adapter == "inline_control":
+        score = MatchIconTemplate(gray, manager.db.templates["history_icon"])
+        turn, distance = MatchTurn(buffer, manager.db.templates)
+        identity = 1 if score >= HISTORY_THRESHOLD else {ETurn.My: 2, ETurn.Op: 3}.get(turn, -1)
+        return {"present": identity >= 0, "identity": identity, "identity_name": enum_name_for(adapter, identity),
+                "distances": [100 * (1 - score), distance]}
     if adapter == "digit":
         outlined = context.get("digit_style", "solid") == "outlined"
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
@@ -253,9 +246,14 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
         if outlined and identity >= 0:
             identity += 10
     else:
-        identity, distance = MatchControlBanner(buffer, gray, manager.db.templates,
-                                                [0] if adapter == "game_start" else list(range(13)),
-                                                check_chroma=True)
+        meta = manager.db.data["cv_meta"]
+        groups = meta["control_groups"]
+        group_names = list(groups)
+        allowed = groups["game_start"]["ids"] if adapter == "game_start" else range(len(meta["control_texts"]))
+        row_id, distance = MatchControlBanner(buffer, gray, manager.db.templates, allowed,
+                                              control_groups=groups, check_chroma=True)
+        group = ControlGroupForId(groups, row_id)
+        identity = group_names.index(group) if group is not None else -1
     present = identity >= 0
     ids, distances = [identity], [distance]
     if observer:
@@ -264,14 +262,15 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
     out = {"present": bool(present), "identity": resolved, "distance": float(distance),
            "candidates": [int(i) for i in ids[:3]], "distances": [float(d) for d in distances[:3]]}
     if adapter != "digit":
-        out["identity_name"] = enum_name_for(adapter, resolved)
+        out["identity_name"] = enum_name_for(adapter, resolved, group_names)
+        out["matched_text"] = meta["control_texts"][row_id] if row_id >= 0 else None
     return out
 
 
 def load_catalog(db):
     from watcher.cv.recognition import L1_SIZE, safe_mask
     data = db.data
-    for key in ("actions", "characters", "extras", "ctrls", "share_to_internal"):
+    for key in ("actions", "characters", "extras", "share_to_internal"):
         require(isinstance(data.get(key), list), "Invalid database mapping: " + key)
     actions, characters, extras = len(data["actions"]), len(data["characters"]), data["extras"]
     shares = data["share_to_internal"]
@@ -295,15 +294,11 @@ def load_catalog(db):
     require(len(set(share_chars)) == len(share_chars) and set(share_chars) == set(range(characters)),
             "Character share mapping is incomplete or duplicated")
     require(len(share_actions) <= actions, "Shareable actions exceed catalog size")
-    from watcher.cv.text import V2_ARRAYS
+    from watcher.cv.text import ValidateControlTemplates
     features = dict(db.templates)
-    for name, (dtype, shape) in V2_ARRAYS.items():
-        values = features[name]
-        require(values.dtype == dtype and values.shape == shape and np.isfinite(values).all(),
-                "Invalid v2 template: " + name)
-    dimensions = db.hash_size * db.hash_size
-    require(set(features) == {"action_l1", "action_l2", "char_l1", "char_ingame_l1", "char_l2",
-                              "ctrls_bits", "digits_bits", *V2_ARRAYS}, "Unexpected template archive members")
+    controls = ValidateControlTemplates(features, data["cv_meta"])
+    require(set(features) == {"action_l1", "action_l2", "char_l1", "char_ingame_l1", "char_l2"} | controls,
+            "Unexpected template archive members")
     for kind, count in (("action", actions + len(extras)), ("char", characters), ("char_ingame", characters)):
         values = features[kind + "_l1"]
         require(values.dtype == np.float32 and values.shape == (count, int(safe_mask(kind, L1_SIZE).sum()) * 3)
@@ -312,14 +307,6 @@ def load_catalog(db):
     for kind, count in (("action", actions + len(extras)), ("char", characters)):
         values = features[kind + "_l2"]
         require(values.dtype == np.uint8 and values.shape == (count, 72, 48, 3), "Invalid L2 templates: " + kind)
-    for kind, count in (("ctrls", 13), ("digits", 20)):
-        values = features[kind + "_bits"]
-        require(values.dtype == np.uint8 and values.shape == (count, dimensions)
-                and np.isin(values, [0, 1]).all(), "Invalid binary descriptors: " + kind)
-    require(len(data["ctrls"]) == 4 and all(isinstance(h, str) and len(h) * 4 == dimensions for h in data["ctrls"]),
-            "Inline control hash contract mismatch")
-    from watcher.cv.feature import HashToFeature
-    features["inline_controls"] = np.array([HashToFeature(h) for h in data["ctrls"]])
     return data, features, len(share_actions)
 
 
@@ -329,16 +316,44 @@ def audit_database(plan, db, catalog):
     for family in plan["case"]["audit"]["families"]:
         cards = family in {"actions", "characters"}
         kind = "action" if family == "actions" else "char"
-        name = kind + "_l1" if cards else {"controls": "ctrls_bits", "digits": "digits_bits"}.get(family, family)
-        matrix = features[name]
-        ids = list(range(len(data[family]))) if cards else list(range(len(matrix)))
+        if family == "inline_controls":
+            from watcher.cv.text import normalize as _norm
+            pairs, minima = [], {}
+            h_dot = float(np.dot(features["history_icon"].ravel(), features["tuning_chevron"].ravel()))
+            h_dist = max(0.0, 100.0 * (1.0 - h_dot))
+            turn_lab = features["turn_lab"]
+            l0, l1 = _norm(turn_lab[0, :, :, 0]).ravel(), _norm(turn_lab[1, :, :, 0]).ravel()
+            c0 = (turn_lab[0, :, :, 1:].astype(np.float32) - 128.0).ravel()
+            c1 = (turn_lab[1, :, :, 1:].astype(np.float32) - 128.0).ravel()
+            c_cos = float(np.dot(c0, c1)) / max(float(np.linalg.norm(c0) * np.linalg.norm(c1)), 1e-8)
+            t_dist = max(0.0, 100.0 * (1.0 - (0.60 * float(np.dot(l0, l1)) + 0.40 * c_cos)))
+            for left_i, right_i, left_id, right_id, distance in ((0, 3, 1, 4, h_dist), (1, 2, 2, 3, t_dist)):
+                minima["cosine_distance"] = min(minima.get("cosine_distance", distance), distance)
+                if distance <= plan["case"]["audit"]["cutoff"]:
+                    pairs.append({"templates": [left_i, right_i], "identities": [left_id, right_id],
+                                  "same_identity": False, "cosine_distance": float(distance)})
+            audit["families"][family] = {"count": 4, "pair_count": 2, "metric": "ZNCC/Lab",
+                                         "separation_scope": "Comparable icon and turn template pairs",
+                                         "minimum": minima, "close_pairs": sorted(pairs, key=lambda p: p["cosine_distance"])}
+            continue
+        name = kind + "_l1" if cards else {"controls": "ctrls_strips", "digits": "digits_glyphs"}[family]
+        matrix = features[name].reshape(len(features[name]), -1)
+        if family == "controls":
+            from watcher.cv.text import ControlGroupForId
+            groups = data["cv_meta"]["control_groups"]
+            group_names = list(groups)
+            ids = [group_names.index(ControlGroupForId(groups, i)) for i in range(len(matrix))]
+        elif cards:
+            ids = list(range(len(data[family])))
+        else:
+            ids = list(range(len(matrix)))
         if family == "actions":
             ids += data["extras"]
         pairs, minima = [], {}
         for left in range(len(matrix) - 1):
-            distances = np.maximum(0, 100 * (1 - matrix[left + 1:] @ matrix[left])) if cards else np.count_nonzero(matrix[left + 1:] != matrix[left], axis=1)
+            distances = np.maximum(0, 100 * (1 - matrix[left + 1:] @ matrix[left]))
             for right, distance in enumerate(distances, left + 1):
-                metrics = {"l1_distance": float(distance)} if cards else {"hamming": int(distance)}
+                metrics = {"l1_distance": float(distance)} if cards else {"cosine_distance": float(distance)}
                 for key, value in metrics.items():
                     minima[key] = min(minima.get(key, value), value)
                 if distance <= plan["case"]["audit"]["cutoff"]:
@@ -350,9 +365,9 @@ def audit_database(plan, db, catalog):
                     pairs.append({"templates": [left, right], "identities": [ids[left], ids[right]],
                                   "same_identity": ids[left] == ids[right], **metrics})
         audit["families"][family] = {"count": len(matrix), "pair_count": len(matrix) * (len(matrix) - 1) // 2,
-                                     "metric": "L1/L2/L3" if cards else "Hamming",
+                                     "metric": "L1/L2/L3" if cards else "Cosine",
                                      "separation_scope": "L1 all pairs; L2/L3 close pairs, stored crops without shift" if cards else "All pairs",
-                                     "minimum": minima, "close_pairs": sorted(pairs, key=lambda p: (p.get("l1_distance", p.get("hamming")), p["templates"]))}
+                                     "minimum": minima, "close_pairs": sorted(pairs, key=lambda p: (p.get("l1_distance", p.get("cosine_distance")), p["templates"]))}
     if plan["case"]["audit"].get("source_art_check"):
         audit["source_art"] = check_source_art(plan, db, catalog)
     return audit
@@ -379,8 +394,7 @@ def check_source_art(plan, db, catalog):
     from watcher.config import LoadConfig
     from watcher.engine.context import RuntimeContext
     ctx = RuntimeContext(cfg=LoadConfig())
-    from watcher.cv.feature import ActionCardHandler, CharacterCardHandler, CropBox, ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit
-    from watcher.enums import ECtrlType
+    from watcher.cv.feature import ActionCardHandler, CropBox
     from watcher.cv.recognition import extract_l1, extract_l2
     begin = time.perf_counter()
     data, features, sharables = catalog
@@ -405,16 +419,30 @@ def check_source_art(plan, db, catalog):
             match = re.fullmatch(r"extra_(\d+)_(action|token)_(\d+)\.png", path.name)
             require(match is not None, "Invalid extra filename: " + path.name)
             assets.append(("golden_extras", int(match[3]) + (sharables if match[2] == "token" else 0), path))
-    for family in ("controls", "inline_controls", "digits"):
-        if family not in families:
-            continue
-        count = 20 if family == "digits" else ECtrlType.NUM_CTRLS_ANN.value if family == "controls" else ECtrlType.NUM_CTRLS_SINGLE.value
-        for i in range(count):
-            path = root / "digits" / f"{i}.png" if family == "digits" else root / "controls" / (
-                "control_" + ECtrlType(i + (ECtrlType.CTRL_SINGLE_FIRST.value if family == "inline_controls" else 0)).name.lower() + ".png")
-            assets.append((family, i, path))
-    require(assets, "No source art discovered")
     mismatches = []
+    rendered_count = 0
+    if set(families) & {"controls", "digits", "inline_controls"}:
+        from cicd.card_studio.build_database import build_controls
+        arrays, metadata = build_controls(root)
+        for family, keys in (("controls", ("ctrls_strips", "ctrls_meta")), ("digits", ("digits_glyphs",)),
+                             ("inline_controls", ("turn_lab", "history_icon", "tuning_chevron"))):
+            if family not in families:
+                continue
+            if family == "controls" and any(data["cv_meta"][k] != v for k, v in metadata.items()):
+                mismatches.append({"family": family, "reason": "Control catalog mismatch"})
+            if family == "inline_controls":
+                rendered_count += 4
+                for key in keys:
+                    if not np.array_equal(arrays[key], features[key]):
+                        mismatches.append({"family": family, "template": key})
+                continue
+            rendered_count += len(arrays[keys[0]])
+            for index in range(len(arrays[keys[0]])):
+                if any(index >= len(features[k]) or not np.array_equal(arrays[k][index], features[k][index])
+                       for k in keys):
+                    mismatches.append({"family": family, "expected": index})
+    checked = len(assets) + rendered_count
+    require(checked, "No source art discovered")
     for (family, identity, path), pending in zip(assets, prefetch_images(asset[2] for asset in assets)):
         try:
             frame = bgra(pending.result())
@@ -436,25 +464,13 @@ def check_source_art(plan, db, catalog):
                     mismatches.append({"path": str(path), "family": family, "expected": identity,
                                        "l1_cosine": cosine, "l2_equal": bool(l2_equal), "char_ingame_cosine": ingame_cosine})
                 continue
-            else:
-                extractor = {"controls": ExtractFeature_Control, "inline_controls": ExtractFeature_Control_Single,
-                             "digits": ExtractFeature_Digit}[family]
-                vectors, matrices = (extractor(frame, ctx=ctx),), (features[{"controls": "ctrls_bits", "digits": "digits_bits"}.get(family, family)],)
-                identities = list(range(len(matrices[0])))
-            distances = [np.count_nonzero(matrix != vector, axis=1) for matrix, vector in zip(matrices, vectors)]
-            candidates = [i for i, canonical in enumerate(identities) if canonical == identity]
-            matched = any(all(int(d[i]) == 0 for d in distances) for i in candidates)
-            if not matched:
-                mismatches.append({"path": str(path), "family": family, "expected": identity,
-                                   "nearest": [identities[int(d.argmin())] for d in distances],
-                                   "distances": [int(d.min()) for d in distances]})
         except (OSError, ValueError) as exc:
             mismatches.append({"path": str(path), "family": family, "expected": identity, "reason": str(exc)})
-    counts = {"canonical": sum(family != "golden_extras" for family, _, _ in assets),
+    counts = {"canonical": rendered_count + sum(family != "golden_extras" for family, _, _ in assets),
               "retired_golden": sum(family == "golden_extras" for family, _, _ in assets)}
-    return {"checked": len(assets), "matched": len(assets) - len(mismatches), "mismatched": len(mismatches), "counts": counts,
+    return {"checked": checked, "matched": checked - len(mismatches), "mismatched": len(mismatches), "counts": counts,
             "mismatches": mismatches, "timing": timing_stats([time.perf_counter() - begin]),
-            "rule": "Canonical L1 cosine >= 0.9999, exact L2 and Hamming agreement; retired Golden art must recognize its canonical identity"}
+            "rule": "Canonical L1 cosine >= 0.9999, exact L2 and rendered control agreement; retired Golden art must recognize its canonical identity"}
 
 
 class BackendSession:
@@ -511,6 +527,8 @@ class BackendSession:
             region_table.ApplyOverride((plan.get("profile") or {}).get("regions", {}))
             begin = time.perf_counter()
             db, catalog = self.GetDatabase(plan["database"])
+            if case["adapter"] in {"control", "game_start", "frame_all"}:
+                result["control_groups"] = list(db.data["cv_meta"]["control_groups"])
             if result["database"] not in self.names_sent:
                 result["_catalog"] = extract_catalog_names(db)
                 self.names_sent.add(result["database"])

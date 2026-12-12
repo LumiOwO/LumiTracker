@@ -17,8 +17,8 @@ from watcher.engine.clock import VirtualClock
 from watcher.engine.context import RuntimeContext
 from watcher.cv.recognition import L1_SIZE, RecognitionResult, action_center_mask, extract_l1, extract_l1_lab, extract_l1_labs_batch, safe_mask, vector_from_lab, vectors_from_labs_batch
 from watcher.db import CardDatabase
-from watcher.enums import EAnnType, EGameEvent, ERatioType
-from watcher.cv.feature import ActionCardHandler, CropBox, ExtractFeature_Control_Grayed, ExtractFeature_Digit_Binalized, PHash_D
+from watcher.enums import EGameEvent, ERatioType
+from watcher.cv.feature import ActionCardHandler, CropBox
 from watcher.cv.regions import GetRatioType
 from watcher.sensors.cards import CenterLayoutSensor
 from watcher.sensors.dirty_gate import DirtyGate
@@ -56,29 +56,9 @@ def sense_center(sensor):
 
 
 class PreprocessingTests(unittest.TestCase):
-    def TestDigitHasCompactCubicThenFloatAreaMeanHash(self):
-        binary = (np.random.default_rng(17).random((54, 39)) > 0.6).astype(np.uint8) * 255
-        compact = cv2.resize(binary, (32, 32), interpolation=cv2.INTER_CUBIC).astype(np.float32)
-        expected = cv2.resize(compact, (10, 10), interpolation=cv2.INTER_AREA)
-        with patch('watcher.cv.feature.cv2.resize', wraps=cv2.resize) as resize:
-            actual = ExtractFeature_Digit_Binalized(binary)
-        self.assertEqual(resize.call_count, 2)
-        self.assertEqual([call.args[1] for call in resize.call_args_list], [(32, 32), (10, 10)])
-        self.assertEqual([call.kwargs['interpolation'] for call in resize.call_args_list],
-                         [cv2.INTER_CUBIC, cv2.INTER_AREA])
-        self.assertEqual([call.args[0].dtype for call in resize.call_args_list], [np.uint8, np.float32])
-        np.testing.assert_array_equal(actual, (expected > expected.mean()).ravel())
-
-    def TestControlKeepsFloatResizeAndLegacyDctBits(self):
-        gray = np.random.default_rng(1).integers(0, 256, (160, 230), dtype=np.uint8)
-        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        expected = PHash_D(binary.astype(np.float32) / 255.0, hash_size=10).hash.flatten()
-        with patch('watcher.cv.feature.cv2.resize', wraps=cv2.resize) as resize:
-            actual = ExtractFeature_Control_Grayed(gray)
-        self.assertEqual(resize.call_count, 1)
-        self.assertEqual(resize.call_args.args[0].dtype, np.float32)
-        np.testing.assert_array_equal(resize.call_args.args[0], binary.astype(np.float32))
-        np.testing.assert_array_equal(actual, expected)
+    def TestBlankGlyphIsRejected(self):
+        from watcher.cv.text import MatchDigit
+        self.assertEqual(MatchDigit(np.zeros((10, 10), np.uint8), fake_database().templates)[0], -1)
 
     def TestGameOverSingleGrayConversionAndLegacyCrop(self):
         task = make_task(task_type=GameOverSensor)
@@ -92,7 +72,7 @@ class PreprocessingTests(unittest.TestCase):
             task.DetectGameResult()
         self.assertEqual(convert.call_count, 1)
         task.ctx.cfg.DEBUG_SAVE = True
-        with patch('watcher.sensors.controls.SaveImage') as save:
+        with patch("watcher.sensors.controls.SaveImage") as save:
             task.DetectGameResult()
         np.testing.assert_array_equal(save.call_args.args[0], content)
         self.assertEqual(save.call_args.args[0].shape[2], 4)
@@ -563,7 +543,9 @@ class ActiveLayoutTests(unittest.TestCase):
         images = [make_art(i + 10) for i in range(count)]
         engine = make_recognizer(images)
         db = fake_database()
-        db.data, db.templates, db.recognizer = engine.data, engine.templates, engine
+        db.data.update(engine.data)
+        db.templates.update(engine.templates)
+        db.recognizer = engine
         db.RecognizeCards = engine.RecognizeBatch
         task = make_task(make_context(db))
         for image, box in zip(images, task._layout_boxes[count]):
@@ -689,25 +671,11 @@ class RealLayoutTests(unittest.TestCase):
         task.frame_buffer = frame
         return task
 
-    def TestTwentyDigitsKeepMinimumHammingSeparation(self):
-        bits = []
-        for i in range(20):
-            gray = sources.load_image(REPO / 'cards/digits' / f'{i}.png')
-            _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-            bits.append(ExtractFeature_Digit_Binalized(binary))
-        distances = [np.count_nonzero(a != b) for i, a in enumerate(bits) for b in bits[i + 1:]]
-        self.assertGreaterEqual(min(distances), 19)
-        np.testing.assert_array_equal(bits, self.db.templates['digits_bits'])
-
-    def TestAllSeventeenControlsKeepLegacyBits(self):
-        paths = [p for p in (REPO / 'cards/controls').glob('*.png') if p.name != 'control_tuning_chevron.png']
-        self.assertEqual(len(paths), 17)
-        for path in paths:
-            with self.subTest(control=path.name):
-                gray = cv2.cvtColor(sources.bgra(sources.load_image(path)), cv2.COLOR_BGRA2GRAY)
-                _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-                expected = PHash_D(binary.astype(np.float32) / 255.0, hash_size=10).hash.flatten()
-                np.testing.assert_array_equal(ExtractFeature_Control_Grayed(gray), expected)
+    def TestGlyphAndBannerSeparation(self):
+        for name in ("digits_glyphs", "ctrls_strips"):
+            matrix = self.db.templates[name].reshape(len(self.db.templates[name]), -1)
+            np.testing.assert_allclose(np.linalg.norm(matrix, axis=1), 1, atol=1e-5)
+            self.assertLess(np.max(matrix @ matrix.T - np.eye(len(matrix))), .9999)
 
     def TestPreprocessingBoundaryFixtures(self):
         phase = self.CaseTask('frame-2024-07-14-22-15-02', GamePhaseSensor)
@@ -792,7 +760,7 @@ class RealLayoutTests(unittest.TestCase):
                 if case['kind'] != 'frame_observation':
                     continue
                 task = self.CaseTask(case['case_id'], task_type)
-                with patch('watcher.cv.feature.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
+                with patch('watcher.sensors.controls.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
                     if task_type is RoundTurnSensor:
                         box = task.crop_box
                         task.DetectCurrentRound(task.frame_buffer[box.top:box.bottom, box.left:box.right])

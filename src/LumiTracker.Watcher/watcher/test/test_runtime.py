@@ -74,7 +74,7 @@ class RuntimeTests(unittest.TestCase):
             db.Load()
             self.assertTrue(db.data["actions"])
             self.assertEqual(set(db.templates), {"action_l1", "action_l2", "char_l1", "char_ingame_l1",
-                                                 "char_l2", "ctrls_bits", "digits_bits", "digits_glyphs",
+                                                 "char_l2", "history_icon", "digits_glyphs",
                                                  "ctrls_strips", "ctrls_meta", "turn_lab", "tuning_chevron"})
             db.Close()
             db.Close()
@@ -108,13 +108,13 @@ class RuntimeTests(unittest.TestCase):
             db.data["actions"] = [{"zh-HANS": "action", "cost": [0, 0]} for _ in db.data["actions"]]
             db.data["characters"] = [{"zh-HANS": "character", "zh-HANS_short": "char"} for _ in db.data["characters"]]
             db.calls = 0
-            def search(feature, ann_type):
-                db.calls += 1
-                return [0, 1, 2, 3], [10 + index, 90, 95, 100]
-            db.SearchByFeature = search
             events = []
             ctx = RuntimeContext(cfg, table, clock, lambda level, data: events.append((level, copy.deepcopy(data))), db)
             manager = FrameManager(ctx=ctx)
+            def detect_start():
+                db.calls += 1
+                return 10 + index <= cfg.strict_threshold, 10 + index
+            manager.sensors.game_start.DetectStart = detect_start
             manager.Resize(640, 360)
             return manager, events
         engines = [make_engine(i) for i in range(2)]

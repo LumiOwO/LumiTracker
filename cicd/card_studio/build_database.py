@@ -13,7 +13,6 @@ import zlib
 import zipfile
 from collections import defaultdict
 from pathlib import Path
-from types import SimpleNamespace
 
 AVATAR_MAX_SIZE = 128
 AVATAR_QUANTIZE_COLORS = 256
@@ -22,16 +21,137 @@ SNAPSHOT_JPEG_QUALITY = 82
 
 SOURCE_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(SOURCE_ROOT / "src/LumiTracker.Watcher"))
+sys.path.insert(0, str(SOURCE_ROOT))
 
 import cv2
 import numpy as np
 
-from watcher.config import LoadConfig, LogDebug, LogWarning
-from watcher.enums import EActionCardType, EAnnType, ECostType, ECtrlType, EElementType, ELanguage
+from watcher.config import LoadConfig
+from watcher.enums import EActionCardType, ECostType, EElementType, ELanguage
 from watcher.cv.recognition import descriptor_metadata, extract_l1, extract_l2, safe_mask
-from watcher.cv.feature import CropBox, ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit, FeatureDistance, ImageHash
+from watcher.cv.feature import CropBox
 from watcher.cv.image_io import LoadImage, SaveImage
-from watcher.cv.text import ExtractDigitGlyph, ExtractControlStrip, MakeSyntheticChevron, normalize
+from watcher.cv.text import ExtractDigitGlyph, ExtractControlStrip, ValidateControlTemplates, normalize
+
+
+def resolve_font_path(cards_dir, explicit_font_path=None, env=None):
+    cards = Path(cards_dir)
+    env = os.environ if env is None else env
+    for candidate in (explicit_font_path, env.get("LUMITRACKER_FONT_PATH")):
+        if candidate and Path(candidate).is_file():
+            return Path(candidate)
+    local = cards / "controls/font.local.json"
+    if local.is_file():
+        candidate = json.loads(local.read_text(encoding="utf-8")).get("font_path")
+        if candidate and (local.parent / candidate).is_file():
+            return local.parent / candidate
+    fonts = cards / "fonts"
+    preferred = fonts / "HYWenHei Extended.ttf"
+    if preferred.is_file():
+        return preferred
+    for path in sorted(fonts.glob("*")):
+        if path.suffix.lower() in (".ttf", ".otf") and path.is_file():
+            return path
+    raise FileNotFoundError("Provide --font-path, LUMITRACKER_FONT_PATH, controls/font.local.json "
+                            "or a .ttf/.otf in cards/fonts/ (HYWenHei Extended.ttf preferred)")
+
+
+def build_controls(cards_dir, font_path=None):
+    font_path = resolve_font_path(cards_dir, font_path)
+    try:
+        from PIL import Image, ImageDraw, ImageFont
+    except ModuleNotFoundError:
+        # The bundled capture interpreter omits Pillow. Use the Studio tooling interpreter.
+        import subprocess
+        python = shutil.which("python")
+        if not python or Path(python).samefile(sys.executable):
+            raise RuntimeError("Database generation requires tooling Python with Pillow on PATH")
+        command = (
+            "import sys,io,json,numpy as np; from PIL import Image; "
+            "from cicd.card_studio.build_database import build_controls; "
+            "arrays,meta=build_controls(*sys.argv[1:]); "
+            "buf=io.BytesIO(); np.savez(buf,metadata=json.dumps(meta),**arrays); "
+            "sys.stdout.buffer.write(buf.getvalue())"
+        )
+        output = subprocess.check_output([python, "-B", "-c", command, str(Path(cards_dir).resolve()),
+                                          str(font_path.resolve())], cwd=SOURCE_ROOT)
+        with np.load(io.BytesIO(output), allow_pickle=False) as archive:
+            return ({k: archive[k] for k in archive.files if k != "metadata"}, json.loads(str(archive["metadata"])))
+
+    from cicd.card_studio.svg_rasterizer import rasterize_svg
+
+    font = ImageFont.truetype(str(font_path), 160)
+
+    def render(text, outline=False):
+        stroke = 8 if outline else 0
+        left, top, right, bottom = font.getbbox(text, stroke_width=stroke)
+        canvas = Image.new("L", (right - left, bottom - top))
+        ImageDraw.Draw(canvas).text((-left, -top), text, font=font, fill=0 if outline else 255,
+                                    stroke_width=stroke, stroke_fill=255)
+        return np.asarray(canvas)
+
+    controls = Path(cards_dir) / "controls"
+    spec = controls / "text_specs.json"
+    if not spec.is_file():
+        raise FileNotFoundError("Missing control text spec: " + str(spec))
+    groups = json.loads(spec.read_text(encoding="utf-8"))["groups"]
+    texts, catalog, strips, ratios = [], {}, [], []
+    for key, group in groups.items():
+        ids = []
+        seen_in_group = set()
+        for text in group["texts"]:
+            if text in seen_in_group:
+                continue
+            seen_in_group.add(text)
+            ids.append(len(texts))
+            texts.append(text)
+            strip, ratio = ExtractControlStrip(render(text))
+            strips.append(strip)
+            ratios.append(ratio)
+        catalog[key] = dict(ids=ids, threshold=group["threshold"], chroma=group.get("chroma"))
+
+    # Reject cross-group duplicates and missing-glyph fonts that collapse banners into identical strips.
+    strip_matrix = np.stack(strips).reshape(len(strips), -1)
+    strip_sim = strip_matrix @ strip_matrix.T
+    for i in range(len(texts)):
+        for j in range(i + 1, len(texts)):
+            if float(strip_sim[i, j]) >= 0.995 and abs(ratios[i] - ratios[j]) < 0.02:
+                raise ValueError(
+                    f"Font {font_path.name} rendered indistinguishable control templates for "
+                    f"{texts[i]!r} and {texts[j]!r} (duplicate text or missing glyphs?)"
+                )
+
+    icons = controls / "icons"
+    if not icons.is_dir():
+        raise FileNotFoundError("Missing control SVG icon directory: " + str(icons))
+
+    def icon(name):
+        svg_path = icons / (name + ".svg")
+        if not svg_path.is_file():
+            raise FileNotFoundError("Missing control SVG icon: " + str(svg_path))
+        return cv2.cvtColor(np.asarray(rasterize_svg(svg_path)), cv2.COLOR_RGB2BGR)
+
+    digits_glyphs = np.stack([ExtractDigitGlyph(render(str(i % 10), i >= 10)) for i in range(20)])
+    for offset in (0, 10):
+        digit_matrix = digits_glyphs[offset:offset + 10].reshape(10, -1)
+        digit_sim = digit_matrix @ digit_matrix.T
+        np.fill_diagonal(digit_sim, -1.0)
+        if float(digit_sim.max()) >= 0.995:
+            raise ValueError(f"Font {font_path.name} rendered indistinguishable digit glyphs")
+
+    arrays = {
+        "ctrls_strips": np.stack(strips),
+        "ctrls_meta": np.asarray(ratios, np.float32),
+        "digits_glyphs": digits_glyphs,
+        "turn_lab": np.stack([cv2.cvtColor(cv2.resize(icon(name), (16, 16), interpolation=cv2.INTER_AREA),
+                                           cv2.COLOR_BGR2LAB) for name in ("my_turn", "op_turn")]),
+    }
+    for name, key in (("history", "history_icon"), ("tuning_chevron", "tuning_chevron")):
+        gray = cv2.cvtColor(icon(name), cv2.COLOR_BGR2GRAY)
+        arrays[key] = normalize(cv2.resize(gray, (24, 24), interpolation=cv2.INTER_AREA))
+    metadata = dict(control_texts=texts, control_groups=catalog)
+    ValidateControlTemplates(arrays, metadata)
+    return arrays, metadata
 
 
 def check_write(path, allow_shared_write=False):
@@ -109,26 +229,6 @@ def encode_snapshot_jpeg(image):
 
 def alert(info):
     raise ValueError(info)
-
-
-def check_hash_distances(test_name, hashs, name_func, threshold):
-    n = len(hashs)
-    min_dist = 100000
-    close_dists = defaultdict(list)
-    for i in range(n):
-        for j in range(i + 1, n):
-            dist = FeatureDistance(hashs[i], hashs[j])
-            min_dist = min(dist, min_dist)
-            if dist <= threshold:
-                close_dists[dist].append(f"{i}{name_func(i)} <-----> {j}{name_func(j)}")
-
-    close_dists = {key: close_dists[key] for key in sorted(close_dists)}
-    LogWarning(
-        indent=2,
-        test_name=test_name,
-        min_dist=min_dist,
-        close_dists=close_dists,
-    )
 
 
 def string_to_variable_name(s):
@@ -239,10 +339,6 @@ class DatabaseBuilder:
         self.font_path = font_path
         self.data = {}
         self.templates = {}
-        self.ctx = SimpleNamespace(cfg=self.cfg, observer=None)
-
-    def CheckHashDistances(self, test_name, hashs, name_func):
-        check_hash_distances(test_name, hashs, name_func, self.cfg.threshold)
 
     def CheckWrite(self, path):
         return check_write(path, self.allow_shared_write)
@@ -260,52 +356,9 @@ class DatabaseBuilder:
         self.data[key] = value
 
     def _UpdateControls(self, ctx: DatabaseUpdateContext):
-        LogDebug(ctrl_types=[(e.name, e.value) for e in ECtrlType], indent=2)
-
-        n_controls = ECtrlType.NUM_CTRLS_ANN.value
-        features = [None] * n_controls
-        strips, metadata = [], []
-
-        controls_dir = os.path.join(self.cfg.cards_dir, "controls")
-        for i in range(n_controls):
-            name = ECtrlType(i).name.lower()
-            image = LoadImage(os.path.join(controls_dir, f"control_{name}.png"))
-            feature = ExtractFeature_Control(image, ctx=self.ctx)
-            features[i] = feature
-            strip, meta = ExtractControlStrip(image)
-            strips.append(strip)
-            metadata.append(meta)
-
-        self.templates["ctrls_bits"] = np.asarray(features, dtype=np.uint8)
-        self.templates["ctrls_strips"] = np.asarray(strips, dtype=np.float32)
-        self.templates["ctrls_meta"] = np.asarray(metadata, dtype=np.float32)
-        self.templates["turn_lab"] = np.asarray([
-            cv2.cvtColor(cv2.resize(LoadImage(os.path.join(controls_dir, f"control_{name}.png"))[:, :, :3],
-                                   (16, 16), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2LAB)
-            for name in ("my_turn", "op_turn")], dtype=np.uint8)
-        chevron_path = Path(controls_dir) / "control_tuning_chevron.png"
-        self.data["tuning_chevron_synthetic"] = not chevron_path.is_file()
-        if chevron_path.is_file():
-            image = LoadImage(str(chevron_path))
-            gray = image if image.ndim == 2 else cv2.cvtColor(image[:, :, :3], cv2.COLOR_BGR2GRAY)
-            self.templates["tuning_chevron"] = normalize(cv2.resize(gray, (24, 24), interpolation=cv2.INTER_AREA))
-        else:
-            self.templates["tuning_chevron"] = MakeSyntheticChevron()
-
-        print(f"Loaded {n_controls} images from {controls_dir}")
-
-        single_ctrls = []
-        for i in range(ECtrlType.CTRL_SINGLE_FIRST.value, ECtrlType.CTRL_SINGLE_LAST.value + 1):
-            ctrl_type = ECtrlType(i)
-            name = ctrl_type.name.lower()
-            image = LoadImage(os.path.join(controls_dir, f"control_{name}.png"))
-            feature = ExtractFeature_Control_Single(image, ctx=self.ctx)
-            single_ctrls.append(f"{ImageHash(feature)}")
-        print(f"Added {ECtrlType.NUM_CTRLS_SINGLE.value} ctrl hashs to database")
-        self.data["ctrls"] = single_ctrls
-
-        if self.cfg.DEBUG:
-            self.CheckHashDistances("ctrls", features, name_func=lambda i: ECtrlType(i).name.lower())
+        arrays, metadata = build_controls(self.cfg.cards_dir, self.font_path)
+        self.templates.update(arrays)
+        self.data["cv_meta"] = {**descriptor_metadata(), **metadata}
 
     def _UpdateActionCards(self, ctx: DatabaseUpdateContext):
         with open(
@@ -610,29 +663,6 @@ class DatabaseBuilder:
 
         self.data["artifacts_order"] = {int(row["internal_id"]): i for i, row in enumerate(artifacts_data)}
 
-        # Digits
-        digit_hashs = [None] * 20
-        glyphs = []
-        font = None
-        if self.font_path is not None:
-            from PIL import Image, ImageDraw, ImageFont
-            font = ImageFont.truetype(str(self.font_path), 48)
-        for i in range(20):
-            image = LoadImage(os.path.join(self.cfg.cards_dir, "digits", f"{i}.png"))
-            if font is not None:
-                canvas = Image.new("L", (96, 96))
-                ImageDraw.Draw(canvas).text((16, 8), str(i % 10), font=font, fill=255 if i < 10 else 0,
-                                           stroke_width=0 if i < 10 else 2, stroke_fill=255)
-                image = np.asarray(canvas)
-            _, binary = cv2.threshold(image, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-            glyphs.append(ExtractDigitGlyph(binary))
-            image = cv2.cvtColor(image, cv2.COLOR_GRAY2BGRA)
-            digit_hashs[i] = ExtractFeature_Digit(image, ctx=self.ctx)
-        self.templates["digits_bits"] = np.asarray(digit_hashs, dtype=np.uint8)
-        self.templates["digits_glyphs"] = np.asarray(glyphs, dtype=np.float32)
-        if self.cfg.DEBUG:
-            self.CheckHashDistances("digits", digit_hashs, name_func=lambda i: "")
-
         if ctx.save_image_assets:
             for name in ECostType.__members__:
                 src_file = os.path.join(self.cfg.cards_dir, "costs", f"{name}.png")
@@ -664,7 +694,6 @@ class DatabaseBuilder:
         self._UpdateActionCards(ctx)
         self._UpdateCharacters(ctx)
         self._UpdateExtraInfos(ctx)
-        self.data["cv_meta"] = descriptor_metadata()
         count = len(self.data["actions"])
         self.data["cv_meta"]["confusable_clusters"] = mine_confusable_clusters(
             self.templates["action_l1"][:count], self.templates["action_l2"][:count])
@@ -673,15 +702,6 @@ class DatabaseBuilder:
         write_template_archive(self.CheckWrite(Path(self.cfg.database_dir) / "templates.npz"), self.templates)
         with open(self.CheckWrite(os.path.join(self.cfg.database_dir, self.cfg.db_filename)), "w", encoding="utf-8") as f:
             json.dump(self.data, f, indent=None, ensure_ascii=False)
-
-        database_dir = Path(self.cfg.database_dir).resolve()
-        for ann_type in EAnnType:
-            if ann_type == EAnnType.ANN_COUNT:
-                continue
-            obsolete = self.CheckWrite(database_dir / (ann_type.name.lower() + ".ann"))
-            if obsolete.parent != database_dir:
-                raise PermissionError("Obsolete index must stay inside the database directory")
-            obsolete.unlink(missing_ok=True)
 
 
 def main(argv=None):

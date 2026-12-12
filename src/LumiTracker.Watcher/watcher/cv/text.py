@@ -6,19 +6,66 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-from watcher.enums import ECtrlType, ETurn
+from watcher.enums import ETurn
 
 
-V2_ARRAYS = {
+REQUIRED_CONTROL_ARRAYS = {
     "digits_glyphs": (np.float32, (20, 20, 16)),
-    "ctrls_strips": (np.float32, (13, 16, 48)),
-    "ctrls_meta": (np.float32, (13, 2)),
+    "ctrls_strips": (np.float32, (None, 16, 48)),
+    "ctrls_meta": (np.float32, (None,)),
     "turn_lab": (np.uint8, (2, 16, 16, 3)),
     "tuning_chevron": (np.float32, (24, 24)),
+    "history_icon": (np.float32, (24, 24)),
 }
-ROUND_IDS = tuple(range(7, 10))
-PHASE_ACTION_IDS = tuple(range(10, 13))
-GAME_OVER_IDS = tuple(range(1, 7))
+
+
+def ValidateControlTemplates(templates, cv_meta):
+    texts = cv_meta.get("control_texts")
+    groups = cv_meta.get("control_groups")
+    if not isinstance(texts, list) or not texts or any(not isinstance(t, str) or not t.strip() for t in texts):
+        raise ValueError("Invalid control_texts")
+    required = {"game_start", "game_over_win", "game_over_lose", "round", "phase_action"}
+    if not isinstance(groups, dict) or not required.issubset(groups):
+        raise ValueError("Invalid control_groups")
+    ids = []
+    for name, group in groups.items():
+        if not name or not isinstance(group, dict):
+            raise ValueError("Invalid control group")
+        threshold = group.get("threshold")
+        members = group.get("ids")
+        if (type(threshold) not in (int, float) or not 0 < threshold <= 1
+                or group.get("chroma") not in (None, "warm", "cool")
+                or not isinstance(members, list) or not members or any(type(i) is not int for i in members)):
+            raise ValueError("Invalid control group: " + name)
+        ids.extend(members)
+    if sorted(ids) != list(range(len(texts))):
+        raise ValueError("Control groups must partition the catalog")
+    for name, (dtype, shape) in REQUIRED_CONTROL_ARRAYS.items():
+        if shape[0] is None:
+            shape = (len(texts), *shape[1:])
+        array = templates.get(name)
+        if array is None or array.dtype != dtype or array.shape != shape or not np.isfinite(array).all():
+            raise ValueError("Invalid template array: " + name)
+        array.setflags(write=False)
+    return set(REQUIRED_CONTROL_ARRAYS)
+
+
+def ControlGroupForId(control_groups, identity):
+    if identity < 0:
+        return None
+    for name, group in control_groups.items():
+        if identity in group["ids"]:
+            return name
+    return None
+
+
+def GroupControlIds(db, *group_names):
+    groups = db.data["cv_meta"]["control_groups"]
+    selected = [groups[name] for name in group_names]
+    ids = tuple(i for group in selected for i in group["ids"])
+    colors = {i: group["chroma"] for group in selected if group.get("chroma") for i in group["ids"]}
+    thresholds = {group["threshold"] for group in selected}
+    return ids, colors, thresholds.pop() if len(thresholds) == 1 else None
 
 
 def normalize(values):
@@ -46,17 +93,12 @@ def ExtractDigitGlyph(binary):
     return normalize(cv2.blur(canvas, (3, 3)))
 
 
-def ExtractControlStrip(bgr_crop, gray_crop=None, check_chroma=True):
-    gray = cv2.cvtColor(bgr_crop[:, :, :3], cv2.COLOR_BGR2GRAY) if gray_crop is None else gray_crop
+def ExtractControlStrip(gray):
     binary, (x, y, w, h) = foreground(gray)
     if w <= 8 or h <= 6:
-        return np.zeros((16, 48), np.float32), np.zeros(2, np.float32)
+        raise ValueError("Empty control glyph")
     strip = cv2.resize(binary[y:y+h, x:x+w], (48, 16), interpolation=cv2.INTER_AREA)
-    chroma = 0.0
-    if check_chroma:
-        lab = cv2.cvtColor(bgr_crop[y:y+h, x:x+w, :3], cv2.COLOR_BGR2LAB)
-        chroma = float(lab[:, :, 2][binary[y:y+h, x:x+w] > 0].mean()) - 128.0
-    return normalize(cv2.blur(strip.astype(np.float32), (3, 3))), np.array([math.log(w / h), chroma], np.float32)
+    return normalize(cv2.blur(strip.astype(np.float32), (3, 3))), math.log(w / h)
 
 
 def MatchDigit(binary, templates, is_cost=False):
@@ -69,38 +111,42 @@ def MatchDigit(binary, templates, is_cost=False):
     return (int(order[0]) if accepted else -1), max(0.0, (1.0 - best) * 100.0)
 
 
-def MatchControlBanner(bgr_crop, gray_crop, templates, allowed_ids, check_chroma=False, precomputed_binary=None):
+def MatchControlBanner(bgr_crop, gray_crop, templates, allowed_ids, control_groups=None, chroma_by_id=None,
+                       threshold=None, check_chroma=False, precomputed_binary=None):
     if precomputed_binary is None:
-        gray = cv2.cvtColor(bgr_crop[:, :, :3], cv2.COLOR_BGR2GRAY) if gray_crop is None else gray_crop
+        gray = cv2.cvtColor(bgr_crop, cv2.COLOR_BGR2GRAY) if gray_crop is None else gray_crop
         binary, (x, y, w, h) = foreground(gray)
     else:
         binary = precomputed_binary
         x, y, w, h = cv2.boundingRect(binary)
     if w <= 8 or h <= 6:
         return -1, 100.0
-    ids = np.asarray([i.value if isinstance(i, ECtrlType) else i for i in allowed_ids], dtype=np.intp)
-    ids = ids[np.abs(math.log(w / h) - templates["ctrls_meta"][ids, 0]) <= 0.45]
+    ids = np.asarray(allowed_ids, dtype=np.intp)
+    ids = ids[np.abs(math.log(w / h) - templates["ctrls_meta"][ids]) <= 0.45]
     if not len(ids):
         return -1, 100.0
     strip = cv2.resize(binary[y:y+h, x:x+w], (48, 16), interpolation=cv2.INTER_AREA)
     query = normalize(cv2.blur(strip.astype(np.float32), (3, 3)))
     scores = templates["ctrls_strips"][ids].reshape(len(ids), -1) @ query.ravel()
-    threshold = 0.76 if len(allowed_ids) == 1 else 0.72
+    groups = (control_groups or {}).values()
+    thresholds = {i: g["threshold"] for g in groups for i in g["ids"]} if threshold is None else {}
+    default = 0.72 if threshold is None else threshold
     best = float(np.max(scores))
-    if best < threshold:
+    if best < (min(thresholds.get(i, default) for i in ids) if thresholds else default):
         return -1, max(0.0, (1.0 - best) * 100.0)
     if check_chroma:
         lab = cv2.cvtColor(bgr_crop[y:y+h, x:x+w, :3], cv2.COLOR_BGR2LAB)
         chroma = float(lab[:, :, 2][binary[y:y+h, x:x+w] > 0].mean()) - 128.0
-        eligible = np.asarray([not ((ECtrlType.IsGameWin(int(i)) and chroma <= -2.0)
-                                   or (ECtrlType.IsGameLose(int(i)) and chroma >= 2.0)) for i in ids])
+        colors = chroma_by_id or {i: g.get("chroma") for g in groups for i in g["ids"]}
+        eligible = np.asarray([not ((colors.get(i) == "warm" and chroma <= -2.0)
+                                   or (colors.get(i) == "cool" and chroma >= 2.0)) for i in ids])
         ids, scores = ids[eligible], scores[eligible]
     if not len(ids):
         return -1, 100.0
     order = np.lexsort((-ids, -scores))
     score, identity = float(scores[order[0]]), int(ids[order[0]])
     margin = score - float(scores[order[1]]) if len(order) > 1 else 1.0
-    return (identity if score >= threshold and margin >= 0.06 else -1), max(0.0, (1.0 - score) * 100.0)
+    return (identity if score >= thresholds.get(identity, default) and margin >= 0.06 else -1), max(0.0, (1.0 - score) * 100.0)
 
 
 _turn_cache = None
@@ -139,18 +185,22 @@ def MatchTurn(bgr_crop, templates):
     return ((ETurn.My if index == 0 else ETurn.Op) if accepted else ETurn.Null), max(0.0, (1.0 - scores[index]) * 100.0)
 
 
-def MakeSyntheticChevron():
-    image = np.zeros((24, 24), np.uint8)
-    for x in (3, 12):
-        cv2.polylines(image, [np.array([(x, 4), (x+7, 12), (x, 20)], np.int32)], False, 255, 2, cv2.LINE_AA)
-    return normalize(image)
+def MatchIconTemplate(gray_crop, template, target_size=(24, 24), template_box_size=None, search=False):
+    width, height = template_box_size or (gray_crop.shape[1], gray_crop.shape[0])
+    size = target_size
+    if search:
+        tw, th = target_size
+        size = (max(tw, round(gray_crop.shape[1] * tw / width)),
+                max(th, round(gray_crop.shape[0] * th / height)))
+    roi = cv2.resize(gray_crop, size, interpolation=cv2.INTER_AREA if width >= target_size[0] else cv2.INTER_LINEAR)
+    if not search:
+        score = float(normalize(roi).ravel() @ template.ravel())
+        return max(-1.0, min(1.0, score))
+    return float(cv2.minMaxLoc(cv2.matchTemplate(roi.astype(np.float32), template, cv2.TM_CCOEFF_NORMED))[1])
 
 
 def MatchTuningChevron(gray_crop, template, width, height):
-    size = (max(24, round(gray_crop.shape[1] * 24 / max(1, width))),
-            max(24, round(gray_crop.shape[0] * 24 / max(1, height))))
-    roi = cv2.resize(gray_crop, size, interpolation=cv2.INTER_AREA if width > 24 else cv2.INTER_LINEAR)
-    return float(cv2.minMaxLoc(cv2.matchTemplate(roi.astype(np.float32), template, cv2.TM_CCOEFF_NORMED))[1])
+    return MatchIconTemplate(gray_crop, template, template_box_size=(width, height), search=True)
 
 
 @lru_cache(maxsize=1)

@@ -430,7 +430,7 @@ def cmd_run_local(args):
             apply_summary = plan.summary
             mark("apply", "done")
 
-        # Step 3: Rebuild runtime DB, ANN indexes, enums, and images
+        # Step 3: Rebuild runtime DB, templates.npz, enums, and images
         current_step = "build_db"
         if wf.get("db_built"):
             mark("build_db", "skipped")
@@ -622,7 +622,7 @@ def build_parser():
     p_rb.add_argument("--json", action="store_true")
     p_rb.set_defaults(func=cmd_rollback)
 
-    p_db = sub.add_parser("build-db", help="Rebuild db.json, ANN indexes, enums, and optional runtime images.")
+    p_db = sub.add_parser("build-db", help="Rebuild db.json, templates.npz, enums, and optional runtime images.")
     p_db.add_argument("--cards-dir", type=Path, default=REPO_ROOT / "cards")
     p_db.add_argument("--assets-dir", type=Path, default=REPO_ROOT / "assets")
     p_db.add_argument("--repo-root", type=Path, default=REPO_ROOT)

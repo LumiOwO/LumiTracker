@@ -8,7 +8,7 @@ LumiTracker Card Studio is a local, pure-human desktop web app (`127.0.0.1`) for
 
 Double-click **`cicd\card_studio.bat`** from Explorer (or run `python -B -m cicd.card_studio.cli studio` from the repository root).
 
-- **Prerequisites**: private `cards/` dataset checkout; tooling `python` on PATH with `Pillow` and `tqdm` (plus `pandas`, `openpyxl`, `xlwings` for `.xlsx` verification); bundled `python\python.exe` for database/ANN builds.
+- **Prerequisites**: private `cards/` dataset checkout; tooling `python` on PATH with `Pillow`, `numpy`, `opencv-python-headless`, and `tqdm` (plus `pandas`, `openpyxl`, `xlwings` for `.xlsx` verification); bundled `python\python.exe` for runtime verification and template database builds.
 - **Single-instance port reuse**: each worktree uses a stable loopback port in `17620..17699` and reuses an already-running instance. Pass `--port 0` for an isolated ephemeral server.
 - **Runtime state** (`temp/card_studio/`, gitignored via `/temp`):
   - `updates/<version>/`: `batch.json`, cached `images/`, optional `review_hints.json`, `.rollback/` snapshots, and QQ Docs paste files.

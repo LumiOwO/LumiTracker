@@ -213,7 +213,10 @@ class GameStateMachine:
         d.need_round = d.need_turn = active or recovery
         d.need_card_back = (active or recovery) and not (self.my_card_back_ready and self.op_card_back_ready)
         d.card_back_allow_calibrate = self.round >= 1 or self.turn != ETurn.Null
-        d.card_back_pre_game, d.history_capture_armed = not active, self.history_capture_armed
+        d.card_back_pre_game = not active
+        # Replay controls can expose history while the opening hand is still visible.
+        d.history_capture_armed = self.history_capture_armed and not (
+            self.is_observer and self.state_name == "StartingHand")
         d.history_sampling = self.history_capture_armed or self.history_filter.HasPendingCandidate()
         d.need_observer_bar = self.observer_mode == "auto" and not self.is_observer
         d.idle_flags = {name: flt.IsIdle() for name, flt in (

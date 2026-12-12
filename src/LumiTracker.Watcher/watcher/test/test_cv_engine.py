@@ -13,7 +13,6 @@ REPO = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(REPO / "src/LumiTracker.Watcher"))
 
 from watcher.cv.recognition import CardRecognizer, PreparedTemplate, RecognitionResult, extract_l1, extract_l2, extract_search, safe_mask, score_l2, score_patch
-from watcher.db.runtime import ExactIndex
 from watcher.enums import EGameEvent
 from watcher.cv.feature import ActionCardHandler, CharacterCardHandler, CropBox
 
@@ -232,15 +231,6 @@ class CvEngineTests(unittest.TestCase):
         self.assertEqual(engine._CanonicalId(1, "action", EGameEvent.OpPlayed), -1)
         self.assertEqual(engine._CanonicalId(2, "action", EGameEvent.OpPlayed), 0)
         self.assertEqual(engine._CanonicalId(2, "action", None), -1)
-
-    def TestExactHammingUsesAllHundredBits(self):
-        bits = np.zeros((3, 100), np.uint8)
-        bits[1, 99] = 1
-        bits[2, :5] = 1
-        index = ExactIndex(bits, hamming=True)
-        ids, distances = index.get_nns_by_vector(bits[1], 3, include_distances=True)
-        self.assertEqual(ids, [1, 0, 2])
-        self.assertEqual(distances, [0, 1, 6])
 
     def TestBatchPreservesObserverAndAlignedResults(self):
         observer_calls = []

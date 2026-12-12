@@ -37,11 +37,6 @@ class ConfigTests(unittest.TestCase):
                     "ob_host", "ob_port", "update_feeds", "notices_url", "tracked_cards"}
         self.assertEqual(set(frontend), expected)
         cfg = config.LoadConfig()
-        self.assertEqual(cfg.feature_crop_box0, [0.16666666666666666, 0.4444444444444444, 0.23809523809523808, 0.4166666666666667])
-        self.assertEqual(cfg.feature_crop_box1, [0.42857142857142855, 0.3055555555555556, 0.23809523809523808, 0.2777777777777778])
-        self.assertEqual(cfg.feature_crop_box2, [0.5285714285714286, 0.7055555555555556, 0.23809523809523808, 0.1388888888888889])
-        cfg.feature_crop_box0[0] = -1
-        self.assertEqual(config.LoadConfig().feature_crop_box0[0], 0.16666666666666666)
         self.assertEqual((cfg.threshold, cfg.strict_threshold, cfg.frame_limit, cfg.LOG_INTERVAL), (26, 19, 60, 10))
 
     def TestPostOverlayBoundsAndForwardedSnapshot(self):
@@ -104,7 +99,7 @@ builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 instance = builder.DatabaseBuilder('unused-input', 'unused-assets', 'unused-repo')
 assert instance.templates == {}
-assert 'annoy' not in sys.modules
+assert 'PIL' not in sys.modules
 """
         result = subprocess.run([sys.executable, "-E", "-B", "-c", bootstrap, str(REPO)],
                                 cwd=REPO, capture_output=True, timeout=10)

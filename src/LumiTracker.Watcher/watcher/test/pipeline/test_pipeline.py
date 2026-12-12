@@ -1,4 +1,4 @@
-"""Synthetic tests; no private cards, game, or external Python packages required."""
+"""Stage 1A synthetic cases, runtime adapters and source-art audit."""
 
 import contextlib
 import copy
@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[5]
-sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(REPO / "src/LumiTracker.Watcher/watcher/test")]
+sys.path[:0] = [str(REPO), str(REPO / "src/LumiTracker.Watcher"), str(REPO / "src/LumiTracker.Watcher/watcher/test")]
 os.chdir(REPO)
 
 import cv2
@@ -23,9 +23,8 @@ from watcher.engine import clock as clock
 from watcher import config as live_config
 from watcher.cv import regions as regions
 from watcher.database import Database
-from watcher.enums import EActionCard, ECharacterCard, ECtrlType, ERatioType, ERegionType
-from watcher.cv.feature import ActionCardHandler, CharacterCardHandler, CropBox, CardHandler, ImageHash
-from watcher.cv.feature import ExtractFeature_Control, ExtractFeature_Control_Single, ExtractFeature_Digit
+from watcher.enums import EActionCard, ECharacterCard, ERatioType, ERegionType
+from watcher.cv.feature import ActionCardHandler, CardHandler
 from watcher.cv.recognition import CardRecognizer, RecognitionResult, descriptor_metadata, extract_l1, extract_l2
 from watcher.engine.frame_manager import FrameManager
 
@@ -46,11 +45,24 @@ def fixture_case(case_id="one", **kwargs):
 def fake_database():
     db = Database.__new__(Database)
     db.data = {"actions": [{}] * EActionCard.NumActions.value, "characters": [{}] * ECharacterCard.NumCharacters.value,
-               "ctrls": ["0" * 25] * 4}
-    db.SearchByFeature = lambda *args: ([0, 1, 2, 3], [99, 100, 100, 100])
+               "cv_meta": {"control_texts": ["VS", "对局胜利", "Victory", "対戦勝利",
+                                             "对局失败", "Defeat", "対戦敗北",
+                                             "回合", "Round", "ラウンド",
+                                             "行动阶段", "Action Phase", "アクションフェーズ"],
+                           "control_groups": {
+                               name: {"ids": ids, "threshold": threshold, "chroma": chroma}
+                               for name, ids, threshold, chroma in (
+                                   ("game_start", [0], .76, None), ("game_over_win", [1, 2, 3], .72, "warm"),
+                                   ("game_over_lose", [4, 5, 6], .72, "cool"), ("round", [7, 8, 9], .72, None),
+                                   ("phase_action", [10, 11, 12], .72, None))}}}
     db.templates = {"action_l1": np.zeros((EActionCard.NumActions.value, 1044), np.float32),
                     "action_l2": np.zeros((EActionCard.NumActions.value, 72, 48, 3), np.uint8),
-                    "digits_bits": np.zeros((20, 100), np.uint8),
+                    "digits_glyphs": np.zeros((20, 20, 16), np.float32),
+                    "ctrls_meta": np.zeros(13, np.float32),
+                    "ctrls_strips": np.zeros((13, 16, 48), np.float32),
+                    "turn_lab": np.zeros((2, 16, 16, 3), np.uint8),
+                    "history_icon": np.zeros((24, 24), np.float32),
+                    "tuning_chevron": np.zeros((24, 24), np.float32),
                     "char_ingame_l1": np.zeros((ECharacterCard.NumCharacters.value, 774), np.float32)}
     db.recognizer = CardRecognizer(db.data, db.templates)
     db.RecognizeCards = lambda images, kinds, events=None, observed_costs=None, precomputed_l1=None: [
@@ -205,8 +217,8 @@ class PipelineTests(unittest.TestCase):
         bad_exp = {"case_id": "tok", "assertions": config.assertions_for({"kind": "card_crop", "expect": {"identity": "NumSharables"}})}
         self.assertEqual(checks.evaluate(crop_res, bad_exp)["status"], "FAIL")
         ctrl_res = {"id": "p:c", "kind": "frame_observation", "adapter": "control",
-                    "observation": {"present": True, "identity": ECtrlType.ROUND_EN.value}}
-        ctrl_exp = {"case_id": "c", "assertions": config.assertions_for({"kind": "frame_observation", "expect": {"identity": "ROUND_EN"}})}
+                    "observation": {"present": True, "identity": checks.resolve_enum_id("round", "control")}}
+        ctrl_exp = {"case_id": "c", "assertions": config.assertions_for({"kind": "frame_observation", "expect": {"identity": "round"}})}
         self.assertEqual(checks.evaluate(ctrl_res, ctrl_exp)["status"], "PASS")
         inline_res = {"id": "p:ic", "kind": "frame_observation", "adapter": "inline_control",
                       "observation": {"present": True, "identity": 1}}
@@ -359,26 +371,15 @@ class PipelineTests(unittest.TestCase):
                     matrices[kind + suffix] = np.array([vector, vector] if family == "actions" else [vector])
             matrices["char_ingame_l1"] = np.array([extract_l1(image, "char_ingame")])
             cv2.imwrite(str(cards / "actions/extras/extra_0_action_0.png"), image)
-            inline = []
-            for i in list(range(ECtrlType.NUM_CTRLS_ANN.value)) + list(range(ECtrlType.CTRL_SINGLE_FIRST.value, ECtrlType.CTRL_SINGLE_LAST.value + 1)):
-                control = image[i:i + 40, :100]
-                cv2.imwrite(str(cards / "controls" / ("control_" + ECtrlType(i).name.lower() + ".png")), control)
-                if i < 13:
-                    matrices.setdefault("ctrls_bits", []).append(ExtractFeature_Control(control))
-                else:
-                    inline.append(str(ImageHash(ExtractFeature_Control_Single(control))))
-            for i in range(20):
-                digit = image[i:i + 40, :30]
-                cv2.imwrite(str(cards / "digits" / f"{i}.png"), digit)
-                matrices.setdefault("digits_bits", []).append(ExtractFeature_Digit(digit))
-            for name in ("ctrls_bits", "digits_bits"):
-                matrices[name] = np.asarray(matrices[name], dtype=np.uint8)
-            from watcher.cv.text import V2_ARRAYS
-            matrices.update({name: np.zeros(shape, dtype) for name, (dtype, shape) in V2_ARRAYS.items()})
+            from test_database_builder import write_synthetic_controls
+            write_synthetic_controls(cards)
+            from cicd.card_studio.build_database import build_controls
+            controls, meta = build_controls(cards)
+            matrices.update(controls)
             np.savez(directory / "templates.npz", **matrices)
-            data = {"actions": [{}], "characters": [{}], "extras": [0], "ctrls": inline,
+            data = {"actions": [{}], "characters": [{}], "extras": [0],
                     "share_to_internal": [0, 1, -1], "talent_to_character": {}, "artifacts_order": {},
-                    "cv_meta": {**descriptor_metadata(), "confusable_clusters": {}}}
+                    "cv_meta": {**descriptor_metadata(), **meta, "confusable_clusters": {}}}
             config.write_json(directory / "db.json", data)
             plan = {"id": "p:audit", "database": str(directory), "cards_root": str(cards),
                     "case": fixture_case("audit", kind="database_audit", adapter="database",
@@ -394,7 +395,16 @@ class PipelineTests(unittest.TestCase):
             self.assertEqual(result["audit"]["source_art"]["mismatched"], 0)
             self.assertTrue(result["audit"]["families"]["actions"]["close_pairs"][0]["same_identity"])
             self.assertIn("l2_similarity", result["audit"]["families"]["actions"]["close_pairs"][0])
-            self.assertEqual(result["audit"]["families"]["controls"]["metric"], "Hamming")
+            self.assertEqual(result["audit"]["families"]["controls"]["metric"], "Cosine")
+            self.assertEqual(result["audit"]["families"]["inline_controls"]["pair_count"], 2)
+            self.assertIn("cosine_distance", result["audit"]["families"]["inline_controls"]["minimum"])
+            dup_features = {**controls, "turn_lab": np.stack([controls["turn_lab"][0], controls["turn_lab"][0]])}
+            dup_plan = {**plan, "case": {**plan["case"], "audit": {"families": ["inline_controls"], "cutoff": 10}}}
+            dup_audit = backend.audit_database(dup_plan, None, (data, dup_features, 1))
+            self.assertEqual(len(dup_audit["families"]["inline_controls"]["close_pairs"]), 1)
+            self.assertEqual(dup_audit["families"]["inline_controls"]["close_pairs"][0]["identities"], [2, 3])
+            self.assertEqual(checks.evaluate({**result, "audit": dup_audit},
+                                             {"case_id": "audit", "audit_policy": {"forbid_unlisted": True}})["status"], "FAIL")
             self.assertEqual(result["audit"]["source_art"]["counts"], {"canonical": 39, "retired_golden": 1})
             with patch.object(ActionCardHandler, "Update", return_value=(-1, 100.0, {})):
                 rejected = session.Execute(plan)
@@ -406,11 +416,11 @@ class PipelineTests(unittest.TestCase):
             expected = {"case_id": "audit", "audit_policy": {"max_source_art_mismatches": 0}}
             self.assertEqual(checks.evaluate(changed, expected)["status"], "FAIL")
             self.assertEqual(again["audit"].keys(), result["audit"].keys())
-            (cards / "digits/19.png").unlink()
-            missing = session.Execute(plan)
-            self.assertEqual(missing["audit"]["source_art"]["mismatched"], 2)
-            self.assertTrue(any("19.png" in item["path"] and "reason" in item
-                                for item in missing["audit"]["source_art"]["mismatches"]))
+            corrupted = {**controls, "digits_glyphs": controls["digits_glyphs"].copy()}
+            corrupted["digits_glyphs"][19] *= -1
+            with patch("cicd.card_studio.build_database.build_controls", return_value=(corrupted, meta)):
+                changed = session.Execute(plan)
+            self.assertEqual(changed["audit"]["source_art"]["mismatched"], 2)
             pack = {"pack_id": "synthetic", "root": root, "roots": {"db": directory}, "visualization": True}
             cases = [fixture_case(str(i), kind="database_audit", adapter="database", database={"root": "db", "path": "."},
                                   audit={"families": ["actions"], "cutoff": 0}, expect={"integrity_valid": True}) for i in range(5)]
@@ -425,8 +435,6 @@ class PipelineTests(unittest.TestCase):
 
     def TestImageAdapters(self):
         db, session = fake_database(), backend.BackendSession()
-        from watcher.cv.text import V2_ARRAYS
-        db.templates.update({name: np.zeros(shape, dtype) for name, (dtype, shape) in V2_ARRAYS.items()})
         frame = np.zeros((360, 640, 3), np.uint8)
         with patch.object(session, "GetDatabase", return_value=(db, (db.data, {}, EActionCard.NumSharables.value))), patch.object(backend, "load_image", return_value=frame):
             for kind in ("card_crop", "frame_observation"):

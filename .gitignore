@@ -456,3 +456,5 @@ FodyWeavers.xsd
 launchSettings.json
 /python/Lib
 /python/Scripts
+*.ttf
+*.otf

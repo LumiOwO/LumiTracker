@@ -2,7 +2,7 @@
 
 from watcher.enums import EGameEvent
 from watcher.logic.base import LogicTracker
-from watcher.logic.stream_filter import StreamFilter, DEFAULT_PROFILE, CHAR_IN_GAME_FALLBACK_PROFILE
+from watcher.logic.stream_filter import StreamFilter, CHAR_VS_PROFILE, CHAR_IN_GAME_FALLBACK_PROFILE
 
 
 class CharactersTracker(LogicTracker):
@@ -15,7 +15,7 @@ class CharactersTracker(LogicTracker):
     def Reset(self, scope="match", directive=None):
         if scope == "match":
             self.characters = [-1] * 6
-            self.char_filters = [StreamFilter(-1, ctx=self.machine, **DEFAULT_PROFILE) for _ in range(6)]
+            self.char_filters = [StreamFilter(-1, ctx=self.machine, **CHAR_VS_PROFILE) for _ in range(6)]
             self.fallback_filters = [StreamFilter(-1, ctx=self.machine, **CHAR_IN_GAME_FALLBACK_PROFILE) for _ in range(6)]
             self.my_characters_emitted = self.op_characters_emitted = False
         elif scope == "rollback":

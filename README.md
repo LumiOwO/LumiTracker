@@ -40,7 +40,7 @@
 
 ## 开发环境
 
-从源码构建或调试，请参阅[开发环境初始化与工作指南](agent/README.md#fresh-clone-setup)。卡牌源数据暂未公开，未来可能公开；前端测试可使用最新发行包中的资源，重建 ANN 索引或更新、测试特征提取算法请联系作者。
+从源码构建或调试，请参阅[开发环境初始化与工作指南](agent/README.md#fresh-clone-setup)。卡牌源数据暂未公开，未来可能公开；前端测试可使用最新发行包中的资源，重建模板数据库或更新、测试特征提取算法请联系作者。
 
 ## 截图
 
@@ -56,9 +56,7 @@
 
 ## 参考
 
-- [ImageHash](https://github.com/JohannesBuchner/imagehash)
 - [Windows Capture](https://github.com/NiiightmareXD/windows-capture)
-- [Annoy](https://github.com/spotify/annoy)
 - [WPF UI](https://github.com/lepoco/wpfui)
 - [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons)
 - [Inno Setup](https://jrsoftware.org/isinfo.php)

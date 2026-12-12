@@ -18,6 +18,20 @@ from watcher.enums import ETurn
 
 
 class PureLogicTests(unittest.TestCase):
+    def test_deferred_slot_preserves_filter_state_only_for_valid_layout(self):
+        from watcher.logic.trackers.card_select import CardSelectHelper
+        helper = CardSelectHelper(GameLogicEngine(), 2)
+        helper.filters = [Mock(), Mock()]
+        for flt in helper.filters:
+            flt.Filter.return_value = -1
+        obs = FrameObservation(0, center_count=2, center_slots=[(-2, 100, None), (7, 0, None)])
+        helper.Observe(obs)
+        helper.filters[0].Filter.assert_not_called()
+        helper.filters[1].Filter.assert_called_once_with(7, 0, None)
+        obs.center_count = 0
+        helper.Observe(obs)
+        helper.filters[0].Filter.assert_called_once_with(-1, 0, None)
+
     def test_registered_slots_pause_order_and_forced_exit(self):
         calls = []
 
@@ -312,8 +326,11 @@ class PureLogicTests(unittest.TestCase):
         self.assertEqual(d.active_center_snapshot_id, 7)
         self.assertTrue(d.departure_probes[0].need_glide)
         _, d = e.Step(FrameObservation(.15, departure_probes={7: DepartureProbeObs(.60, .1, .2)}))
-        self.assertFalse(d.departure_probes[0].need_glide)
+        self.assertTrue(d.departure_probes[0].need_glide)
         self.assertEqual(e.trackers["CardFlow"]._active_info.probe_frames, 1)
+        _, d = e.Step(FrameObservation(.20, departure_probes={7: DepartureProbeObs(.61, .1, .2)}))
+        self.assertFalse(d.departure_probes[0].need_glide)
+        self.assertEqual(e.trackers["CardFlow"]._active_info.probe_frames, 2)
 
     def test_rollback_preserves_select_but_clears_flow_and_tuning(self):
         e = self.Action()

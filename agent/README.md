@@ -89,7 +89,7 @@ Clone [LumiTracker](https://github.com/LumiOwO/LumiTracker) into a local Windows
 | Edit source and compile | Steps 1 and 5; tracked database/indexes and generated enums can be used as-is |
 | Run/debug the frontend and existing tracker | Steps 1-3 and 5; private card inputs and the root junction are not needed for this path |
 | Run Python modules from the repository root | Steps 2 and 4, plus the inputs required by the chosen module |
-| Rebuild ANN indexes or update/test feature extraction | Contact the author for source data, then follow the relevant setup and card workflow |
+| Rebuild template databases or update/test feature extraction | Contact the author for source data, then follow the relevant setup and card workflow |
 | Maintain cards or package releases | Relevant runtime setup plus optional tooling below; see the card/release guides |
 
 ### 1. Install Build Tools
@@ -121,7 +121,7 @@ It first removes `python/Scripts`, `python/Lib` and `python/images`, then bootst
 
 ```powershell
 .\python\python.exe --version
-.\python\python.exe -E -B -c "import cv2, numpy, annoy, windows_capture, overrides; cv2.ORB_create()"
+.\python\python.exe -E -B -c "import cv2, numpy, windows_capture, overrides; cv2.ORB_create()"
 .\python\python.exe -E -B -m pip check
 ```
 
@@ -147,7 +147,7 @@ Test-Path .\assets\images\empty.png
 
 Use the corresponding release source tag when a matching code/resource baseline is needed. Newer development code may refer to cards absent from an older package. The clone already includes `assets/database/` and generated enums; frontend testing does not require regenerating them or copying release configuration over source configuration.
 
-For rebuilding ANN indexes or updating/testing feature-extraction algorithms, contact the author through the [project repository](https://github.com/LumiOwO/LumiTracker) for the necessary source data. Runtime images from a release are not a replacement for the complete `cards/` inputs. Access to the maintainer's dataset checkout is separate from cloning this public repository.
+For rebuilding template databases (`db.json` and `templates.npz`) or updating/testing feature-extraction algorithms, contact the author through the [project repository](https://github.com/LumiOwO/LumiTracker) for the necessary source data. Runtime images from a release are not a replacement for the complete `cards/` inputs. Access to the maintainer's dataset checkout is separate from cloning this public repository.
 
 ### 4. Create the Root Junction Only If Needed
 
@@ -163,7 +163,7 @@ if (-not (Get-Item -LiteralPath .\watcher -Force -ErrorAction SilentlyContinue))
 .\python\python.exe -E -B -c "import watcher; print(watcher.__file__)"
 ```
 
-Expect the imported package to resolve through the junction to `src/LumiTracker.Watcher/watcher/`. Do not replace an existing directory or broken link blindly. The junction does not install packages or supply card data. Python runtime defaults live in `watcher/config.py` and never read `assets/config.json` by default. The latter contains 19 frontend/app defaults; offline ANN build settings live in `cicd/card_studio/build_database.py`. Live sessions overlay an explicit user config and the host's validated per-session `log_interval` (0.1 through 3600 seconds). Explicit test-only `base_config_path` precedes user overrides; Stage 1A uses internal defaults without user overlays. Launching `watcher.main` directly also requires live initialization parameters; use the app for normal capture testing.
+Expect the imported package to resolve through the junction to `src/LumiTracker.Watcher/watcher/`. Do not replace an existing directory or broken link blindly. The junction does not install packages or supply card data. Python runtime defaults live in `watcher/config.py` and never read `assets/config.json` by default. The latter contains 19 frontend/app defaults; offline template database build settings live in `cicd/card_studio/build_database.py`. Live sessions overlay an explicit user config and the host's validated per-session `log_interval` (0.1 through 3600 seconds). Explicit test-only `base_config_path` precedes user overrides; Stage 1A uses internal defaults without user overlays. Launching `watcher.main` directly also requires live initialization parameters; use the app for normal capture testing.
 
 ### 5. Restore, Build and Run
 
@@ -197,7 +197,7 @@ Use `-Suite all -Benchmark -Repeat 3 -BaselineReport <report.json>` for benchmar
 `-Jobs N` accepts 1 through 61 (default 1) and forwards `--jobs N` to non-benchmark
 Stage 1A runs when N is greater than 1. `-Benchmark` requires `-Jobs 1`; conflicting
 options fail before MSBuild. Parallel runs verify semantics and do not establish latency baselines.
-Tooling `python` must be available on PATH for the card-script and `cicd/tests/` gates, with `Pillow`, `tqdm`, `py7zr`, and `sortedcontainers` installed (install with `python -m pip install Pillow tqdm py7zr sortedcontainers`).
+Tooling `python` must be available on PATH for the card-script, database synthesis, and `cicd/tests/` gates, with `Pillow`, `numpy`, `opencv-python-headless`, `tqdm`, `py7zr`, and `sortedcontainers` installed (install with `python -m pip install Pillow numpy opencv-python-headless tqdm py7zr sortedcontainers`).
 
 Three shortcuts work from Explorer or any working directory, including paths with spaces:
 
@@ -231,7 +231,7 @@ Expect the executable under `agent/temp/tools/`. If shell policy prevents activa
 
 | Task | Additional dependencies / verification imports |
 | --- | --- |
-| Full verification (`cicd/scripts/verify.ps1`) | `Pillow`, `tqdm`, `py7zr`, `sortedcontainers` (required by `test_card_scripts.py` and `cicd/tests/test_packaging.py`) |
+| Full verification (`cicd/scripts/verify.ps1`) | `Pillow`, `numpy`, `opencv-python-headless`, `tqdm`, `py7zr`, `sortedcontainers` (required by `build_database.py` font/SVG synthesis, `test_v25_phase10.py`, `test_card_scripts.py`, and `cicd/tests/test_packaging.py`) |
 | Card fetch/update | `tqdm`, `Pillow`; import `tqdm` and `PIL.Image` |
 | Release packaging | `py7zr`, `sortedcontainers`, `tqdm`; full installer creation also needs Inno Setup |
 | Private spreadsheet generation | `pandas`, `xlwings`, an XLSX engine such as `openpyxl`; the fallback repair path needs installed Excel |
@@ -240,9 +240,9 @@ Expect the executable under `agent/temp/tools/`. If shell policy prevents activa
 Run only the relevant install/import pair in the tooling environment:
 
 ```powershell
-# Full verification (card-script + cicd tests)
-python -m pip install Pillow tqdm py7zr sortedcontainers
-python -B -c "import tqdm, py7zr, sortedcontainers; from PIL import Image"
+# Full verification (card-script, font/SVG synthesis + cicd tests)
+python -m pip install Pillow numpy opencv-python-headless tqdm py7zr sortedcontainers
+python -B -c "import cv2, numpy, tqdm, py7zr, sortedcontainers; from PIL import Image"
 
 # Card maintenance
 python -m pip install tqdm Pillow
@@ -268,7 +268,7 @@ These tools have no repository-wide version lock; the commands describe required
 | `cards/generate.py` and its spreadsheet | Rewrites `cards/generated/*.csv`; this is the spreadsheet workflow, distinct from the agent CSV-update workflow |
 | `cicd/card_studio/` (`cicd/card_studio.bat`) | Deterministic card update pipeline (`cli.py`, `apply.py`, `build_database.py`, multi-source fetchers, share-code tools, workbook verifier, Eagle sync) and one-stop local Card Studio web app |
 | `cicd/run_app.bat`, `cicd/build_release.bat`, `cicd/scripts/` | One-click app launcher, no-VS MSBuild Release x64 build (`build.ps1`), verification/worktree helpers, and ordered GitHub/Gitee release publisher (`publish.py`, `--dry-run` by default) |
-| `watcher.database` | Thin forwarding shim to `cicd/card_studio/build_database.py`; writes `assets/database/db.json` (including `game_version`), `.ann` indexes, `Enums.gen.cs`, `_enums_gen.py`; `image` also exports runtime images |
+| `watcher.database` | Thin forwarding shim to `cicd/card_studio/build_database.py`; writes `assets/database/db.json` (including `game_version`), `assets/database/templates.npz`, `Enums.gen.cs`, `_enums_gen.py`; `image` also exports runtime images |
 | `src/LumiTracker.Config/Lang.resx` | Base localization resources; Visual Studio's `PublicResXFileCodeGenerator` produces `Lang.Designer.cs` |
 | `Lang.zh-HANS.resx`, `Lang.ja-JP.resx` | Translated resources; maintain corresponding keys when changing UI text |
 | `Directory.Build.props`, publish profile, `cicd/` | Version/build/package configuration; `bin/` and `publish/` contain generated output |

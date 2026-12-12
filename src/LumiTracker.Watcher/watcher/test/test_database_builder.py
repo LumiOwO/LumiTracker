@@ -20,7 +20,7 @@ os.chdir(REPO)
 import cv2
 import numpy as np
 from watcher.db import CardDatabase
-from watcher.enums import EAnnType, ECostType, ECtrlType
+from watcher.enums import ECostType
 from watcher.cv.image_io import LoadImage, SaveImage
 from pipeline.test_pipeline import workspace
 
@@ -34,6 +34,50 @@ def write_csv(path, fields, rows):
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
         writer.writerows(rows)
+
+
+SYNTHETIC_TEXT_SPECS = {
+    "groups": {
+        "game_start": {"threshold": 0.76, "texts": ["VS"]},
+        "game_over_win": {"threshold": 0.72, "chroma": "warm", "texts": ["Victory", "Winner", "Triumph"]},
+        "game_over_lose": {"threshold": 0.72, "chroma": "cool", "texts": ["Defeat", "Failure", "Loss"]},
+        "round": {"threshold": 0.72, "texts": ["Round", "Turn", "Cycle"]},
+        "phase_action": {"threshold": 0.72, "texts": ["Action Phase", "Play Phase", "Move Phase"]},
+    }
+}
+SYNTHETIC_SVGS = {
+    "history": '<svg viewBox="0 0 24 24"><rect width="24" height="24" fill="#101010"/><circle cx="12" cy="12" r="8" fill="#f0ead6"/><path d="M12 7 L12 12 L16 14" stroke="#222" stroke-width="2" fill="none"/></svg>',
+    "tuning_chevron": '<svg viewBox="0 0 24 24"><rect width="24" height="24" fill="#3a3022"/><polyline points="4,5 11,12 4,19" stroke="#f5f0dc" stroke-width="3" fill="none"/><polyline points="12,5 19,12 12,19" stroke="#f5f0dc" stroke-width="3" fill="none"/></svg>',
+    "my_turn": '<svg viewBox="0 0 24 24"><rect width="24" height="24" fill="#dfa93b"/><polygon points="5,4 19,4 12,12" fill="#6e4812"/><polygon points="5,20 19,20 12,12" fill="#6e4812"/></svg>',
+    "op_turn": '<svg viewBox="0 0 24 24"><rect width="24" height="24" fill="#75573c"/><polygon points="5,4 19,4 12,12" fill="#5d99eb"/><polygon points="5,20 19,20 12,12" fill="#5d99eb"/></svg>',
+}
+
+
+def find_system_font():
+    windir = os.environ.get("WINDIR") or os.environ.get("SystemRoot")
+    candidates = []
+    if windir:
+        fonts_dir = Path(windir) / "Fonts"
+        candidates.extend(fonts_dir / name for name in ("arial.ttf", "segoeui.ttf", "tahoma.ttf", "calibri.ttf"))
+    candidates.extend([
+        Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Path("/System/Library/Fonts/Helvetica.ttc"),
+    ])
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError("No portable system TrueType font found for synthetic control tests")
+
+
+def write_synthetic_controls(cards_root, font_path=None):
+    controls = Path(cards_root) / "controls"
+    icons = controls / "icons"
+    icons.mkdir(parents=True, exist_ok=True)
+    (controls / "text_specs.json").write_text(json.dumps(SYNTHETIC_TEXT_SPECS), encoding="utf-8")
+    for name, body in SYNTHETIC_SVGS.items():
+        (icons / (name + ".svg")).write_text(body, encoding="utf-8")
+    (controls / "font.local.json").write_text(
+        json.dumps({"font_path": str(find_system_font() if font_path is None else font_path)}), encoding="utf-8")
 
 
 def make_fixture(root):
@@ -61,10 +105,7 @@ def make_fixture(root):
     shares.append({"share_id": 4, "internal_id": 0, "is_character": 1})
     write_csv(root / "generated/share_code.csv", list(shares[0]), shares)
     write_csv(root / "generated/artifacts.csv", ["internal_id"], [{"internal_id": 1}])
-    for index in list(range(ECtrlType.NUM_CTRLS_ANN.value)) + list(range(ECtrlType.CTRL_SINGLE_FIRST.value, ECtrlType.CTRL_SINGLE_LAST.value + 1)):
-        SaveImage(image[index:index + 80, :120], root / "controls" / ("control_" + ECtrlType(index).name.lower() + ".png"))
-    for index in range(20):
-        SaveImage(image[index:index + 80, :80, 0], root / "digits" / (str(index) + ".png"))
+    write_synthetic_controls(root)
     for name in ECostType.__members__:
         SaveImage(image[:20, :20], root / "costs" / (name + ".png"))
     SaveImage(image[:20, :20], root / "empty.png")
@@ -186,7 +227,7 @@ class DatabaseBuilderTests(unittest.TestCase):
         self.assertTrue(np.all(decoded[source[:, :, 3] > 0, 3] > 0))
         np.testing.assert_array_equal(source, before)
 
-    def TestIsolatedCliBuildEnumsIndexesImagesAndNoConfigWrite(self):
+    def TestIsolatedCliBuildEnumsTemplatesImagesAndNoConfigWrite(self):
         live = [REPO / "assets/config.json", REPO / "src/LumiTracker.Config/Enums.gen.cs",
                 REPO / "src/LumiTracker.Watcher/watcher/_enums_gen.py"] + list((REPO / "assets/database").glob("*"))
         before = fingerprints(live)
@@ -222,15 +263,11 @@ class DatabaseBuilderTests(unittest.TestCase):
                 self.assertNotIn("game_version", db.data)
                 self.assertEqual({key: len(value) for key, value in db.templates.items()},
                                  {"action_l1": 6, "action_l2": 6, "char_l1": 1, "char_ingame_l1": 1,
-                                  "char_l2": 1, "ctrls_bits": 13, "digits_bits": 20,
-                                "digits_glyphs": 20, "ctrls_strips": 13, "ctrls_meta": 13,
-                                "turn_lab": 2, "tuning_chevron": 24})
-                for ann_type in EAnnType:
-                    if ann_type == EAnnType.ANN_COUNT:
-                        continue
-                    feature = db.GetFeatureById(0, ann_type)
-                    ids, distances = db.SearchByFeature(feature, ann_type)
-                    self.assertAlmostEqual(distances[0], 0, places=4)
+                                  "char_l2": 1, "history_icon": 24,
+                                  "digits_glyphs": 20, "ctrls_strips": 13, "ctrls_meta": 13,
+                                  "turn_lab": 2, "tuning_chevron": 24})
+                self.assertEqual(db.templates["ctrls_meta"].shape, (13,))
+                self.assertTrue(all(not value.flags.writeable for value in db.templates.values()))
             finally:
                 db.Close()
             self.assertTrue((assets / "images/snapshots/3.jpg").is_file())

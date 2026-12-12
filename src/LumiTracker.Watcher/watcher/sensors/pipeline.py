@@ -118,7 +118,7 @@ class VisualSensorPipeline:
         for sensor in self._primary:
             sensor.Sense(frame, t, directive, obs)
         heavy_frame = (len(obs.char_vs) >= 2
-                       or (obs.center_count >= 2 and self.center.last_fresh_l2_count >= 2)
+                       or self.center.last_fresh_l2_count >= 1
                        or bool(obs.departure_probes))
         shed = (heavy_frame and self._shed_streak < 2 and self._last_poller_t is not None
                 and 0 <= t - self._last_poller_t and (t - self._last_poller_t) + frame_dt <= 0.08

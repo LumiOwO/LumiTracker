@@ -89,7 +89,7 @@ class PackagingTests(unittest.TestCase):
         kept = ["python.exe", "python39.dll", "python39.zip", "python39._pth", "select.pyd"]
         kept += [packages + name for name in (
             "cv2/cv2.pyd", "cv2/config.py", "cv2/__init__.py", "numpy/core/_multiarray_umath.pyd",
-            "numpy/__init__.py", "numpy.libs/openblas.dll", "annoy/annoylib.pyd",
+            "numpy/__init__.py", "numpy.libs/openblas.dll",
             "windows_capture/windows_capture.pyd", "overrides/__init__.py",
             "numpy-1.26.4.dist-info/METADATA", "opencv_python_headless-4.10.0.84.dist-info/RECORD")]
         for name in removed + kept:
@@ -207,7 +207,7 @@ class PackagingTests(unittest.TestCase):
         py_files = PACKAGE.get_all_files(str(app / "python"))
         img_files = PACKAGE.get_all_files(str(app / "assets/images"))
         patch_only = PACKAGE.get_all_files(str(app)) - (py_files | img_files)
-        # Valid staging passes both full and patch-only gates without hardcoding .ann / python39 / OB filenames.
+        # Valid staging passes both full and patch-only gates without hardcoding runtime filenames.
         PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", False, py_files, img_files, patch_only)
         PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", True, py_files, img_files, patch_only)
 

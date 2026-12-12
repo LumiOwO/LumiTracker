@@ -14,6 +14,7 @@ DEFAULT_PROFILE = {
     "strict_weight": 1.35, "min_frames": 2, "leave_time": 0.25,
     "allow_preempt_distinct": False,
 }
+CHAR_VS_PROFILE = {**DEFAULT_PROFILE, "max_dt": 0.25}
 CARD_PLAYED_PROFILE = {**DEFAULT_PROFILE, "window_time": 0.60, "confirm_time": 0.10,
                        "leave_time": 0.15, "allow_preempt_distinct": True}
 CARD_FLOW_PROFILE = {**DEFAULT_PROFILE, "window_time": 0.60, "confirm_time": 0.075, "leave_time": 0.12}
