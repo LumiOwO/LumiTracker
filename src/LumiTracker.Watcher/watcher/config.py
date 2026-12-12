@@ -4,7 +4,7 @@ import math
 from types import MappingProxyType, SimpleNamespace
 
 INTERNAL_DEFAULTS = MappingProxyType({
-    "frame_limit": 50,
+    "frame_limit": 60,
     "observer_mode": "auto",
     "dirty_roi_gating": True,
     "stable_slot_l2_reuse": True,

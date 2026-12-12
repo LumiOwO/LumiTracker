@@ -113,7 +113,7 @@ class PreprocessingTests(unittest.TestCase):
     def TestBothTasksReusePoolAcrossTicks(self):
         for task_type, options in ((CenterLayoutSensor, {}), (CenterLayoutSensor, {})):
             task = make_task(task_type=task_type, **options)
-            task.DetectCenterCards = lambda: (task._layout_boxes[2], [-1, -1])
+            task.DetectCenterCards = lambda read_costs=True: (task._layout_boxes[2], [-1, -1])
             seen = []
             def update(handlers, *args, **kwargs):
                 seen.append(tuple(id(handler) for handler in handlers))
@@ -263,7 +263,7 @@ class LayoutTests(unittest.TestCase):
                     valid.append((np.maximum(0., row - .64).sum(), n))
             full_count = max(valid)[1] if valid else 0
             evaluated = []
-            def labs(images):
+            def labs(images, kind="action"):
                 result = []
                 for image in images:
                     y, x_bytes = divmod(image.ctypes.data - task.frame_buffer.ctypes.data,
@@ -298,7 +298,7 @@ class LayoutTests(unittest.TestCase):
             if incomplete_superset:
                 values.update({task._BoxKey(box): .95 for i, box in enumerate(task._layout_boxes[5]) if i != 2})
             evaluated = []
-            def fake_labs(images):
+            def fake_labs(images, kind="action"):
                 labs = []
                 for image in images:
                     offset = image.ctypes.data - task.frame_buffer.ctypes.data
@@ -338,7 +338,7 @@ class LayoutTests(unittest.TestCase):
             def fake_vector(lab, mask):
                 return np.array([lab], np.float32) if mask.shape == action_center_mask().shape and mask.sum() == 288 else np.zeros(1044, np.float32)
             with patch('watcher.sensors.cards.extract_l1_labs_batch',
-                       side_effect=lambda images: [fake_lab(image) for image in images]), \
+                       side_effect=lambda images, kind="action": [fake_lab(image) for image in images]), \
                     patch('watcher.sensors.cards.vectors_from_labs_batch',
                           side_effect=lambda labs, mask, flat_indices=None: np.stack([fake_vector(lab, mask) for lab in labs])):
                 actual, _ = task.DetectCenterCards()
@@ -376,12 +376,12 @@ class StableSlotTests(unittest.TestCase):
         self.details = {'l2': .95, 'margin': .2}
         self.calls = []
         self.result_id = 7
-        def recognize(images, kinds, events=None, observed_costs=None, precomputed_l1=None):
+        def recognize(images, kinds, events=None, observed_costs=None, precomputed_l1=None, cost_readers=None):
             self.calls.append(len(images))
             return [RecognitionResult(self.result_id, 5.0, 1.25, self.details.copy()) for _ in images]
         self.task.db.RecognizeCards = recognize
         self.precomputed = True
-        def detect():
+        def detect(read_costs=True):
             if self.precomputed:
                 self.task._last_l1_cache = (self.task.frame_buffer,
                     tuple(self.task._BoxKey(b) for b in self.boxes), self.vectors,
@@ -393,7 +393,7 @@ class StableSlotTests(unittest.TestCase):
         self.task.ctx.clock.AdvanceTo(seconds)
         obs = sense_center(self.task)
         self.logic.clock.Update(obs)
-        self.logic.card_flow._ObserveCenter(obs)
+        self.logic.trackers["CardFlow"]._ObserveCenter(obs)
 
     def TestReusePreservesObserverVotesAndOnlyBatchesFreshSubset(self):
         observer = Mock()
@@ -407,8 +407,8 @@ class StableSlotTests(unittest.TestCase):
         self.assertIs(first, self.task._handler_pool[0])
         self.assertEqual(first.quality, 1.25)
         self.assertEqual(first.details, self.details)
-        self.assertEqual(len(self.logic.card_flow.card_recorder[2][0]), 2)
-        self.assertEqual(self.logic.card_flow.card_recorder[2][0][-1][0:2], (.02, 7))
+        self.assertEqual(len(self.logic.trackers["CardFlow"].card_recorder[2][0]), 2)
+        self.assertEqual(self.logic.trackers["CardFlow"].card_recorder[2][0][-1][0:2], (.02, 7))
         self.assertEqual(self.task._slot_l2_cache[0][2], 0)
 
     def TestGeometryChangeForcesFreshSlot(self):
@@ -451,7 +451,7 @@ class StableSlotTests(unittest.TestCase):
             self.assertFalse(self.task._ReusableDetails(details))
 
     def TestRefreshCeilingUsesLastFreshEvaluation(self):
-        self.Tick(0); self.Tick(.10); self.Tick(.249); self.Tick(.25)
+        self.Tick(0); self.Tick(.10); self.Tick(.999); self.Tick(1.0)
         self.assertEqual(self.calls, [2, 2])
 
     def TestBackwardClockAndLifecycleInvalidate(self):
@@ -482,7 +482,7 @@ class SelectReuseTests(unittest.TestCase):
         self.task = make_task(task_type=CenterLayoutSensor)
         self.task.db.RecognizeCards = old.db.RecognizeCards
         self.task.DetectCenterCards = old.DetectCenterCards
-        self.logic.nature_select.Reset(2)
+        self.logic.substates["NatureAndWisdom"].nature_select.Reset(2)
 
     def Tick(self, seconds):
         self.task.ctx.clock.AdvanceTo(seconds)
@@ -491,7 +491,7 @@ class SelectReuseTests(unittest.TestCase):
         if self.logic._prev_t is not None and obs.t < self.logic._prev_t:
             self.logic._Rollback(SensorDirective())
         self.logic._prev_t = obs.t
-        self.logic.nature_select.Observe(obs)
+        self.logic.substates["NatureAndWisdom"].nature_select.Observe(obs)
 
     def TestSelectReusesStableSlotsAndRefreshesMulligan(self):
         self.task.ctx.observer = Mock()
@@ -503,7 +503,7 @@ class SelectReuseTests(unittest.TestCase):
         self.Tick(.04)
         self.assertEqual(self.calls, [2, 1])
         self.assertEqual(self.task._slot_l2_cache[1][3][0], 8)
-        self.Tick(.25)
+        self.Tick(1.0)
         self.assertEqual(self.calls, [2, 1, 1])
 
     def TestSelectInvalidCountResetResizeAndBackwardClockClear(self):
@@ -536,9 +536,9 @@ class SelectReuseTests(unittest.TestCase):
 
     def TestBackwardClockPreservesSelectionBaseline(self):
         self.task.db.data['actions'] = [{'zh-HANS': f'card-{i}', 'cost': [1]} for i in range(12)]
-        self.logic.nature_select.Reset(2, [7, 8])
+        self.logic.substates["NatureAndWisdom"].nature_select.Reset(2, [7, 8])
         results_by_slot = [7, 9]
-        self.task.db.RecognizeCards = lambda images, kinds, events=None, observed_costs=None, precomputed_l1=None: [
+        self.task.db.RecognizeCards = lambda images, kinds, events=None, observed_costs=None, precomputed_l1=None, cost_readers=None: [
             RecognitionResult(results_by_slot[i], 5.0, 1.25, {'l2': .95, 'margin': .2})
             for i in range(len(images))
         ]
@@ -549,12 +549,12 @@ class SelectReuseTests(unittest.TestCase):
         if self.logic._prev_t is not None and obs.t < self.logic._prev_t:
             self.logic._Rollback(SensorDirective())
         self.logic._prev_t = obs.t
-        self.logic.nature_select.Observe(obs)
+        self.logic.substates["NatureAndWisdom"].nature_select.Observe(obs)
         for dt in (0.04, 0.08, 0.12, 0.16, 0.20):
             self.Tick(0.9 + dt)
         events = []
         self.logic.EmitEvent = lambda event, **kwargs: events.append((event, kwargs.get('cards')))
-        self.logic.nature_select.Flush()
+        self.logic.substates["NatureAndWisdom"].nature_select.Flush()
         self.assertEqual(events, [(EGameEvent.MyDrawn, [9]), (EGameEvent.MyCreateDeck, [8])])
 
 
@@ -586,7 +586,7 @@ class ActiveLayoutTests(unittest.TestCase):
             self.assertIs(task._active_layout_cache, cached)
             handoff = task._ConsumePrecomputedL1(task.frame_buffer, boxes)
             self.assertEqual([v.size for v, _ in handoff], [864] * (count - 1) + [1044] if count >= 9 else [1044] * count)
-            task.ctx.clock.AdvanceTo(.25)
+            task.ctx.clock.AdvanceTo(1.0)
             with patch.object(task, '_ReadCost', wraps=task._ReadCost) as read:
                 task.DetectCenterCards()
             self.assertEqual(read.call_count, count)
@@ -748,11 +748,11 @@ class RealLayoutTests(unittest.TestCase):
     def TestSelectTwoRejectsFiveAndRealTwoRemainsTwo(self):
         task = self.CaseTask('center-1')
         logic = GameStateMachine(cfg=task.ctx.cfg)
-        logic.nature_select.Reset(2)
+        logic.substates["NatureAndWisdom"].nature_select.Reset(2)
         obs = sense_center(task)
-        logic.nature_select.Observe(obs)
-        self.assertEqual(logic.nature_select.cards, [-1, -1])
-        self.assertFalse(any(f.HasPendingCandidate() for f in logic.nature_select.filters))
+        logic.substates["NatureAndWisdom"].nature_select.Observe(obs)
+        self.assertEqual(logic.substates["NatureAndWisdom"].nature_select.cards, [-1, -1])
+        self.assertFalse(any(f.HasPendingCandidate() for f in logic.substates["NatureAndWisdom"].nature_select.filters))
         task = self.CaseTask('frame-2024-06-25-21-09-59')
         self.assertEqual(len(task.DetectCenterCards()[0]), 2)
         self.assertEqual(len(self.CaseTask('center-4').DetectCenterCards()[0]), 1)
@@ -773,7 +773,7 @@ class RealLayoutTests(unittest.TestCase):
             cx = box.left + task.flow_anchor.left
             half = max(12, round(.14 * task.flow_anchor.width))
             task.frame_buffer[task.center_crop.top:task.center_crop.bottom, cx - half:cx + half, :3] = 255
-        task.ctx.clock.AdvanceTo(.25)
+        task.ctx.clock.AdvanceTo(1.0)
         boxes, costs = task.DetectCenterCards()
         self.assertEqual(len(boxes), 5)
         self.assertEqual(costs, [-1] * 5)

@@ -42,7 +42,8 @@ def release_slot(slot):
 
 
 class FrameMailbox:
-    def __init__(self, slot_allocator=allocate_slot, slot_releaser=release_slot, lossless=False):
+    def __init__(self, slot_allocator=allocate_slot, slot_releaser=release_slot, lossless=False,
+                 record_intervals=False, perf_counter=time.perf_counter):
         self._cond = threading.Condition(threading.Lock())
         self._slot_allocator = slot_allocator
         self._slot_releaser = slot_releaser
@@ -60,6 +61,10 @@ class FrameMailbox:
         self._closed = False
         self._lossless = bool(lossless)
         self._eof = False
+        self._record_intervals = record_intervals
+        self._perf_counter = perf_counter
+        self._last_publish_t = None
+        self._publish_dts = []
 
     def _ReleaseSlots(self, slots):
         for slot in slots:
@@ -143,6 +148,11 @@ class FrameMailbox:
             slot.generation = self._generation
             slot.timestamp = timestamp
             self._published_count += 1
+            if self._record_intervals:
+                now = self._perf_counter()
+                if self._last_publish_t is not None:
+                    self._publish_dts.append(now - self._last_publish_t)
+                self._last_publish_t = now
             if self._has_new_frame:
                 self._dropped_count += 1
             self._write_slot, self._ready_slot = self._ready_slot, self._write_slot
@@ -229,6 +239,7 @@ class FrameMailbox:
     def Close(self):
         with self._cond:
             self._closed = True
+            self._publish_dts.clear()
             self._has_new_frame = False
             self._cond.notify_all()
 
@@ -250,7 +261,27 @@ class FrameMailbox:
         with self._cond:
             metrics = (self._published_count, self._dropped_count)
             self._published_count = self._dropped_count = 0
+            self._publish_dts.clear()
             return metrics
+
+    def ConsumeLiveMetrics(self):
+        with self._cond:
+            metrics = (self._published_count, self._dropped_count, self._publish_dts)
+            self._published_count = self._dropped_count = 0
+            self._publish_dts = []
+            return metrics
+
+    def SetIntervalRecording(self, enabled):
+        with self._cond:
+            self._record_intervals = enabled
+            self._last_publish_t = None
+            self._publish_dts.clear()
+
+    def ResetPublishTiming(self):
+        with self._cond:
+            self._last_publish_t = None
+            self._publish_dts.clear()
+            self._published_count = self._dropped_count = 0
 
     @property
     def generation(self):

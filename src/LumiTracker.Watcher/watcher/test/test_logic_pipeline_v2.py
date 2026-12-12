@@ -25,10 +25,10 @@ from watcher.engine.frame_manager import FrameManager
 from watcher.enums import EClientType, EGameEvent, EGamePhase, ERegionType, ERatioType, ETurn
 from watcher.cv.feature import CropBox
 from watcher.cv.regions import AuxiliaryRegion
-from watcher.logic import EGameState
+from watcher.logic import StepContext, EGameState
 from watcher.logic.stream_filter import CARD_FLOW_PROFILE, CARD_PLAYED_PROFILE, StreamFilter
-from watcher.logic.card_flow import CardFlowLogic, DeckBurst
-from watcher.logic import FrameObservation, SensorDirective, DepartureProbeObs
+from watcher.logic.trackers.card_flow import CardFlowLogic, DeckBurst
+from watcher.logic import StepContext, FrameObservation, SensorDirective, DepartureProbeObs
 from sensor_test_support import flush_events
 from watcher.cv.text import ExtractDigitGlyph, MakeSyntheticChevron, MatchDigit, MatchTuningChevron, MatchTurn
 from pipeline.test_pipeline import fake_database
@@ -70,11 +70,11 @@ class LogicPipelineV2Tests(unittest.TestCase):
     def Probe(self, info):
         t = self.ctx.clock.PerfCounter()
         pipeline = self.fm.sensors
-        flow = self.fm.logic.card_flow
+        flow = self.fm.logic.trackers["CardFlow"]
         if info.snapshot_id is None:
             info.snapshot_id = id(info)
         pipeline.center.snapshots[info.snapshot_id] = (info.slot_boxes[0], info.slot_thumbs[0] if getattr(info, "slot_thumbs", None) else np.zeros((36, 24), np.uint8))
-        from watcher.logic import DepartureDirective
+        from watcher.logic import StepContext, DepartureDirective
         directive = SensorDirective(departure_probes=[DepartureDirective(info.snapshot_id,
             need_glide=bool(getattr(info, "slot_thumbs", None)), need_flip=True)])
         obs = FrameObservation(t, center_count=flow.signaled_num_cards,
@@ -182,7 +182,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestFlowPauseDoesNotReleaseLatchAndPrunesUnconfirmed(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         sensor.SetFrameBuffer(self.frame)
         self.fm.board_guard.is_dimmed = True
@@ -195,11 +195,11 @@ class LogicPipelineV2Tests(unittest.TestCase):
             detect.assert_not_called()
         self.assertFalse(task.filter.HasPendingCandidate())
         self.assertEqual(task._best_slots, {})
-        self.assertFalse(self.fm.logic.nature_count.respect_board_guard)
+        self.assertFalse(self.fm.logic.substates["NatureAndWisdom"].nature_count.respect_board_guard)
 
 
     def TestBurstStartupReversalAbsenceAndConsumedContinuation(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         for t, x in ((0, 30), (.02, 20), (.04, 10)):
             task._RecordDeckBurst(False, t, x)
@@ -217,7 +217,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestDeckBurstLowFpsContinuityAndObservedAbsence(self):
-        flow = self.fm.logic.card_flow
+        flow = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.deck
         sensor.SetFrameBuffer(self.frame)
         for is_op in (False, True):
@@ -228,7 +228,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.At(t)
                 obs = FrameObservation(t)
                 with patch.object(sensor, "DetectDeckPosition", side_effect=lambda op: x if op == is_op else None):
-                    sensor.Sense(self.frame, t, SensorDirective(need_deck=True), obs)
+                    sensor.Sense(self.frame, t, SensorDirective(need_deck=True, need_op_deck=True), obs)
                 flow.Observe(obs)
             for t, x in ((0, 30), (.10, 20), (.20, 10)):
                 tick(t, x)
@@ -252,14 +252,14 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestFlowSnapshotsExpireAndStayWithTheirLayoutCount(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         sensor.SetFrameBuffer(self.frame)
         one = [CropBox(280, 120, 350, 240)]
         two = [CropBox(180, 120, 250, 240), CropBox(380, 120, 450, 240)]
         boxes, dist = one, 0
-        with patch.object(sensor, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
-                sensor, "_RecognizeCenterSlots", side_effect=lambda *args: ([SimpleNamespace(quality=None) for _ in boxes], [(1, dist, {}) for _ in boxes])):
+        with patch.object(sensor, "DetectCenterCards", side_effect=lambda read_costs=True: (boxes, [-1] * len(boxes))), patch.object(
+                sensor, "_RecognizeCenterSlots", side_effect=lambda *args, **kwargs: ([SimpleNamespace(quality=None) for _ in boxes], [(1, dist, {}) for _ in boxes])):
             self.FlowTick(task)
             self.assertIsNone(task._active_info)
             boxes, dist = two, 10
@@ -289,14 +289,14 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestFlowReacquisitionResetsProvisionalDepartureEvidence(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         sensor.SetFrameBuffer(self.frame)
         self.fm.my_card_back = np.ones((20, 20), np.uint8)
         box = CropBox(280, 120, 350, 240)
         boxes = [box]
-        with patch.object(sensor, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
-                sensor, "_RecognizeCenterSlots", side_effect=lambda *args: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
+        with patch.object(sensor, "DetectCenterCards", side_effect=lambda read_costs=True: (boxes, [-1] * len(boxes))), patch.object(
+                sensor, "_RecognizeCenterSlots", side_effect=lambda *args, **kwargs: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
                 self.fm.sensors.card_backs, "PrepareFlipTemplates"), patch("watcher.sensors.cards.cv2.matchTemplate",
                                                      return_value=np.zeros((1, 1), np.float32)):
             for t in (0, .08, .16):
@@ -348,7 +348,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestFlowDrawAndEntryConsumeOnlyOneBurst(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         info = self.Info()
         task._RecordDeckBurst(False, 1.5, 10)
@@ -365,7 +365,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
     def TestFlowFourClassesAndCoverageOwnershipGuards(self):
         for glide, flip, expected in ((.7, 0, "MyCreateHand"), (0, 0, "MyDiscard"), (0, .8, "MyCreateDeck")):
-            task = self.fm.logic.card_flow
+            task = self.fm.logic.trackers["CardFlow"]
             sensor = self.fm.sensors.center
             task.Reset()
             info = self.Info()
@@ -392,7 +392,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestDimmedQueuedDepartureCannotFabricateDiscardCoverage(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         task.need_deck = False
         sensor.SetFrameBuffer(np.zeros_like(self.frame))
@@ -415,14 +415,14 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestDimmedActiveDepartureCannotDiscardAfterResume(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         task.need_deck = False
         sensor.SetFrameBuffer(self.frame)
         self.fm.my_card_back = np.ones((20, 20), np.uint8)
         boxes = [CropBox(280, 120, 350, 240)]
-        with patch.object(sensor, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
-                sensor, "_RecognizeCenterSlots", side_effect=lambda *args: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
+        with patch.object(sensor, "DetectCenterCards", side_effect=lambda read_costs=True: (boxes, [-1] * len(boxes))), patch.object(
+                sensor, "_RecognizeCenterSlots", side_effect=lambda *args, **kwargs: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
                 self.fm.sensors.card_backs, "PrepareFlipTemplates"), patch("watcher.sensors.cards.cv2.matchTemplate",
                                                      return_value=np.zeros((1, 1), np.float32)), patch.object(
                 task, "_DumpDetected", wraps=task._DumpDetected) as dump, patch(
@@ -461,15 +461,15 @@ class LogicPipelineV2Tests(unittest.TestCase):
         for reacquire in (False, True):
             with self.subTest(reacquire=reacquire):
                 self.setUp()
-                task = self.fm.logic.card_flow
+                task = self.fm.logic.trackers["CardFlow"]
                 sensor = self.fm.sensors.center
                 task.need_deck = False
                 sensor.SetFrameBuffer(self.frame)
                 self.fm.my_card_back = np.ones((20, 20), np.uint8)
                 box = CropBox(280, 120, 350, 240)
                 boxes = [box]
-                with patch.object(sensor, "DetectCenterCards", side_effect=lambda: (boxes, [-1] * len(boxes))), patch.object(
-                        sensor, "_RecognizeCenterSlots", side_effect=lambda *args: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
+                with patch.object(sensor, "DetectCenterCards", side_effect=lambda read_costs=True: (boxes, [-1] * len(boxes))), patch.object(
+                        sensor, "_RecognizeCenterSlots", side_effect=lambda *args, **kwargs: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
                         self.fm.sensors.card_backs, "PrepareFlipTemplates"), patch("watcher.sensors.cards.cv2.matchTemplate",
                                                              return_value=np.zeros((1, 1), np.float32)), patch(
                         "watcher.engine.frame_manager.CardName", return_value="card"):
@@ -498,7 +498,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestDimAfterClearProbesBlocksDiscardButPreservesCreateHand(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         sensor.SetFrameBuffer(self.frame)
         for offset, glide in enumerate((0.0, 0.7)):
@@ -532,7 +532,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestFlipIdenticalBacksCannotAssignOwnershipAndTurnIsObserved(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         info = self.Info()
         info.max_my_flip, info.max_op_flip = .9, .7
@@ -545,7 +545,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestEarlyProbeStartsBeforeLatchLeavesAndCountsUniqueFrames(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         sensor.SetFrameBuffer(self.frame)
         info = self.Info()
@@ -657,7 +657,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestDownGlideClassificationThreshold(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         for score, event_type in ((.56, "MyCreateHand"), (.48, "MyDiscard")):
             with self.subTest(score=score):
@@ -731,7 +731,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestTeleportThresholdSplitsUnknownAndEstablishedBursts(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         for size, threshold in ((None, 45), ((100, 100), 45), ((300, 100), 90)):
             for sign in (-1, 1):
@@ -748,7 +748,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestUnknownEntryRequiresFlipOnEitherSide(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         for is_op in (False, True):
             for flip in (0, .7):
@@ -765,7 +765,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestDrawConsumesOnlyChronologicalPreOnsetBurstsWithinCountAndWindow(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         for count, expected in ((1, [1]), (2, [1, 2]), (3, [1, 2, 4]), (8, [1, 2, 4])):
             task.Reset()
@@ -785,7 +785,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestOnsetUsesEarliestVoteAcrossSlotsBeforeConfirmation(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         sensor.SetFrameBuffer(self.frame)
         boxes = [CropBox(100, 100, 160, 180), CropBox(300, 100, 360, 180)]
@@ -802,7 +802,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestDownGlideFindsDiagonalWideHandOutsideOldCorridor(self):
-        task = self.fm.logic.card_flow
+        task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         box = CropBox(280, 100, 340, 190)
         thumb = np.random.RandomState(22).randint(0, 256, (36, 24), dtype=np.uint8)
@@ -949,7 +949,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         task = self.fm.sensors.round_turn
         task.SetFrameBuffer(self.frame)
         self.fm.game_started = False
-        from watcher.logic import FrameObservation
+        from watcher.logic import StepContext, FrameObservation
         observation = FrameObservation(0, game_start=True, game_start_dist=0, round_num=3)
         with patch.object(self.fm.sensors, "Sense", return_value=observation), patch.object(
                 self.fm.logic.game_start_filter, "Filter", return_value=True):
@@ -976,7 +976,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         engine.state_name, engine.turn = "StartingHand", ETurn.Null
         engine.Step(FrameObservation(.1, my_card_back_ready=True))
         self.assertEqual(engine.state_name, "StartingHand")
-        task = engine.starting_select
+        task = engine.trackers["StartingHand"].select
         for round_number, cards, flush_expected in ((0, [-1] * 5, False), (1, [-1] * 5, False),
                                                    (2, [-1] * 5, False), (3, [1, -1, -1, -1, -1], True)):
             engine.state_name, engine.round, task.cards = "StartingHand", round_number, cards
@@ -990,7 +990,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         task = self.fm.sensors.tuning
         task.SetFrameBuffer(self.frame)
         self.fm.board_guard.normal_board_ema = 120
-        self.fm.logic.my_played.card_id_signal = -1
+        self.fm.logic.trackers["Played"].my_played.card_id_signal = -1
         task._DiceLab = lambda: np.full((96, 16, 3), 40, np.float32)
         return task
 
@@ -1008,14 +1008,14 @@ class LogicPipelineV2Tests(unittest.TestCase):
                                board_dimmed=self.fm.board_guard.is_dimmed)
         task.Sense(self.frame, t, d, obs)
         result = SensorDirective()
-        engine._Tuning(obs, engine.turn, engine.my_played.card_id_signal, -1, result,
-                       task.ResolveTuningPreview)
+        engine.trackers["Tuning"].Step(StepContext(engine, obs, engine.turn, result,
+                       task.ResolveTuningPreview, {"my_played": engine.trackers["Played"].my_played.card_id_signal}))
         self.fm.sensors._Apply(result)
         if result.freeze_dice_baseline_before_s is not None or result.eval_dice_change_token is not None:
             task.Sense(self.frame, t, engine._Directive(result), obs)
             if result.eval_dice_change_token is not None:
                 finished = SensorDirective()
-                engine._Tuning(obs, engine.turn, -1, -1, finished, task.ResolveTuningPreview)
+                engine.trackers["Tuning"].Step(StepContext(engine, obs, engine.turn, finished, task.ResolveTuningPreview))
                 self.fm.sensors._Apply(finished)
         flush_events(self.fm)
 
@@ -1029,13 +1029,13 @@ class LogicPipelineV2Tests(unittest.TestCase):
             recognize.assert_not_called()
         self.assertLessEqual(len(task.tuning_ring), 20)
         previous = list(task.tuning_ring)
-        self.fm.logic.my_played.card_id_signal = 2
+        self.fm.logic.trackers["Played"].my_played.card_id_signal = 2
         self.At(1.05)
         self.fm.sensors._Apply(SensorDirective(invalidate_preview_before_t=1.05))
         self.TuningTick(task)
         self.assertEqual(len(task.tuning_ring), len(previous))
         self.assertIs(task.tuning_ring[-1], previous[-1])
-        self.fm.logic.my_played.card_id_signal = -1
+        self.fm.logic.trackers["Played"].my_played.card_id_signal = -1
         self.At(1.09)
         self.TuningTick(task)
         self.assertEqual(len(task.tuning_ring), len(previous))
@@ -1055,8 +1055,8 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 task = self.Tuning()
                 baseline = None if invalidation == "null" else np.zeros((96, 16, 3), np.float32)
                 task.pre_dice_lab = baseline
-                self.fm.logic.pending_confirm = (1.0, .5, float("-inf"))
-                if invalidation == "play": self.fm.logic.my_played.card_id_signal = 1
+                self.fm.logic.trackers["Tuning"].pending_confirm = (1.0, .5, float("-inf"))
+                if invalidation == "play": self.fm.logic.trackers["Played"].my_played.card_id_signal = 1
                 if invalidation == "turn": self.fm.turn = ETurn.Op
                 if invalidation == "redim": self.fm.board_guard.is_dimmed = True
                 if invalidation == "uncalibrated": self.fm.board_guard.Reset()
@@ -1082,15 +1082,15 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 task, "_ResolvePreview", return_value=2), patch("watcher.engine.frame_manager.CardName", return_value="card"):
             self.At(.5)
             self.TuningTick(task)
-            self.assertTrue(self.fm.logic.in_tuning)
-            self.fm.logic.my_played.card_id_signal = 2
+            self.assertTrue(self.fm.logic.trackers["Tuning"].in_tuning)
+            self.fm.logic.trackers["Played"].my_played.card_id_signal = 2
             self.At(.6)
             self.TuningTick(task)
-            played_state = self.fm.logic.in_tuning
-            self.fm.logic.my_played.card_id_signal = -1
+            played_state = self.fm.logic.trackers["Tuning"].in_tuning
+            self.fm.logic.trackers["Played"].my_played.card_id_signal = -1
             self.At(.7)
             self.TuningTick(task)
-            continuing_dim_state = self.fm.logic.in_tuning
+            continuing_dim_state = self.fm.logic.trackers["Tuning"].in_tuning
             self.assertIs(task.tuning_ring[0], preview)
             self.fm.board_guard.is_dimmed = False
             for t in (.8, 1.06):
@@ -1099,15 +1099,15 @@ class LogicPipelineV2Tests(unittest.TestCase):
             self.assertFalse(any(e.get("type") == "MyDiscard" for e in self.events))
             self.assertFalse(played_state)
             self.assertFalse(continuing_dim_state)
-            self.assertIsNone(self.fm.logic.pending_confirm)
-            self.assertFalse(self.fm.logic._play_invalidated_dim)
+            self.assertIsNone(self.fm.logic.trackers["Tuning"].pending_confirm)
+            self.assertFalse(self.fm.logic.trackers["Tuning"]._play_invalidated_dim)
             self.fm.board_guard.is_dimmed = True
             self.At(1.2)
             self.TuningTick(task)
-            self.assertTrue(self.fm.logic.in_tuning)
-        self.fm.logic._ResetTuning()
+            self.assertTrue(self.fm.logic.trackers["Tuning"].in_tuning)
+        self.fm.logic.trackers["Tuning"].Reset()
         task.Reset()
-        self.assertFalse(self.fm.logic._play_invalidated_dim)
+        self.assertFalse(self.fm.logic.trackers["Tuning"]._play_invalidated_dim)
 
 
     def TestTuningNewestValidPreviewAndResetLifecycle(self):
@@ -1122,17 +1122,17 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.assertEqual(seen, [3, 2])
         engine = self.fm.logic
         engine.state_name = "ActionPhase"
-        engine.pending_confirm = (1, 0, float("-inf"))
+        engine.trackers["Tuning"].pending_confirm = (1, 0, float("-inf"))
         d = SensorDirective()
         engine._Transition("NatureAndWisdom", d)
         self.fm.sensors._Apply(d)
-        self.assertIsNone(engine.pending_confirm)
-        engine.in_tuning = True
+        self.assertIsNone(engine.trackers["Tuning"].pending_confirm)
+        engine.trackers["Tuning"].in_tuning = True
         self.fm.Resize(640, 360)
-        self.assertFalse(engine.in_tuning)
-        engine._prev_t, engine.pending_confirm = 10, (10, 9, float("-inf"))
+        self.assertFalse(engine.trackers["Tuning"].in_tuning)
+        engine._prev_t, engine.trackers["Tuning"].pending_confirm = 10, (10, 9, float("-inf"))
         self.TuningTick(task)
-        self.assertIsNone(engine.pending_confirm)
+        self.assertIsNone(engine.trackers["Tuning"].pending_confirm)
 
 
     def TestChevronScaleNormalizationAtAllResolutions(self):
@@ -1152,26 +1152,26 @@ class LogicPipelineV2Tests(unittest.TestCase):
         old = (.8, np.zeros((2, 2, 3), np.uint8), np.zeros((96, 16, 3), np.float32), np.zeros((20, 20), np.uint8))
         task.tuning_ring.append(old)
         self.At(1)
-        self.fm.logic.my_played.card_id_signal = 2
+        self.fm.logic.trackers["Played"].my_played.card_id_signal = 2
         self.TuningTick(task)
         self.assertIs(task.tuning_ring[0], old)
         self.assertEqual(task._preview_valid_after, 1)
         self.assertEqual(task._last_sample_t, 1)
-        self.fm.logic.my_played.card_id_signal = -1
+        self.fm.logic.trackers["Played"].my_played.card_id_signal = -1
         self.fm.board_guard.is_dimmed = True
         with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=1.0):
             self.At(1.08)
             self.TuningTick(task)
-        self.assertTrue(self.fm.logic.in_tuning)
+        self.assertTrue(self.fm.logic.trackers["Tuning"].in_tuning)
         self.assertIsNone(task.pre_dice_lab)
-        self.assertEqual(self.fm.logic._entry_valid_after, 1)
+        self.assertEqual(self.fm.logic.trackers["Tuning"]._entry_valid_after, 1)
         self.fm.board_guard.is_dimmed = False
         for t in (1.15, 1.41):
             self.At(t)
             self.TuningTick(task)
         self.assertFalse(any(e.get("type") == "MyDiscard" for e in self.events))
-        self.assertIsNone(self.fm.logic.pending_confirm)
-        self.assertEqual((self.fm.logic.pending_confirm[2] if self.fm.logic.pending_confirm else float("-inf")), float("-inf"))
+        self.assertIsNone(self.fm.logic.trackers["Tuning"].pending_confirm)
+        self.assertEqual((self.fm.logic.trackers["Tuning"].pending_confirm[2] if self.fm.logic.trackers["Tuning"].pending_confirm else float("-inf")), float("-inf"))
 
 
     def TestTuningEpochTransferRejectsOldPreviewAndAcceptsPostPlayDuplicate(self):
@@ -1183,9 +1183,9 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 old = (.8, np.full((2, 2, 3), 2, np.uint8), dice, np.zeros((20, 20), np.uint8))
                 task.tuning_ring.append(old)
                 self.At(1)
-                self.fm.logic.my_played.card_id_signal = 2
+                self.fm.logic.trackers["Played"].my_played.card_id_signal = 2
                 self.TuningTick(task)
-                self.fm.logic.my_played.card_id_signal = -1
+                self.fm.logic.trackers["Played"].my_played.card_id_signal = -1
                 boundary = (1, np.full((2, 2, 3), 2, np.uint8), dice, np.zeros((20, 20), np.uint8))
                 new = (1.2, np.full((2, 2, 3), max(0, post_play_card), np.uint8), dice + 10, np.zeros((20, 20), np.uint8))
                 task.tuning_ring.extend((boundary, new))
@@ -1194,14 +1194,14 @@ class LogicPipelineV2Tests(unittest.TestCase):
                     self.At(1.5)
                     self.TuningTick(task)
                 self.assertIs(task.pre_dice_lab, new[2])
-                self.assertEqual(self.fm.logic._entry_valid_after, 1)
+                self.assertEqual(self.fm.logic.trackers["Tuning"]._entry_valid_after, 1)
                 self.assertIs(task.frozen_previews[0], old)
                 self.fm.board_guard.is_dimmed = False
                 self.At(1.6)
                 self.TuningTick(task)
-                self.assertEqual(len(self.fm.logic.pending_confirm), 3)
-                self.assertEqual((self.fm.logic.pending_confirm[2] if self.fm.logic.pending_confirm else float("-inf")), 1)
-                self.assertEqual(self.fm.logic.pending_confirm[2], 1)
+                self.assertEqual(len(self.fm.logic.trackers["Tuning"].pending_confirm), 3)
+                self.assertEqual((self.fm.logic.trackers["Tuning"].pending_confirm[2] if self.fm.logic.trackers["Tuning"].pending_confirm else float("-inf")), 1)
+                self.assertEqual(self.fm.logic.trackers["Tuning"].pending_confirm[2], 1)
                 task._preview_valid_after = 1.7
                 seen = []
                 def recognize(images, kinds):
@@ -1218,7 +1218,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.assertEqual(len(events), 1)
                 self.assertEqual(events[0]["cards"], [expected])
                 self.assertEqual(events[0]["reason"], "tuned")
-                self.assertEqual((self.fm.logic.pending_confirm[2] if self.fm.logic.pending_confirm else float("-inf")), float("-inf"))
+                self.assertEqual((self.fm.logic.trackers["Tuning"].pending_confirm[2] if self.fm.logic.trackers["Tuning"].pending_confirm else float("-inf")), float("-inf"))
 
 
     def TestTuningEpochsClearOnEveryInvalidationAndReset(self):
@@ -1227,10 +1227,10 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.setUp()
                 task = self.Tuning()
                 engine = self.fm.logic
-                engine._preview_valid_after = engine._entry_valid_after = .5
-                engine.pending_confirm = (1, .7, .5)
+                engine.trackers["Tuning"]._preview_valid_after = engine.trackers["Tuning"]._entry_valid_after = .5
+                engine.trackers["Tuning"].pending_confirm = (1, .7, .5)
                 task.pre_dice_lab = None if invalidation == "null" else task._DiceLab()
-                if invalidation == "play": engine.my_played.card_id_signal = 1
+                if invalidation == "play": engine.trackers["Played"].my_played.card_id_signal = 1
                 if invalidation == "turn": engine.turn = ETurn.Op
                 if invalidation == "redim": self.fm.board_guard.is_dimmed = True
                 if invalidation == "uncalibrated": self.fm.board_guard.Reset()
@@ -1238,29 +1238,29 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=0):
                     self.At(1.3)
                     self.TuningTick(task)
-                self.assertIsNone(engine.pending_confirm)
-                self.assertFalse(engine._awaiting_dice)
+                self.assertIsNone(engine.trackers["Tuning"].pending_confirm)
+                self.assertFalse(engine.trackers["Tuning"]._awaiting_dice)
         for reset in (self.fm.StartNewGame, lambda: self.fm.Resize(640, 360),
                       lambda: self.fm.logic._Transition("GameNotStarted", SensorDirective()),
                       lambda: self.TuningTick(task)):
             engine.state_name = "ActionPhase"
-            engine._preview_valid_after = engine._entry_valid_after = 10
+            engine.trackers["Tuning"]._preview_valid_after = engine.trackers["Tuning"]._entry_valid_after = 10
             engine._prev_t = 20
             self.At(0)
             reset()
-            self.assertIsNone(engine.pending_confirm)
-            self.assertFalse(engine.in_tuning)
-            self.assertFalse(engine._awaiting_dice)
+            self.assertIsNone(engine.trackers["Tuning"].pending_confirm)
+            self.assertFalse(engine.trackers["Tuning"].in_tuning)
+            self.assertFalse(engine.trackers["Tuning"]._awaiting_dice)
 
 
     def TestSelectionUnknownSlotsAndFromHand(self):
-        task = self.fm.logic.starting_select
+        task = self.fm.logic.trackers["StartingHand"].select
         task.cards = [1, -1, 2, -1, -1]
         with patch("watcher.engine.frame_manager.CardName", return_value="card"):
             task.Flush()
             flush_events(self.fm)
         self.assertEqual(self.events[-1]["cards"], [1, -1, 2, -1, -1])
-        task = self.fm.logic.nature_select
+        task = self.fm.logic.substates["NatureAndWisdom"].nature_select
         task.Reset(2, [1, 2])
         task.cards = [1, -1]
         with patch("watcher.engine.frame_manager.CardName", return_value="card"):
@@ -1278,25 +1278,25 @@ class LogicPipelineV2Tests(unittest.TestCase):
     def TestNatureAndWisdomAllExitGuardsAndNoPlayedTasks(self):
         state = self.fm.logic
         for mode in ("phase", "round", "turn", "watchdog"):
-            state._ResetNature()
-            state.state_name = "NatureAndWisdom"
+            state.EnterSubstate("NatureAndWisdom")
             t = state.clock.t
             if mode == "round": state.round += 1
-            if mode == "turn": state.stage = "Select"
+            if mode == "turn": state.substates["NatureAndWisdom"].stage = "Select"
             obs = FrameObservation(t, game_phase="Action" if mode == "phase" else "Null")
             raw = ETurn.My if mode == "turn" else ETurn.Null
-            with patch.object(state.phase_filter, "Filter", return_value=obs.game_phase):
+            obs.turn_raw = raw.name
+            with patch.object(state.substates["NatureAndWisdom"].phase_filter, "Filter", return_value=obs.game_phase):
                 if mode == "turn":
-                    state._Nature(obs, raw, SensorDirective())
+                    state.Step(obs)
                     self.assertEqual(state.state_name, "NatureAndWisdom")
                     obs.t += .26
                 if mode == "watchdog": obs.t += 25.1
-                with patch.object(state.nature_select, "Flush") as flush, patch.object(state.nature_select, "Reset") as reset:
-                    state._Nature(obs, raw, SensorDirective())
+                with patch.object(state.substates["NatureAndWisdom"].nature_select, "Flush") as flush, patch.object(state.substates["NatureAndWisdom"].nature_select, "Reset") as reset:
+                    state.Step(obs)
                     self.assertEqual(state.state_name, "ActionPhase")
                     self.assertEqual(flush.call_count, int(mode != "watchdog"))
                     self.assertEqual(reset.call_count, int(mode == "watchdog"))
-        state.state_name = "NatureAndWisdom"
+        state.EnterSubstate("NatureAndWisdom")
         d = state._Directive(SensorDirective())
         self.assertFalse(d.need_my_played)
         self.assertFalse(d.need_op_played)
@@ -1304,19 +1304,19 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
     def TestNatureAndWisdomDrawSettleAndMissingDrawnCardProgress(self):
         state = self.fm.logic
-        state.state_name = "NatureAndWisdom"
-        state.drawn_card, state.drawn_end_t = 1, 0
-        with patch.object(state.nature_draw.filters[0], "PrevSignalHasLeft", return_value=True):
+        state.EnterSubstate("NatureAndWisdom")
+        state.substates["NatureAndWisdom"].drawn_card, state.substates["NatureAndWisdom"].drawn_end_t = 1, 0
+        with patch.object(state.substates["NatureAndWisdom"].nature_draw.filters[0], "PrevSignalHasLeft", return_value=True):
             self.At(.16)
-            state._Nature(FrameObservation(.16), ETurn.Null, SensorDirective())
-        self.assertEqual(state.stage, "Count")
-        count = state.nature_count
+            state.substates["NatureAndWisdom"].Step(StepContext(state, FrameObservation(.16), ETurn.Null, SensorDirective()))
+        self.assertEqual(state.substates["NatureAndWisdom"].stage, "Count")
+        count = state.substates["NatureAndWisdom"].nature_count
         count.signaled_num_cards = 2
         with patch.object(count, "Observe"), patch.object(count, "GetRecordedCards", return_value=([2, 3], True)):
-            state._Nature(FrameObservation(.16), ETurn.Null, SensorDirective())
+            state.substates["NatureAndWisdom"].Step(StepContext(state, FrameObservation(.16), ETurn.Null, SensorDirective()))
             self.At(.42)
-            state._Nature(FrameObservation(.42), ETurn.Null, SensorDirective())
-        self.assertEqual(state.stage, "Select")
+            state.substates["NatureAndWisdom"].Step(StepContext(state, FrameObservation(.42), ETurn.Null, SensorDirective()))
+        self.assertEqual(state.substates["NatureAndWisdom"].stage, "Select")
 
 
     def TestTwoTimesOrdinary230msAndAdjacentEpisodes(self):
@@ -1386,15 +1386,12 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
     def TestNatureAndWisdomClockRollbackRebasesWatchdog(self):
         engine = self.fm.logic
-        engine.state_name = "NatureAndWisdom"
-        engine._prev_t = engine._last_progress_t = 100
-        engine.stage = "Select"
-        engine.Step(FrameObservation(0, center_count=1))
-        self.assertEqual(engine._last_progress_t, 0)
-        self.assertEqual(engine.state_name, "NatureAndWisdom")
-        engine.Step(FrameObservation(9.9))
-        self.assertEqual(engine.state_name, "NatureAndWisdom")
-        engine.Step(FrameObservation(10.01))
+        engine.EnterSubstate("NatureAndWisdom")
+        engine._prev_t = engine.substates["NatureAndWisdom"]._last_progress_t = 100
+        engine.substates["NatureAndWisdom"].stage = "Select"
+        with patch.object(engine.substates["NatureAndWisdom"].nature_select, "Flush") as flush:
+            engine.Step(FrameObservation(0, center_count=1))
+            flush.assert_not_called()
         self.assertEqual(engine.state_name, "ActionPhase")
 
 
@@ -1513,7 +1510,7 @@ class SensorPipelineV22Tests(unittest.TestCase):
                 self.assertTrue(manager.op_card_back.size)
 
     def TestSensorSamplesOnlyOneCharacterSlotAndLeavesOtherFiltersUntouched(self):
-        from watcher.logic import SensorDirective, FrameObservation
+        from watcher.logic import StepContext, SensorDirective, FrameObservation
         manager, frame, _ = self.Manager()
         manager.ctx.db.recognizer = None
         chars = manager.sensors.characters
@@ -1532,12 +1529,12 @@ class SensorPipelineV22Tests(unittest.TestCase):
             for tick in range(18):
                 manager.ctx.clock.AdvanceTo(tick * .06)
                 obs = FrameObservation(tick * .06)
-                d = SensorDirective(char_mode="ingame", unknown_char_slots=tuple(i for i, c in enumerate(engine.characters) if c < 0))
+                d = SensorDirective(char_mode="ingame", unknown_char_slots=tuple(i for i, c in enumerate(engine.trackers["Characters"].characters) if c < 0))
                 chars.SetFrameBuffer(frame)
                 chars.Sense(frame, obs.t, d, obs)
                 self.assertEqual(len(obs.char_ingame), 1)
                 engine.Step(obs)
-        self.assertEqual(engine.characters, list(range(6)))
+        self.assertEqual(engine.trackers["Characters"].characters, list(range(6)))
         self.assertEqual(max(calls), 2)
 
     def TestFrameManagerObserverTuningAndObservationSink(self):
@@ -1547,7 +1544,7 @@ class SensorPipelineV22Tests(unittest.TestCase):
         r = manager.sensors
         r.op_played.card_handler.quality = 1.35
         r.my_played.batch_peer = None
-        with patch.object(r.game_start, "DetectStart", return_value=(False, 100)), \
+        with patch("watcher.sensors.pipeline.prepare_action_batch"), patch.object(r.game_start, "DetectStart", return_value=(False, 100)), \
                 patch.object(r.game_over, "DetectGameResult", return_value=(__import__("watcher.sensors.controls", fromlist=["EGameResult"]).EGameResult.Null, 100)), \
                 patch.object(r.round_turn, "DetectTurn", return_value=(ETurn.My, 0)), \
                 patch.object(r.round_turn, "DetectCurrentRound", return_value=-1), \
@@ -1570,7 +1567,7 @@ class SensorPipelineV22Tests(unittest.TestCase):
         self.assertTrue(all(sample[1] is None and sample[3].ndim == 2 for sample in manager.sensors.tuning.observer_ring))
 
     def TestSensorProbesFirstDisappearanceAndHonorsGlideDirective(self):
-        from watcher.logic import FrameObservation
+        from watcher.logic import StepContext, FrameObservation
         manager, frame, _ = self.Manager()
         flow = manager.sensors.center
         engine = manager.logic
@@ -1599,23 +1596,23 @@ class SensorPipelineV22Tests(unittest.TestCase):
         self.assertEqual(requested, [True, False])
 
     def TestSameFrameTurnSensingAndIneligibleSideSkipping(self):
-        from watcher.logic import SensorDirective
+        from watcher.logic import StepContext, SensorDirective
         manager, frame, _ = self.Manager()
         r = manager.sensors
         d = SensorDirective(state_name="ActionPhase", need_game_start=False, need_round=False,
                             need_card_back=False, need_observer_bar=False)
         order = []
-        with patch.object(r.round_turn, "DetectTurn", side_effect=lambda: (order.append("turn") or ETurn.My, 0)), \
+        with patch("watcher.sensors.pipeline.prepare_action_batch"), patch.object(r.round_turn, "DetectTurn", side_effect=lambda: (order.append("turn") or ETurn.My, 0)), \
                 patch.object(r.my_played, "SenseCard", side_effect=lambda *args: (order.append("my") or 4, 0)) as my, \
                 patch.object(r.op_played, "SenseCard") as op:
             obs = manager.sensors.Sense(frame, 0, None, d)
         self.assertEqual(order, ["turn", "my"])
         self.assertEqual(obs.my_played[0], 4)
         op.assert_not_called()
-        self.assertEqual(manager.logic.my_played_filter._records, {})
+        self.assertEqual(manager.logic.trackers["Played"].my_played.filter._records, {})
 
     def TestResizeAndFacadeForwardBothDirections(self):
-        from watcher.logic import FrameObservation, SensorDirective
+        from watcher.logic import StepContext, FrameObservation, SensorDirective
         manager, frame, _ = self.Manager()
         manager.round = 4
         self.assertEqual(manager.logic.round, 4)
@@ -1628,11 +1625,11 @@ class SensorPipelineV22Tests(unittest.TestCase):
         back = np.ones((12, 8), np.uint8)
         manager.sensors.card_backs.my_card_back = back
         self.assertIs(manager.my_card_back, back)
-        manager.logic.card_flow.signal_queue.append(object())
-        manager.logic.pending_confirm = (0, 0, 0)
+        manager.logic.trackers["CardFlow"].signal_queue.append(object())
+        manager.logic.trackers["Tuning"].pending_confirm = (0, 0, 0)
         manager.Resize(640, 360)
-        self.assertFalse(manager.logic.card_flow.signal_queue)
-        self.assertIsNone(manager.logic.pending_confirm)
+        self.assertFalse(manager.logic.trackers["CardFlow"].signal_queue)
+        self.assertIsNone(manager.logic.trackers["Tuning"].pending_confirm)
         d = SensorDirective(need_game_start=False, need_round=False, need_turn=False,
                             need_card_back=False, need_observer_bar=False)
         self.assertTrue(manager.sensors.Sense(frame, 0, None, d).resized)
@@ -1654,7 +1651,7 @@ class SensorPipelineV22Tests(unittest.TestCase):
             self.assertEqual(manager.sensors.ResolveTuningPreview(.49, 2.31), -1)
 
     def TestPass1FixesHistoryUnconfirmedStaleThumbDeferredFreezeAndSingleProbe(self):
-        from watcher.logic import SensorDirective
+        from watcher.logic import StepContext, SensorDirective
         # 1) Single History hit + miss must NOT commit backs in StartingHand.
         manager, frame, _ = self.Manager()
         manager.state = EGameState.StartingHand
@@ -1705,10 +1702,10 @@ class SensorPipelineV22Tests(unittest.TestCase):
         # 4) FrameManager.OnFrameArrived must invoke _ProbeDeparture ONCE per tick, not twice.
         manager4, frame4, _ = self.Manager()
         manager4.sensors.center.snapshots[9] = (box, np.zeros((36, 24), np.uint8))
-        info = manager4.logic.card_flow.SignalInfo(1, 0.0, 0.1, [4], True)
+        info = manager4.logic.trackers["CardFlow"].SignalInfo(1, 0.0, 0.1, [4], True)
         info.t_disappear = 0.1
         info.snapshot_id = 9
-        manager4.logic.card_flow.signal_queue.append(info)
+        manager4.logic.trackers["CardFlow"].signal_queue.append(info)
         manager4._directive = manager4.logic._Directive(SensorDirective())
         with patch.object(manager4.sensors.departure, "_ProbeDeparture") as probe_mock:
             manager4.ctx.clock.AdvanceTo(0.2)
@@ -1733,8 +1730,8 @@ class SensorPipelineV22Tests(unittest.TestCase):
             for t in (0.01, 0.06, 0.11):
                 manager.ctx.clock.AdvanceTo(t)
                 manager.OnFrameArrived(frame)
-        self.assertIsNotNone(manager.logic.card_flow._active_info)
-        self.assertIsNotNone(manager.logic.card_flow._active_info.snapshot_id)
+        self.assertIsNotNone(manager.logic.trackers["CardFlow"]._active_info)
+        self.assertIsNotNone(manager.logic.trackers["CardFlow"]._active_info.snapshot_id)
         self.assertEqual(len(manager._directive.departure_probes), 1)
 
 

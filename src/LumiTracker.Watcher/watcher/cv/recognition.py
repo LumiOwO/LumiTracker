@@ -245,19 +245,6 @@ def _alignment_mask(kind):
     return mask
 
 
-@lru_cache(maxsize=None)
-def _shift_rows(kind):
-    return _shift_rows_for_mask(_alignment_mask(kind))
-
-
-def _shift_rows_for_mask(align_mask):
-    ys, xs = np.nonzero(align_mask)
-    width = L2_SIZE[0] + 2 * SHIFT_RADIUS
-    shifts_y, shifts_x = np.mgrid[:2 * SHIFT_RADIUS + 1, :2 * SHIFT_RADIUS + 1]
-    return ((ys[None, :] + shifts_y.reshape(-1, 1)) * width
-            + xs[None, :] + shifts_x.reshape(-1, 1)).astype(np.intp)
-
-
 @lru_cache(maxsize=16)
 def _scaled_mask(scale):
     transform = cv2.getRotationMatrix2D((L2_SIZE[0] / 2, L2_SIZE[1] / 2), 0, scale)
@@ -284,14 +271,12 @@ class PreparedTemplate:
             self.align_mask = cv2.erode(
                 (self.mask & safe_mask(kind)).astype(np.uint8), np.ones((9, 9), np.uint8),
                 borderType=cv2.BORDER_CONSTANT, borderValue=0)
-        self.shift_rows = None
         self.luminance = np.ascontiguousarray(template[:, :, 0], dtype=np.float32)
         self.nonflat = np.std(self.luminance[self.align_mask != 0]) >= 2.0
         self.align_weights = self.align_mask.astype(np.float32)
         self.align_count = max(float(self.align_weights.sum()), 1.0)
         centered = (self.luminance - (self.luminance * self.align_weights).sum() / self.align_count) * self.align_weights
         self.align_template = centered / max(float(np.linalg.norm(centered)), 1e-6)
-        self.align_vec = np.ascontiguousarray(self.align_template[self.align_mask != 0], dtype=np.float32)
         self.blocks = template.reshape(6, 12, 4, 12, 3).transpose(0, 2, 1, 3, 4).reshape(24, 144, 3).astype(np.float32)
         self.statistics = {}
         self.statistics_flat = {}
@@ -337,7 +322,8 @@ def _query_mask(kind, dx, dy):
 
 
 def _align_l2(search_lab, template_lab, kind="action", template_mask=None, prepared=None, alignment_cache=None):
-    if search_lab is None or not np.isfinite(search_lab).all() or not np.isfinite(template_lab).all():
+    if (search_lab is None or (search_lab.dtype != np.uint8 and not np.isfinite(search_lab).all())
+            or (template_lab.dtype != np.uint8 and not np.isfinite(template_lab).all())):
         return None, (0, 0), prepared
     height, width = template_lab.shape[:2]
     if search_lab.shape[0] < height or search_lab.shape[1] < width:
@@ -349,17 +335,34 @@ def _align_l2(search_lab, template_lab, kind="action", template_mask=None, prepa
     key = id(prepared.align_mask)
     if key not in alignment_cache:
         search_l = search_lab[:, :, 0].astype(np.float32)
+        search_l -= float(search_l.mean())
         sums = cv2.matchTemplate(search_l, prepared.align_weights, cv2.TM_CCORR)
         squares = cv2.matchTemplate(search_l * search_l, prepared.align_weights, cv2.TM_CCORR)
         norms = np.sqrt(np.maximum(squares - sums * sums / prepared.align_count, 0.0))
         alignment_cache[key] = (search_l, norms)
     search_l, norms = alignment_cache[key]
+    if not np.any(norms > 0):
+        return None, (0, 0), prepared
     numerator = cv2.matchTemplate(search_l, prepared.align_template, cv2.TM_CCORR)
     scores = np.divide(numerator, norms, out=np.full_like(numerator, -1.0), where=norms > 0)
     scores = np.where(np.isfinite(scores), scores, -1.0)
     y, x = np.unravel_index(int(np.argmax(scores)), scores.shape)
     if scores[y, x] <= -1.0:
         return None, (0, 0), prepared
+    tied = scores >= scores[y, x] - 1e-4
+    if np.count_nonzero(tied) > 1:
+        mask = prepared.align_mask != 0
+        template = template_lab[:, :, 0][mask].astype(np.float64)
+        template -= template.mean()
+        template_norm = np.linalg.norm(template)
+        best = -float("inf")
+        for ty, tx in np.argwhere(tied):
+            query = search_lab[ty:ty + height, tx:tx + width, 0][mask].astype(np.float64)
+            query -= query.mean()
+            denominator = np.linalg.norm(query) * template_norm
+            score = float(np.dot(query, template) / denominator) if denominator > 0 else -1.0
+            if score > best:
+                best, y, x = score, int(ty), int(tx)
     aligned = search_lab[y:y + height, x:x + width]
     offset_x = x - (search_lab.shape[1] - width) // 2
     offset_y = y - (search_lab.shape[0] - height) // 2
@@ -394,46 +397,15 @@ def score_l2_batch(search_lab, templates, kind="action", masks=None, prepared=No
     masks = [None] * count if masks is None else masks
     prepared = [None] * count if prepared is None else prepared
     alignment_cache = {} if alignment_cache is None else alignment_cache
-    standard = (search_lab is not None and search_lab.shape == (80, 56, 3)
-                and (search_lab.dtype == np.uint8 or np.isfinite(search_lab).all()))
     if search_lab is not None and "search_planes" not in alignment_cache:
         sl_f = search_lab[:, :, 0].astype(np.float32)
         sab_f = search_lab[:, :, 1:].astype(np.float32) - 128.0
         alignment_cache["search_planes"] = (sl_f, sab_f,
                                              sab_f[:, :, 0] ** 2 + sab_f[:, :, 1] ** 2)
-    aligned = [None] * count
-    groups = {}
-    for i, (template, mask, cached) in enumerate(zip(templates, masks, prepared)):
-        p = PreparedTemplate(template, kind, mask) if cached is None else cached
-        if standard and p.nonflat and (template.dtype == np.uint8 or np.isfinite(template).all()):
-            groups.setdefault(id(p.align_mask), []).append((i, p))
-        else:
-            aligned[i] = _align_l2(search_lab, template, kind, mask, p, alignment_cache)
-    for mask_id, entries in groups.items():
-        key = ("batch_align", mask_id, search_lab.shape[:2])
-        if key not in alignment_cache:
-            p = entries[0][1]
-            if p.shift_rows is None:
-                p.shift_rows = (_shift_rows(kind) if p.align_mask is _alignment_mask(kind) else
-                                _shift_rows_for_mask(p.align_mask))
-            windows = alignment_cache["search_planes"][0].ravel()[p.shift_rows]
-            sums = windows.sum(axis=1, dtype=np.float64)
-            sq_sums = np.einsum("ij,ij->i", windows, windows, dtype=np.float64)
-            norms = np.sqrt(np.maximum(sq_sums - sums * sums / windows.shape[1], 0.0)).astype(np.float32)
-            inv_norms = np.divide(1.0, norms, out=np.zeros_like(norms), where=norms > 0)
-            alignment_cache[key] = windows, norms, inv_norms
-        windows, norms, inv_norms = alignment_cache[key]
-        tpl_mat = np.stack([p.align_vec for _, p in entries])
-        scores = (windows @ tpl_mat.T) * inv_norms[:, None]
-        scores[norms <= 0] = -1.0
-        scores[~np.isfinite(scores)] = -1.0
-        for column, (i, p) in enumerate(entries):
-            best = int(np.argmax(scores[:, column]))
-            y, x = divmod(best, 2 * SHIFT_RADIUS + 1)
-            aligned[i] = ((search_lab[y:y + 72, x:x + 48], (x - SHIFT_RADIUS, y - SHIFT_RADIUS), p)
-                          if scores[best, column] > -1.0 else (None, (0, 0), p))
+    aligned = [_align_l2(search_lab, template, kind, mask, cached, alignment_cache)
+               for template, mask, cached in zip(templates, masks, prepared)]
     results = []
-    blocks_by_offset = {}
+    blocks_by_offset = alignment_cache.setdefault("blocks_by_offset", {})
     for image, (dx, dy), p in aligned:
         if image is None:
             results.append((-1.0, None, (0, 0)))
@@ -517,7 +489,7 @@ class CardRecognizer:
             return -1
         return int(extras[extra])
 
-    def RecognizeBatch(self, images, kinds, events=None, observed_costs=None, precomputed_l1=None):
+    def RecognizeBatch(self, images, kinds, events=None, observed_costs=None, precomputed_l1=None, cost_readers=None):
         count = len(images)
         if len(kinds) != count:
             raise ValueError("Each image requires a recognition kind")
@@ -527,6 +499,17 @@ class CardRecognizer:
             raise ValueError("Recognition metadata must align with images")
         if precomputed_l1 is not None and len(precomputed_l1) != count:
             raise ValueError("Precomputed descriptors must align with images")
+        if cost_readers is not None and len(cost_readers) != count:
+            raise ValueError("Cost readers must align with images")
+        costs = {}
+
+        def read_cost(index):
+            if index not in costs:
+                value = cost_readers[index]() if cost_readers[index] is not None else None
+                costs[index] = value if value is not None and value >= 0 else None
+            return costs[index]
+
+        readers = [None if cost_readers is None else lambda i=i: read_cost(i) for i in range(count)]
         results = [RecognitionResult(-1, 100.0, 0.0, {"reason": "zero_energy"}) for _ in images]
         for kind in dict.fromkeys(kinds):
             indices = []
@@ -555,14 +538,17 @@ class CardRecognizer:
                     similarities = vectors[valid] @ self.templates_l1_T[kind]
                     rows.update(zip(selected, similarities))
             for index, similarities_row in rows.items():
+                alignment_cache = {}
                 results[index] = self._Recognize(images[index], kind, similarities_row,
-                                                 events[index], observed_costs[index])
+                                                 events[index], observed_costs[index], cost_reader=readers[index],
+                                                 alignment_cache=alignment_cache)
                 details = results[index].details
                 if (kind == "action" and results[index].card_id < 0
                         and details.get("reason") in ("l2_gate", "margin")
                         and details.get("l1", -1.0) >= 0.62 and details.get("l2", -1.0) >= 0.50):
                     retry = self._Recognize(images[index], kind, similarities_row,
-                                            events[index], observed_costs[index], scale=1.20)
+                                            events[index], observed_costs[index], scale=1.20, cost_reader=readers[index],
+                                            alignment_cache=alignment_cache)
                     if retry.card_id >= 0 or retry.details.get("l2", -1.0) > results[index].details.get("l2", -1.0):
                         results[index] = retry
         return results
@@ -577,7 +563,7 @@ class CardRecognizer:
             self.scaled_templates[key] = (template, mask)
         return self.scaled_templates[key]
 
-    def _Recognize(self, image, kind, similarities, event, observed_cost, scale=1.0):
+    def _Recognize(self, image, kind, similarities, event, observed_cost, scale=1.0, cost_reader=None, alignment_cache=None):
         if observed_cost is not None and observed_cost < 0:
             observed_cost = None
         l1_gate = self.action_l1_gate if kind == "action" else self.l1_gate
@@ -618,10 +604,12 @@ class CardRecognizer:
                 and details["l1"] - float(similarities[top_candidates[1][1]]) >= 0.12
                 and top_candidates[0][0] not in self.member_clusters):
             candidates = dict(top_candidates[:2])
-        search = extract_search(image, kind)
+        alignment_cache = {} if alignment_cache is None else alignment_cache
+        if "search" not in alignment_cache:
+            alignment_cache["search"] = extract_search(image, kind)
+        search = alignment_cache["search"]
         templates = self.templates["action_l2" if kind == "action" else "char_l2"]
         evaluated = {}
-        alignment_cache = {}
 
         def evaluate(pairs):
             pairs = list(pairs)
@@ -674,9 +662,13 @@ class CardRecognizer:
                 item["final"] = 0.35 * item["l2"] + 0.65 * item["patch"]
             ranked = sorted((evaluated[int(member)] for member in cluster["members"]),
                             key=lambda item: (-item["final"], item["card_id"]))
-            if observed_cost is not None and len(ranked) > 1 and ranked[0]["final"] - ranked[1]["final"] < 0.015:
+            if len(ranked) > 1 and ranked[0]["final"] - ranked[1]["final"] < 0.015:
                 costs = [self.data["actions"][item["card_id"]]["cost"][0] for item in ranked[:2]]
                 if costs[0] != costs[1]:
+                    if observed_cost is None and cost_reader is not None:
+                        observed_cost = cost_reader()
+                        if observed_cost is not None and observed_cost < 0:
+                            observed_cost = None
                     for item, cost in zip(ranked[:2], costs):
                         if cost == observed_cost:
                             item["final"] += 0.02

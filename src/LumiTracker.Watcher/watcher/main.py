@@ -1,13 +1,22 @@
 """Compose capture, recognition, command handling and outbound delivery."""
 
+import math
 import sys
 import time
 import uuid
 
 from watcher.engine.clock import RealClock, VirtualClock
-from .protocol.schema import InitConfig, ProtocolError
-from .protocol.mailer import ProtocolWriter
+from watcher.protocol.schema import InitConfig, ProtocolError
+from watcher.protocol.mailer import ProtocolWriter
 from watcher.engine.threading_utils import BackendThreadSlot, BackendThreadHost
+
+
+def _low_1pct_fps(dts, avg_fps):
+    if not dts or avg_fps <= 0:
+        return 0.0
+    count = max(1, math.ceil(len(dts) * 0.01))
+    worst_mean = sum(sorted(dts, reverse=True)[:count]) / count
+    return round(min(avg_fps, 1.0 / worst_mean), 2) if worst_mean > 0 else 0.0
 
 
 class CapturePipeline:
@@ -15,10 +24,10 @@ class CapturePipeline:
         self.pacer = None
         self.mailbox = None
         try:
-            from .capture.base import CaptureBase
-            from .capture.synthetic import SyntheticFrameSource
+            from watcher.capture.base import CaptureBase
+            from watcher.capture.synthetic import SyntheticFrameSource
             from watcher.engine.mailbox import FrameMailbox
-            from .config import cfg, LogInfo, LogWarning
+            from watcher.config import cfg, LogInfo, LogWarning
             from watcher.engine.pacer import FramePacer, NoOpPacer
 
             self.source, self.session = source, session
@@ -31,29 +40,31 @@ class CapturePipeline:
             fast_forward = getattr(source, "playback", None) == "fast_forward"
             self.pacer = (NoOpPacer() if fast_forward or isinstance(source, SyntheticFrameSource)
                           else FramePacer(self.frame_limit))
+            self._is_virtual_clock = ctx is not None and isinstance(ctx.clock, VirtualClock)
+            self._ops_perf_counter = (time.perf_counter if self._is_virtual_clock else
+                                      (ctx.clock.PerfCounter if ctx is not None else time.perf_counter))
             lossless = fast_forward or session.mode == "replay"
             if isinstance(source, CaptureBase):
-                self.mailbox = FrameMailbox(source.AllocateSlot, source.ReleaseSlot, lossless=lossless)
+                self.mailbox = FrameMailbox(source.AllocateSlot, source.ReleaseSlot, lossless=lossless,
+                                             record_intervals=True, perf_counter=self._ops_perf_counter)
                 source.BindPipeline(self.mailbox, self.pacer)
             else:
-                self.mailbox = FrameMailbox(lossless=lossless)
+                self.mailbox = FrameMailbox(lossless=lossless, record_intervals=True, perf_counter=self._ops_perf_counter)
                 source._pacer = self.pacer
             session.mailbox = self.mailbox
             self.stop_event = session.stop_event
             self.ctx = ctx
-            self._is_virtual_clock = ctx is not None and isinstance(ctx.clock, VirtualClock)
-            self._ops_perf_counter = (time.perf_counter if self._is_virtual_clock else
-                                      (ctx.clock.PerfCounter if ctx is not None else time.perf_counter))
             self._live_fps = hasattr(fm, "SetLiveFpsHooks") and hasattr(fm, "EmitFpsIfDue")
             self._fps_interval = fm.fps_interval if self._live_fps else config.LOG_INTERVAL / 10
             self._log_interval = config.LOG_INTERVAL
             self._last_arrival_time = self._ops_perf_counter()
             self._seen_state_version = session.state_version
             self._stall_warned = False
-            self._sum_elapsed = 0.0
-            self._sum_processed = self._sum_published = self._sum_dropped = 0
+            self._timing_epoch_version = session.state_version
+            self._ResetFpsWindow(self._ops_perf_counter())
             if self._live_fps:
-                fm.SetLiveFpsHooks(self.mailbox.ConsumeMetrics, self._OnLiveFpsWindow)
+                fm.SetLiveFpsHooks(self.mailbox.ConsumeLiveMetrics, self._OnLiveFpsWindow,
+                                   wall_perf_counter=self._ops_perf_counter)
             session.capture_pending = True
             if self.stop_event.is_set():
                 self.mailbox.Close()
@@ -99,7 +110,8 @@ class CapturePipeline:
                 if not self.session.RunIfRunning(self._OnIdle):
                     self._ResetStall(self._ops_perf_counter())
                 continue
-            while not self.session.OnPacketArrived(self._active_slot, on_completed=self._OnPacketCompletedLocked):
+            while not self.session.OnPacketArrived(self._active_slot, on_completed=self._OnPacketCompletedLocked,
+                                                   on_admitted=self._OnAdmitted):
                 self._ResetStall(self._ops_perf_counter())
                 if self.session.mode != "replay" or self.stop_event.is_set() or self.mailbox.closed:
                     break
@@ -112,7 +124,10 @@ class CapturePipeline:
 
     def _OnPacketCompletedLocked(self, is_running):
         now = self._ops_perf_counter()
-        if is_running:
+        if self.session.state_version != self._timing_epoch_version:
+            self._OnAdmitted(self.session.state_version)
+            self._ResetStall(now)
+        elif is_running:
             self._OnPacketArrived(now)
         else:
             self._ResetStall(now)
@@ -128,6 +143,7 @@ class CapturePipeline:
         self._ResetStall(now)
 
     def _OnIdle(self):
+        self._OnAdmitted(self.session.state_version)
         now = self._ops_perf_counter()
         if self._seen_state_version != self.session.state_version:
             self._ResetStall(now)
@@ -139,17 +155,46 @@ class CapturePipeline:
                 info="Capture stream idle: no frames received", idle_seconds=idle_seconds)
             self._stall_warned = True
 
-    def _OnLiveFpsWindow(self, elapsed, processed_frames, published, dropped):
+    def _ResetFpsWindow(self, now):
+        self._wall_window_start = now
+        self._sum_elapsed = 0.0
+        self._sum_processed = self._sum_published = self._sum_dropped = 0
+        self._publish_dts, self._logic_dts, self._logic_compute_ms = [], [], []
+
+    def _OnAdmitted(self, state_version):
+        if state_version == self._timing_epoch_version:
+            return
+        self.mailbox.ResetPublishTiming()
+        if self._live_fps:
+            self.session.frame_manager.ResetLiveWallTiming()
+        self._ResetFpsWindow(self._ops_perf_counter())
+        self._timing_epoch_version = state_version
+
+    def _OnLiveFpsWindow(self, elapsed, processed_frames, published, dropped,
+                         publish_dts, logic_dts, logic_compute_ms):
         self._sum_elapsed += elapsed
         self._sum_processed += processed_frames
         self._sum_published += published
         self._sum_dropped += dropped
-        if self._sum_elapsed >= self._log_interval:
-            self._log_info(
-                info="PipelineFps", logic_fps=round(self._sum_processed / self._sum_elapsed, 2),
-                capture_fps=round(self._sum_published / self._sum_elapsed, 2), dropped=self._sum_dropped)
-            self._sum_elapsed = 0.0
-            self._sum_processed = self._sum_published = self._sum_dropped = 0
+        self._publish_dts.extend(publish_dts)
+        self._logic_dts.extend(logic_dts)
+        self._logic_compute_ms.extend(logic_compute_ms)
+        now = self._ops_perf_counter()
+        wall_elapsed = now - self._wall_window_start
+        if wall_elapsed < self._log_interval:
+            return
+        capture_fps = round(self._sum_published / wall_elapsed, 2)
+        logic_fps = round(self._sum_processed / wall_elapsed, 2)
+        values = sorted(self._logic_compute_ms)
+        pos = (len(values) - 1) * 0.99
+        p99 = (values[math.floor(pos)] + (values[math.ceil(pos)] - values[math.floor(pos)])
+               * (pos - math.floor(pos))) if values else 0.0
+        self._log_info(info="PipelineFps", capture_fps=capture_fps,
+                       capture_low_1pct_fps=_low_1pct_fps(self._publish_dts, capture_fps),
+                       logic_fps=logic_fps, logic_low_1pct_fps=_low_1pct_fps(self._logic_dts, logic_fps),
+                       logic_p99_ms=round(p99, 2), logic_max_ms=round(values[-1], 2) if values else 0.0,
+                       dropped=self._sum_dropped)
+        self._ResetFpsWindow(now)
 
     def _RunCaptureLoop(self):
         self.source.Start(self._hwnd, self.mailbox.PublishFrame, lambda width, height: None)
@@ -262,11 +307,11 @@ class BackendRuntime:
             owns_writer = writer is None
             self.capture = capture
             try:
-                from .config import LoadConfig, SetLogListener, ResetLogListener
+                from watcher.config import LoadConfig, SetLogListener, ResetLogListener
                 from watcher.engine.context import RuntimeContext
-                from .engine.frame_manager import FrameManager
-                from .protocol.session import SessionController
-                from .capture.synthetic import SyntheticFrameSource
+                from watcher.engine.frame_manager import FrameManager
+                from watcher.protocol.session import SessionController
+                from watcher.capture.synthetic import SyntheticFrameSource
 
                 host.SpawnAll()
                 if owns_writer:
@@ -289,13 +334,13 @@ class BackendRuntime:
                 manager = FrameManager(params.client_type, params.log_dir, bool(params.test_on_resize), ctx=ctx)
                 if capture is None:
                     if params.capture_type == "BitBlt":
-                        from .capture.bit_blt import BitBlt
+                        from watcher.capture.bit_blt import BitBlt
                         capture = BitBlt(ctx=ctx)
                     elif params.capture_type == "WindowsCapture":
-                        from .capture.windows_capture import WindowsCapture
+                        from watcher.capture.windows_capture import WindowsCapture
                         capture = WindowsCapture(params.can_hide_border, ctx=ctx)
                     elif params.capture_type == "VideoFile":
-                        from .capture.video_file import VideoFileCapture
+                        from watcher.capture.video_file import VideoFileCapture
                         capture = VideoFileCapture(params.video, ctx=ctx)
                     else:
                         capture = SyntheticFrameSource(ctx=ctx, timer_lease=False)

@@ -281,6 +281,8 @@ def timing_stats(samples):
     values = sorted(v * 1000 for v in samples)
     total, count = sum(values), len(values)
     mean = total / count if count else None
+    k1 = max(1, math.ceil(count * 0.01))
+    low_1pct_ms = sum(values[-k1:]) / k1 if count else None
     def percentile(q):
         if not count:
             return None
@@ -289,6 +291,8 @@ def timing_stats(samples):
         return values[lo] + (values[hi] - values[lo]) * (index - lo)
     return {"samples": count, "total_ms": total, "mean_ms": mean, "p50_ms": percentile(.5),
             "p95_ms": percentile(.95), "p99_ms": percentile(.99), "max_ms": values[-1] if count else None,
+            "low_1pct_ms": low_1pct_ms,
+            "low_1pct_fps": 1000 / low_1pct_ms if low_1pct_ms and low_1pct_ms > 0 else None,
             "max_fps": 1000 / mean if mean and mean > 0 else None,
             "over_16_67ms_pct": 100 * sum(v > 16.67 for v in values) / count if count else None,
             "over_20ms_pct": 100 * sum(v > 20 for v in values) / count if count else None,
@@ -318,9 +322,9 @@ def perf_compare(base, target):
                              result["timing"].get("backend_by_state", {}).get(state, {}))
         for scope, (before, after) in scopes.items():
             metrics = {}
-            for metric in ("mean_ms", "p50_ms", "p95_ms", "p99_ms", "max_ms"):
+            for metric in ("mean_ms", "p50_ms", "p95_ms", "p99_ms", "max_ms", "low_1pct_ms", "low_1pct_fps"):
                 a, b = before.get(metric), after.get(metric)
-                metrics[metric] = {"base": a, "target": b, "delta_ms": b - a if a is not None and b is not None else None,
+                metrics[metric] = {"base": a, "target": b, ("delta_fps" if metric.endswith("fps") else "delta_ms"): b - a if a is not None and b is not None else None,
                                    "delta_pct": 100 * (b - a) / a if a and b is not None else None}
             rows.append({"id": result["id"], "scope": scope, "metrics": metrics})
     return rows

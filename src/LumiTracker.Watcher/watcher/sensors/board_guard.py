@@ -26,7 +26,7 @@ class BoardGuard(VisualSensor):
         self._warned = False
 
     def Sense(self, frame, t, directive, obs):
-        self.Tick(frame, directive.need_tuning_chevron and self.is_dimmed)
+        self.Tick(frame, directive.tuning_active and self.is_dimmed)
         obs.board_calibrated = bool(self.is_calibrated)
         obs.board_dimmed = bool(self.is_dimmed)
         obs.board_v = float(self.board_v)

@@ -3,8 +3,11 @@
 from collections import deque, defaultdict
 from statistics import median
 
-from ..enums import EGameEvent, ETurn
+from watcher.enums import EGameEvent, ETurn
+from watcher.logic.base import LogicTracker
+from watcher.logic.observation import DepartureDirective
 from watcher.logic.stream_filter import StreamFilter, CARD_FLOW_PROFILE
+
 
 class DeckBurst:
     def __init__(self, timestamp, x):
@@ -287,3 +290,35 @@ class CardFlowLogic:
                 valid = False
             cards[i] = card
         return cards, valid
+
+
+class CardFlowTracker(CardFlowLogic, LogicTracker):
+    name = "CardFlow"
+    active_states = ("ActionPhase",)
+
+    def Reset(self, scope="match", directive=None):
+        if scope in ("match", "resize", "rollback"):
+            super().Reset()
+
+    def Step(self, ctx):
+        self.Observe(ctx.obs)
+
+    def FillDirective(self, machine, d):
+        d.need_center = d.need_deck = d.center_respect_board_guard = True
+        d.idle_flags["center"] = self.filter.IsIdle()
+        d.need_op_deck = not d.idle_flags["center"] or self._active_info is not None or bool(self.signal_queue)
+        d.active_center_snapshot_id = None
+        d.departure_probes = []
+        d.center_best_dists = {k: v[0] for k, v in self._best_slots.items()
+                               if v[1] is not None}
+        d.center_best_snapshot_ids = tuple(v[1] for v in self._best_slots.values() if v[1] is not None)
+        info = self._active_info
+        if info is not None and self.signaled_num_cards > 0:
+            d.active_center_snapshot_id = info.snapshot_id
+        for item in list(self.signal_queue) + ([info] if info else []):
+            if item.snapshot_id is None:
+                continue
+            if item.t_disappear is not None and machine.clock.t >= self._ProbeDeadline(item):
+                continue
+            d.departure_probes.append(DepartureDirective(item.snapshot_id, True,
+                max(item.max_my_flip, item.max_op_flip) < 0.58 and item.max_down_glide < 0.65))

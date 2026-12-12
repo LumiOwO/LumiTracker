@@ -170,7 +170,7 @@ class GameOverSensor(VisualSensor):
         self.Begin(frame, directive)
         if not directive.need_game_over:
             return
-        if not self.Due("poll", t, 0.10, 0.033, directive.idle_flags.get(self.idle_key, True)):
+        if not self.Due("poll", t, 0.15, 0.033, directive.idle_flags.get(self.idle_key, True)):
             return
         if not self.CanSkip("main", self.crop_box):
             result, obs.game_over_dist = self.DetectGameResult()
@@ -430,12 +430,15 @@ class RoundTurnSensor(VisualSensor):
         if directive.need_turn:
             turn, obs.turn_dist = self.DetectTurn()
             obs.turn_raw = turn.name
-        if directive.need_round and not self.CanSkip("main", self.crop_box):
+        if (directive.need_round and self.Due("round", t, 0.10, 0.011, directive.idle_flags.get("round", True))
+                and not self.CanSkip("main", self.crop_box, max_age=0.40)):
             box = self.crop_box
             obs.round_num = int(self.DetectCurrentRound(frame[box.top:box.bottom, box.left:box.right]))
             self.ObserveRegion("main", box, obs.round_num < 0)
 
 class ReplayBarSensor(VisualSensor):
+    idle_key = "observer"
+
     def OnResize(self, width, height, ratio_type):
         self.Reset()
         self.replay_box = AuxiliaryRegion(ratio_type, "ReplayControlBar", width, height)

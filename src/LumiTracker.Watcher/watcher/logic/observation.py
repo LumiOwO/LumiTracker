@@ -108,12 +108,14 @@ class SensorDirective:
     need_center: bool = False
     center_respect_board_guard: bool = True
     need_deck: bool = False
+    need_op_deck: bool = False
     char_mode: str = "none"
     unknown_char_slots: tuple = ()
     need_observer_bar: bool = True
     need_tuning_ring: bool = False
     need_observer_dice_ring: bool = False
     need_tuning_chevron: bool = False
+    tuning_active: bool = False
     freeze_dice_baseline_before_s: float | None = None
     freeze_dice_entry_t: float | None = None
     eval_dice_change_token: int | None = None
@@ -124,3 +126,15 @@ class SensorDirective:
     center_best_snapshot_ids: tuple = ()
     departure_probes: list[DepartureDirective] = field(default_factory=list)
     idle_flags: dict[str, bool] = field(default_factory=dict)
+
+    def ResetContinuous(self):
+        self.need_game_over = self.need_game_phase = False
+        self.need_round = self.need_turn = self.need_card_back = True
+        self.need_my_played = self.need_op_played = self.need_center = self.need_deck = self.need_op_deck = False
+        self.center_respect_board_guard = True
+        self.char_mode, self.unknown_char_slots = "none", ()
+        self.need_observer_bar = True
+        self.need_tuning_ring = self.need_observer_dice_ring = self.need_tuning_chevron = self.tuning_active = False
+        self.active_center_snapshot_id = None
+        self.center_best_dists, self.center_best_snapshot_ids = {}, ()
+        self.departure_probes, self.idle_flags = [], {}

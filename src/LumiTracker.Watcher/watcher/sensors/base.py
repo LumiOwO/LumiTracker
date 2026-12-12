@@ -52,13 +52,13 @@ class VisualSensor(SensorBase):
         if self.dirty_gate is not None:
             self.dirty_gate.Invalidate(self)
 
-    def CanSkip(self, name, box, idle=None, dependencies=None, min_local_points=1):
+    def CanSkip(self, name, box, idle=None, dependencies=None, min_local_points=1, max_age=None):
         if not self.ctx.cfg.dirty_roi_gating or self.frame_buffer is None or self.dirty_gate is None:
             return False
         if idle is None:
             idle = self._directive is None or self._directive.idle_flags.get(self.idle_key, True)
         return self.dirty_gate.CanSkip(self, name, box, self.frame_buffer, idle, dependencies,
-                                       min_local_points=min_local_points)
+                                       min_local_points=min_local_points, max_age=max_age)
 
     def ObserveRegion(self, name, box, negative, dependencies=None):
         if self.dirty_gate is not None:

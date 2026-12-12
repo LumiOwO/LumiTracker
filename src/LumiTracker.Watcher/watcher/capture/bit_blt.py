@@ -3,7 +3,7 @@ import threading
 
 import numpy as np
 
-from ..config import override, LogWarning
+from watcher.config import override, LogWarning
 from watcher.engine.mailbox import FrameSlot
 from . import win32_gdi
 from .base import PullCaptureBase

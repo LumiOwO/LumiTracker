@@ -5,9 +5,9 @@ from pathlib import Path
 
 import numpy as np
 
-from ..config import cfg
+from watcher.config import cfg
 from watcher.cv.recognition import CardRecognizer, DESCRIPTOR_VERSION, L1_SIZE, L2_SIZE, safe_mask
-from ..enums import EAnnType
+from watcher.enums import EAnnType
 from watcher.cv.text import V2_ARRAYS
 
 
@@ -155,7 +155,7 @@ class CardDatabase(AnnIndexStore):
         self.data = data
         self.recognizer = CardRecognizer(data, self.templates, self.config)
 
-    def RecognizeCards(self, images, kinds, events=None, observed_costs=None, precomputed_l1=None):
+    def RecognizeCards(self, images, kinds, events=None, observed_costs=None, precomputed_l1=None, cost_readers=None):
         if self.recognizer is None:
             raise RuntimeError("Card database is not loaded")
-        return self.recognizer.RecognizeBatch(images, kinds, events, observed_costs, precomputed_l1)
+        return self.recognizer.RecognizeBatch(images, kinds, events, observed_costs, precomputed_l1, cost_readers)

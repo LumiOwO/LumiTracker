@@ -23,13 +23,19 @@ class PlayedCardSensor(VisualSensor):
         self.card_handler = ActionCardHandler(self.event_type, ctx=ctx)
         self.batch_peer = None
         self._batch_result = None
+        self._precomputed_l1 = None
+        self._l2_cache = None
 
     def Reset(self, scope="all"):
         super().Reset(scope)
         self._batch_result = None
+        self._precomputed_l1 = None
+        self._l2_cache = None
 
     def OnResize(self, client_width, client_height, ratio_type):
         self.InvalidateDirtyCache()
+        self._l2_cache = None
+        self._precomputed_l1 = None
         region_type = ERegionType.OpPlayed if self.event_type == EGameEvent.OpPlayed else ERegionType.MyPlayed
         box = self.ctx.regions[ratio_type][region_type]
         left   = round(client_width  * box[0])
@@ -38,17 +44,56 @@ class PlayedCardSensor(VisualSensor):
         height = round(client_height * box[3])
         self.card_handler.OnResize(CropBox(left, top, left + width, top + height))
 
-    def SenseCard(self, dependencies=None):
+    @staticmethod
+    def _ReuseLifetime(result, recognizer):
+        card_id, _, details = result
+        if card_id >= 0:
+            return 1.0 if (card_id not in recognizer.member_clusters
+                           and CenterLayoutSensor._ReusableDetails(details)) else 0.0
+        if isinstance(details, dict) and details.get("reason") == "l2_gate" and details.get("l2", 1.0) < 0.62:
+            return 0.25
+        return 0.0
+
+    def SenseCard(self, dependencies=None, precomputed_l1=None):
         box = self.card_handler.crop_box
         if self.CanSkip("main", box, dependencies=dependencies):
             return -1, 100
-        card_id, dist, dists = self.card_handler.Update(self.frame_buffer, self.db)
+        recognizer = getattr(self.db, "recognizer", None)
+        can_cache = self.ctx.cfg.stable_slot_l2_reuse and precomputed_l1 is not None and recognizer is not None
+        now = self.ctx.clock.PerfCounter()
+        cached, self._l2_cache = self._l2_cache, None
+        if can_cache and cached is not None:
+            key, last_l1, timestamp, result, quality = cached
+            cur_l1 = precomputed_l1[0]
+            if (key == CenterLayoutSensor._BoxKey(box)
+                    and cur_l1.shape == last_l1.shape and float(np.dot(cur_l1, last_l1)) >= 0.996
+                    and 0.0 <= now - timestamp < self._ReuseLifetime(result, recognizer)):
+                self._l2_cache = cached
+                self.card_handler._ExtractRegion(self.frame_buffer)
+                self.card_handler.quality, self.card_handler.details = quality, result[2]
+                if self.ctx.observer is not None:
+                    self.ctx.observer.OnCardUpdated(self.card_handler, self.frame_buffer, result)
+                self.ObserveRegion("main", box, result[0] < 0, dependencies=dependencies)
+                self._updated_this_tick = True
+                return result[:2]
+        if precomputed_l1 is None:
+            card_id, dist, dists = self.card_handler.Update(self.frame_buffer, self.db)
+        else:
+            card_id, dist, dists = ActionCardHandler.UpdateBatch(
+                [self.card_handler], self.frame_buffer, self.db, precomputed_l1=[precomputed_l1])[0]
+        if can_cache and self._ReuseLifetime((card_id, dist, dists), recognizer) > 0:
+            self._l2_cache = (CenterLayoutSensor._BoxKey(box), precomputed_l1[0].copy(), now,
+                              (card_id, dist, dists), self.card_handler.quality)
         self.ObserveRegion("main", box, card_id < 0, dependencies=dependencies)
         self._updated_this_tick = True
         return card_id, dist
 
     def DirtyRegions(self, directive):
         return (("main", self.card_handler.crop_box),) if getattr(directive, "need_" + self.side) else ()
+
+    def _PrecomputedL1(self, frame, t):
+        cached = self._precomputed_l1
+        return cached[2] if cached is not None and cached[0] is frame and cached[1] == t else None
 
     def Sense(self, frame, t, directive, obs):
         self.Begin(frame, directive)
@@ -59,12 +104,15 @@ class PlayedCardSensor(VisualSensor):
         if directive.state_name == "ActionPhase" and eligible:
             dependencies = (directive.state_name, eligible)
             peer = self.batch_peer
-            if (peer is not None and (getattr(directive, "need_" + peer.side)
+            if (self._batch_result is None and peer is not None
+                    and self._PrecomputedL1(frame, t) is None and peer._PrecomputedL1(frame, t) is None and (getattr(directive, "need_" + peer.side)
                                      or obs.turn_raw == peer.expected_turn.name)):
                 peer.Begin(frame, directive)
                 if (not self.CanSkip("main", self.card_handler.crop_box, dependencies=dependencies)
                         and not peer.CanSkip("main", peer.card_handler.crop_box, dependencies=dependencies)):
-                    results = ActionCardHandler.UpdateBatch([self.card_handler, peer.card_handler], frame, self.db)
+                    entries = [self._PrecomputedL1(frame, t), peer._PrecomputedL1(frame, t)]
+                    options = {"precomputed_l1": entries} if any(entry is not None for entry in entries) else {}
+                    results = ActionCardHandler.UpdateBatch([self.card_handler, peer.card_handler], frame, self.db, **options)
                     for sensor, result in zip((self, peer), results):
                         sensor._batch_result = (frame, t, result)
                         sensor.ObserveRegion("main", sensor.card_handler.crop_box, result[0] < 0,
@@ -74,7 +122,8 @@ class PlayedCardSensor(VisualSensor):
                 card, dist, _ = cached[2]
                 self._updated_this_tick = True
             else:
-                card, dist = self.SenseCard(dependencies)
+                entry = self._PrecomputedL1(frame, t)
+                card, dist = self.SenseCard(dependencies) if entry is None else self.SenseCard(dependencies, entry)
             setattr(obs, self.side, (int(card), float(dist), self.card_handler.quality))
             if self.ctx.cfg.DEBUG_SAVE and self._updated_this_tick:
                 SaveImage(self.card_handler.region_buffer,
@@ -252,6 +301,7 @@ class CenterLayoutSensor(VisualSensor):
         self.center_art_crop = None
         self._center_art_coords = None
         self._last_l1_cache = None
+        self._frame_labs = None
         self._confirm_cache = {}
         self._active_layout_cache = None
         self._l1_sims_stale = False
@@ -264,11 +314,13 @@ class CenterLayoutSensor(VisualSensor):
         self.InvalidateDirtyCache()
         self._last_l1_cache = None
         self._confirm_cache.clear()
+        self._frame_labs = None
         self._active_layout_cache = None
         self._l1_sims_stale = False
         self._ClearSlotReuseCache()
 
     def _ClearSlotReuseCache(self):
+        self.last_fresh_l2_count = 0
         self._slot_l2_cache = {}
         self._slot_count = 0
         self._slot_last_time = None
@@ -281,7 +333,7 @@ class CenterLayoutSensor(VisualSensor):
             handler.OnResize(bbox)
         return handlers
 
-    def _RecognizeCenterSlots(self, bboxes, costs, now):
+    def _RecognizeCenterSlots(self, bboxes, costs, now, cost_readers=None):
         num_bboxes = len(bboxes)
         if self._slot_last_time is not None and now < self._slot_last_time:
             self._ClearSlotReuseCache()
@@ -295,6 +347,7 @@ class CenterLayoutSensor(VisualSensor):
         self._slot_count = num_bboxes
         results = [None] * num_bboxes
         fresh = []
+        confirmed_count = 0
         for i, (bbox, handler) in enumerate(zip(bboxes, handlers)):
             cached = self._slot_l2_cache.get(i) if can_cache else None
             cur_l1 = None if precomputed_l1 is None or precomputed_l1[i] is None else precomputed_l1[i][0]
@@ -302,6 +355,7 @@ class CenterLayoutSensor(VisualSensor):
             confirmed = self._confirm_cache.get((id(self.frame_buffer), self._BoxKey(bbox), size))
             if (confirmed is not None and recognizer is not None
                     and confirmed.card_id not in recognizer.member_clusters):
+                confirmed_count += 1
                 handler._ExtractRegion(self.frame_buffer)
                 handler.quality, handler.details = confirmed.quality, confirmed.details
                 results[i] = (confirmed.card_id, confirmed.distance, confirmed.details)
@@ -316,7 +370,7 @@ class CenterLayoutSensor(VisualSensor):
                         and cur_l1 is not None and cur_l1.shape == last_l1.shape
                         and float(np.dot(cur_l1, last_l1)) >= 0.996
                         and self._ReusableDetails(details)
-                        and 0.0 <= now - timestamp < 0.25):
+                        and 0.0 <= now - timestamp < 1.0):
                     handler._ExtractRegion(self.frame_buffer)
                     handler.quality, handler.details = quality, details
                     results[i] = result
@@ -324,6 +378,7 @@ class CenterLayoutSensor(VisualSensor):
                         self.ctx.observer.OnCardUpdated(handler, self.frame_buffer, result)
                     continue
             fresh.append(i)
+        self.last_fresh_l2_count = len(fresh) + confirmed_count
         if fresh:
             if self._l1_sims_stale and precomputed_l1 is not None and recognizer is not None:
                 # Stable cosine does not guarantee unchanged Top-5 ordering on fresh L2 paths.
@@ -337,6 +392,7 @@ class CenterLayoutSensor(VisualSensor):
             fresh_results = ActionCardHandler.UpdateBatch(
                 [handlers[i] for i in fresh], self.frame_buffer, self.db,
                 observed_costs=[costs[i] for i in fresh],
+                **({"cost_readers": [cost_readers[i] for i in fresh]} if cost_readers is not None else {}),
                 precomputed_l1=None if precomputed_l1 is None else [precomputed_l1[i] for i in fresh])
             for i, result in zip(fresh, fresh_results):
                 results[i] = result
@@ -430,7 +486,20 @@ class CenterLayoutSensor(VisualSensor):
         size = (5, 3) if client_height < 800 else (7, 5)
         self.KERNEL = np.ones(size, np.uint8)
 
-    def DetectCenterCards(self):
+    def _ActionLabs(self, boxes):
+        cached = self._frame_labs
+        if cached is None or cached[0] is not self.frame_buffer:
+            return extract_l1_labs_batch([
+                self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in boxes], "action")
+        labs_by_box = cached[2]
+        missing = [box for box in boxes if self._BoxKey(box) not in labs_by_box]
+        if missing:
+            labs = extract_l1_labs_batch([
+                self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in missing], "action")
+            labs_by_box.update((self._BoxKey(box), lab) for box, lab in zip(missing, labs))
+        return [labs_by_box[self._BoxKey(box)] for box in boxes]
+
+    def DetectCenterCards(self, read_costs=True):
         self._confirm_cache.clear()
         self._last_l1_cache = None
         self._l1_sims_stale = False
@@ -443,10 +512,12 @@ class CenterLayoutSensor(VisualSensor):
                 self.center_crop.top:self.center_crop.bottom, self.center_crop.left:self.center_crop.right]
             self.gray = None
             self.thresh = None
-        if self.CanSkip("center", self.center_art_crop, min_local_points=6):
+        if self.CanSkip("center", self.center_art_crop, min_local_points=6, max_age=0.40):
             self._active_layout_cache = None
+            self._frame_labs = None
             return [], []
-        result = self._DetectCenterCards()
+        result = self._DetectCenterCards(read_costs)
+        self._frame_labs = None
         self.ObserveRegion("center", self.center_art_crop, not result[0])
         if self.ctx.cfg.DEBUG:
             self.bboxes = result[0]
@@ -454,10 +525,10 @@ class CenterLayoutSensor(VisualSensor):
             self.ctx.observer.OnCenterCards(self, result)
         return result
 
-    def _DetectCenterCards(self):
+    def _DetectCenterCards(self, read_costs=True):
         now = self.ctx.clock.PerfCounter()
         if self.ctx.cfg.stable_slot_l2_reuse and self._active_layout_cache is not None:
-            result = self._TryActiveLayout(now)
+            result = self._TryActiveLayout(now, read_costs)
             if result is not None:
                 return result
         self._active_layout_cache = None
@@ -470,8 +541,7 @@ class CenterLayoutSensor(VisualSensor):
             pending = {self._BoxKey(box): box for box in boxes if self._BoxKey(box) not in cache}
             if not pending:
                 return
-            labs = extract_l1_labs_batch([
-                self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in pending.values()])
+            labs = self._ActionLabs(list(pending.values()))
             vectors = vectors_from_labs_batch(labs, action_center_mask(), self._center_mask_idx)
             sims = vectors @ self._center_l1_T
             for key, lab, vector, row in zip(pending, labs, vectors, sims):
@@ -579,12 +649,12 @@ class CenterLayoutSensor(VisualSensor):
             vectors[i], similarities[i] = vector, row
         self._last_l1_cache = (self.frame_buffer, tuple(self._BoxKey(box) for box in boxes),
                                vectors, similarities)
-        costs = [self._ReadCost(box) for box in boxes]
+        costs = [self._ReadCost(box) for box in boxes] if read_costs else None
         if self.ctx.cfg.stable_slot_l2_reuse:
             self._active_layout_cache = (self.frame_buffer.shape[:2], count, boxes, costs,
                                          np.asarray([entry[1] for entry in entries]), similarities,
                                          self._SampleCenterArt(), now)
-        return boxes, costs
+        return boxes, costs if costs is not None else [-1] * len(boxes)
 
     def _SampleCenterArt(self):
         key = (self._BoxKey(self.center_art_crop), self.frame_buffer.shape[:2])
@@ -593,17 +663,16 @@ class CenterLayoutSensor(VisualSensor):
         ys, xs = self._center_art_coords[1]
         return self.frame_buffer[ys, xs, :3].astype(np.int16)
 
-    def _TryActiveLayout(self, now):
+    def _TryActiveLayout(self, now, read_costs=True):
         shape, count, boxes, costs, previous, similarities, snapshot, timestamp = self._active_layout_cache
-        if shape != self.frame_buffer.shape[:2] or not 0.0 <= now - timestamp < 0.25:
+        if shape != self.frame_buffer.shape[:2] or not 0.0 <= now - timestamp < 1.0:
             return None
         if count <= 4:
             difference = np.abs(self._SampleCenterArt() - snapshot)
             if (not difference.size or np.mean(difference) >= self.dirty_gate.threshold
                     or int(np.count_nonzero(np.mean(difference, axis=1) >= self.dirty_gate.local_threshold)) >= 6):
                 return None
-        labs = extract_l1_labs_batch([
-            self.frame_buffer[box.top:box.bottom, box.left:box.right] for box in boxes])
+        labs = self._ActionLabs(boxes)
         current = vectors_from_labs_batch(labs, action_center_mask(), self._center_mask_idx)
         if current.shape != previous.shape or not all(
                 float(np.dot(cur, prev)) >= 0.996 for cur, prev in zip(current, previous)):
@@ -616,7 +685,10 @@ class CenterLayoutSensor(VisualSensor):
         self._last_l1_cache = (self.frame_buffer, tuple(self._BoxKey(box) for box in boxes),
                                vectors, similarities)
         self._l1_sims_stale = True
-        return boxes, costs
+        if read_costs and costs is None:
+            costs = [self._ReadCost(box) for box in boxes]
+            self._active_layout_cache = (shape, count, boxes, costs, previous, similarities, snapshot, timestamp)
+        return boxes, costs if costs is not None else [-1] * len(boxes)
 
     def _ReadCost(self, card_box):
         cx_orb = card_box.left + self.flow_anchor.left
@@ -731,9 +803,10 @@ class CenterLayoutSensor(VisualSensor):
     def Sense(self, frame, t, directive, obs):
         self.Begin(frame, directive)
         if directive.need_center and not (directive.center_respect_board_guard and obs.board_dimmed):
-            boxes, costs = self.DetectCenterCards()
+            boxes, costs = self.DetectCenterCards(read_costs=False)
             obs.center_count = len(boxes)
-            handlers, results = self._RecognizeCenterSlots(boxes, costs, t)
+            readers = [lambda box=box: self._ReadCost(box) for box in boxes]
+            handlers, results = self._RecognizeCenterSlots(boxes, costs, t, cost_readers=readers)
             obs.center_slots = [(int(card), float(dist), handler.quality)
                                 for (card, dist, _), handler in zip(results, handlers)]
             distances = [dist for card, dist, _ in obs.center_slots if card >= 0]
@@ -809,7 +882,7 @@ class DeckFlowSensor(VisualSensor):
         deck_crop = self.op_deck_crop if is_op else self.my_deck_crop
         name = "op_deck" if is_op else "my_deck"
         dependencies = (id(self.card_backs.op_card_back if is_op else self.card_backs.my_card_back), card_back.shape)
-        if self.CanSkip(name, deck_crop, idle=True, dependencies=dependencies):
+        if self.CanSkip(name, deck_crop, idle=True, dependencies=dependencies, max_age=0.40):
             return
         deck_buffer = self.frame_buffer[
             deck_crop.top  : deck_crop.bottom,
@@ -840,13 +913,16 @@ class DeckFlowSensor(VisualSensor):
         return int(max_loc[0]) if found else None
 
     def DirtyRegions(self, directive):
-        return (("my_deck", self.my_deck_crop), ("op_deck", self.op_deck_crop)) if directive.need_deck else ()
+        if not directive.need_deck:
+            return ()
+        regions = (("my_deck", self.my_deck_crop),)
+        return regions + (("op_deck", self.op_deck_crop),) if directive.need_op_deck else regions
 
     def Sense(self, frame, t, directive, obs):
         self.Begin(frame, directive)
         if directive.need_deck:
             obs.my_deck_x = self.DetectDeckPosition(False)
-            obs.op_deck_x = self.DetectDeckPosition(True)
+            obs.op_deck_x = self.DetectDeckPosition(True) if directive.need_op_deck else None
             obs.deck_dst_w = self.deck_dst_size[0]
 
 
@@ -942,3 +1018,41 @@ class DepartureProbeSensor(VisualSensor):
                 del self.center.snapshots[key]
                 self._glide_templates.pop(key, None)
                 self._probe_times.pop(key, None)
+
+
+def prepare_action_batch(frame, t, directive, obs, played, center):
+    recognizer = getattr(center.db, "recognizer", None)
+    if recognizer is None:
+        return
+    eligible = []
+    for sensor in played:
+        sensor.frame_buffer, sensor._directive = frame, directive
+        sensor._precomputed_l1 = None
+        active = getattr(directive, "need_" + sensor.side) or obs.turn_raw == sensor.expected_turn.name
+        if (directive.state_name == "ActionPhase" and active
+                and not sensor.CanSkip("main", sensor.card_handler.crop_box,
+                                       dependencies=(directive.state_name, active))):
+            eligible.append(sensor)
+    if not eligible:
+        center._frame_labs = None
+        return
+    center.frame_buffer, center._directive = frame, directive
+    boxes = []
+    if (directive.need_center and not (directive.center_respect_board_guard and obs.board_dimmed)
+            and not center.CanSkip("center", center.center_art_crop, min_local_points=6, max_age=0.40)):
+        cache = center._active_layout_cache
+        boxes = cache[2] if cache is not None and 0 <= t - cache[-1] < 1.0 else center._sentinel_boxes
+    images = [frame[box.top:box.bottom, box.left:box.right]
+              for box in (sensor.card_handler.crop_box for sensor in eligible)]
+    images.extend(frame[box.top:box.bottom, box.left:box.right] for box in boxes)
+    if not images:
+        center._frame_labs = None
+        return
+    labs = extract_l1_labs_batch(images, "action")
+    center._frame_labs = (frame, t, {center._BoxKey(box): lab for box, lab in zip(boxes, labs[len(eligible):])})
+    if eligible:
+        vectors = vectors_from_labs_batch(labs[:len(eligible)], safe_mask("action", L1_SIZE),
+                                         recognizer.l1_mask_indices["action"])
+        rows = vectors @ recognizer.templates_l1_T["action"]
+        for sensor, vector, row in zip(eligible, vectors, rows):
+            sensor._precomputed_l1 = (frame, t, (vector, row))

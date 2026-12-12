@@ -567,3 +567,151 @@ Empirical 1080p micro-profiling of commit `5530ade` (`!test0` `4.33 ms` mean / `
   - `DirtyGate.Prepare`: **`< 0.08 ms`** (vs `0.443 ms`);
   - `GameOver`: **`< 0.12 ms`** (vs `0.566 ms`);
   - `MatchTurn`: **`< 0.08 ms`** (vs `0.378 ms` amortized / `0.134 ms` cold).
+
+---
+
+## 11. v2.4 (Phase 9) Layer 2 Slot Refactor, Architectural CV Peak/Mean Speedup & 60 FPS Telemetry
+
+### 11.1 Default 60 FPS, Dual-Stream `1% Low FPS` Logging & `test_pipeline` Upgrade
+1. **Default `frame_limit = 60`**:
+   - Update `watcher/config.py:INTERNAL_DEFAULTS["frame_limit"]` from `50` to `60` so default sampling aligns cleanly as an integer multiple of standard 30/60 FPS Genshin Impact rendering. Update affected default-config assertions (e.g., `test_m5_config_events.py`).
+2. **Dual-Stream Synchronized `1% Low FPS` in `PipelineFps` INFO Log (Zero C# UI/Protocol Changes)**:
+   - **Capture intervals (`watcher/engine/mailbox.py`)**:
+     - Preserve `FrameMailbox.ConsumeMetrics() -> (published, dropped)` untouched for all existing tests (`test_triple_buffer.py`, `test_backend_runtime.py`, `test_m5_threading.py`), while clearing any buffered intervals in `ConsumeMetrics()` and `Close()`.
+     - Add `record_intervals=False` parameter to `FrameMailbox.__init__` (defaults `False` so standalone mailbox callers incur zero timer/memory overhead; `CapturePipeline` enables `record_intervals=True`).
+     - In `CommitWriteSlot()`, when `self._record_intervals` is True, sample `now = self._perf_counter()` (defaults to `time.perf_counter`, injected by `CapturePipeline` with `self._ops_perf_counter` so live/replay wall-clock and mocked runtime clock tests stay in one exact timeline!) under `self._cond`; when `self._last_publish_t is not None`, append `now - self._last_publish_t` to `self._publish_dts` (no silent truncation — drained every `fps_interval` so even `LOG_INTERVAL=3600` retains complete tail statistics); update `self._last_publish_t = now`.
+     - Add `ConsumeLiveMetrics() -> (published, dropped, publish_dts)` acquiring `self._cond` **once** (preserving `test_backend_runtime.py` `mailbox_lock.Count() == 3` budget!). Also expose `SetIntervalRecording(enabled)` (called on `pause` → `False` and `start`/`resume` → `True`, suspending interval accumulation during live pause so `_publish_dts` cannot grow unboundedly when capture continues while paused) and `ResetPublishTiming()` (clearing `_last_publish_t = None`, `_publish_dts.clear()`, and discarding stale pre-resume `_published_count`/`_dropped_count` at epoch boundaries).
+   - **Logic wall intervals & pure compute latency (`watcher/engine/frame_manager.py`)**:
+     - Accept optional `wall_perf_counter` (set by `CapturePipeline` to `self._ops_perf_counter` via `SetLiveFpsHooks`).
+     - When live hooks are attached (`self._on_live_fps_window is not None`), bracket `OnFrameArrived` (up through `EmitEvents`, excluding `EmitFpsIfDue` overhead) with `t_start = wall_perf_counter()` and `t_end = wall_perf_counter()`: record `compute_ms = (t_end - t_start) * 1000.0` in `self._logic_compute_ms`, and when `self._last_logic_wall_t is not None`, record `t_end - self._last_logic_wall_t` in `self._logic_dts`; update `self._last_logic_wall_t = t_end`.
+     - Provide `FrameManager.ResetLiveWallTiming()` clearing `self._last_logic_wall_t = None`, `self._logic_dts.clear()`, `self._logic_compute_ms.clear()`, `self.frame_count = 0`, and re-anchoring `self.prev_log_time = self.ctx.clock.PerfCounter()`.
+     - In `EmitFpsIfDue()`: keep existing `ctx.clock`-based `EGameEvent.LogFps` emission 100% unchanged (`fps`, `capture_fps`, `dropped` — zero C# changes!), accept either 2-tuple `(published, dropped)` or 3-tuple `(published, dropped, publish_dts)` from `self._live_metrics_provider()`, drain `logic_dts` and `logic_compute_ms`, and invoke `self._on_live_fps_window(elapsed, processed_frames, published, dropped, publish_dts, logic_dts, logic_compute_ms)` (keeping 4-arg fallback if a custom test hook accepts 4 args).
+     - `SetLiveFpsHooks` preserves standalone frame emission. When a completion callback is present, `SessionController._ProcessFrame` sets `_defer_fps_emit` only around `OnFrameArrived` and restores it in `finally`, so pipeline completion emits under the existing session lock while direct frame calls still emit normally. If the state version changed during recognition, `_OnPacketCompletedLocked` resets the timing epoch before any emission, discards crossing-frame statistics, and updates stall tracking. `_OnIdle` also reconciles the epoch before emission.
+   - **Unified Wall-Clock `PipelineFps` Aggregation (`watcher/main.py`)**:
+     - Wire `fm.SetLiveFpsHooks(self.mailbox.ConsumeLiveMetrics, self._OnLiveFpsWindow, wall_perf_counter=self._ops_perf_counter)` (and pass `record_intervals=True, perf_counter=self._ops_perf_counter` to `FrameMailbox`).
+     - **Consistent Clock Domain**: Track `PipelineFps`'s own wall-clock window duration `wall_elapsed = wall_now - self._wall_window_start` using `self._ops_perf_counter()` (real `time.perf_counter` during `VirtualClock` fast-forward, `ctx.clock.PerfCounter` in live/mocked tests), so `capture_fps`, `capture_low_1pct_fps`, `logic_fps`, and `logic_low_1pct_fps` ALWAYS share one consistent wall-clock timeline (never mixing media-time elapsed with wall-time intervals!).
+     - **Synchronized Pre-Admission Pause/Resume Timing Epoch Reset**: Track a dedicated `CapturePipeline._timing_epoch_version` separate from stall bookkeeping (`_ResetStall` MUST NEVER modify `_timing_epoch_version`!). Inside `SessionController._ProcessFrame`'s existing `with self.lock:` admission block (zero extra steady-state lock acquisitions, preserving `session_lock.Count() == 2`!), read `admitted_version = self.state_version` and invoke an optional `on_admitted(admitted_version)` hook BEFORE `self.frame_manager.OnFrameArrived(frame)` (and reconcile the same version inside `_OnIdle()` before `EmitFpsIfDue()`). Whenever `admitted_version != self._timing_epoch_version`: atomically discard prior-epoch mailbox counters & intervals (`self.mailbox.ResetPublishTiming()`), reset `fm.ResetLiveWallTiming()`, reset `CapturePipeline` partial `PipelineFps` accumulators (`_wall_window_start = wall_now`, `_sum_processed = _sum_published = _sum_dropped = 0`, interval lists cleared), and update `_timing_epoch_version = admitted_version`. Live `pause` also calls `self.mailbox.SetIntervalRecording(False)` and `start`/`resume` re-enables `SetIntervalRecording(True)`. This guarantees paused duration, paused publications, and partial pre-pause counts never leak into the resumed epoch or grow memory during live pause.
+     - Compute on `wall_elapsed >= self._log_interval` (or `self._sum_elapsed >= self._log_interval` when driven in single-step mocked live tests where `wall_now == ctx.clock.PerfCounter()`):
+       - `capture_fps = round(sum_published / wall_elapsed, 2)`
+       - `logic_fps = round(sum_processed / wall_elapsed, 2)`
+       - `_low_1pct_fps(dts, avg_fps)`: if `not dts` or `avg_fps <= 0` → `0.0`; else sort `dts` descending; `k = max(1, math.ceil(len(dts) * 0.01))`; `worst_mean = sum(dts[:k]) / k`; `raw = (1.0 / worst_mean) if worst_mean > 0 else 0.0`; return `round(min(avg_fps, raw), 2)` (guaranteeing `0 <= low_1pct_fps <= fps`, noting that short count-based `fps` windows can occasionally quantize slightly above nominal `frame_limit`).
+       - `logic_p99_ms`: linear-interpolated 99th percentile of `logic_compute_ms` (`round(..., 2)` or `0.0`).
+       - `logic_max_ms`: `round(max(logic_compute_ms), 2)` (or `0.0`).
+     - Emit single `LogInfo` with exact explicit-unit keys: `info="PipelineFps"`, `capture_fps`, `capture_low_1pct_fps`, `logic_fps`, `logic_low_1pct_fps`, `logic_p99_ms`, `logic_max_ms`, `dropped`.
+3. **`test_pipeline` Upgrade (`checks.py` + `templates/viewer.html`)**:
+   - `checks.py:timing_stats(samples)`: add `low_1pct_ms = sum(values[-k1:]) / k1` (`k1 = max(1, math.ceil(count * 0.01))`) and `low_1pct_fps = 1000.0 / low_1pct_ms` (`None` when empty/zero; offline reciprocal compute capacity distinct from live wall throughput).
+   - `checks.py:perf_compare(base, target)`: add `"low_1pct_ms"` (`delta_ms`, `delta_pct`) and `"low_1pct_fps"` (`delta_fps`, `delta_pct`).
+   - `templates/viewer.html`: add `BUDGET_60_MS = 16.67`, extend `overPct()` to read `b.over_16_67ms_pct`, add `16.7ms (60fps)` dashed reference line in `drawLatencyCanvas()`, add `1% Low FPS` (`low_1pct_fps`) and `<60fps %` (`over_16_67ms_pct`) columns + sorting/styling in `renderPerfTable()`, and include `1% Low FPS` in `renderPerfHorizontalChart()` tooltips.
+
+### 11.2 Layer 2 Slot-Based State Machine Refactor (`trackers/` + `substates/`, Zero `cv2`)
+Refactor `watcher/logic/` into a clean core skeleton + pluggable `LogicTracker` / `SubstateBase` slots with **no internal compatibility shims** (delete `watcher/logic/card_flow.py` directly):
+
+```text
+watcher/logic/
+├── __init__.py               # Exports EGameState, GameStateMachine, GameLogicEngine,
+│                             # observation contracts, LogicTracker, SubstateBase, StepContext
+├── base.py                   # Minimal StepContext, LogicTracker, SubstateBase (~45 lines)
+├── observation.py            # Pixel-free FrameObservation / SensorDirective / EmittedEvent
+├── stream_filter.py          # StreamFilter & profiles
+├── tape.py                   # JSONL observation tape writer/reader/replayer
+├── state_machine.py          # ~180-220 line core skeleton (3 core states + slot dispatch)
+├── trackers/
+│   ├── __init__.py
+│   ├── card_select.py        # CardSelectHelper (shared by StartingHandTracker & NatureWisdomSubstate)
+│   ├── characters.py         # CharactersTracker (CharVS + CharInGame fallback, all states)
+│   ├── starting_hand.py      # StartingHandTracker (StartingHand 5-slot + A4 all--1 skip)
+│   ├── played.py             # PlayedCardsTracker (MyPlayed + OpPlayed, leading/trailing handover)
+│   ├── card_flow.py          # DeckBurst, CardFlowLogic, CardFlowTracker (4-class center physics)
+│   └── tuning.py             # TuningTracker (self-POV + observer tuning, A2 1.80s, B6 DiceCount)
+└── substates/
+    ├── __init__.py
+    └── nature_wisdom.py      # NatureWisdomSubstate (Draw -> Count -> Select, A1 long-think, 4-way exit)
+```
+
+#### Slot Protocols, Exact Dispatch Order & Lifecycle Contracts (`logic/base.py`)
+- **`StepContext`**: dataclass `(machine, obs, raw_turn, directive, resolve_preview=None, signals=field(default_factory=dict))`.
+- **`LogicTracker`**: lightweight base class with `name: str`, `active_states: tuple[str, ...] | None = None`, and methods:
+  - `Reset(scope="match", directive=None)` (`scope` in `"match" | "resize" | "rollback" | "pause" | "observer"`), allowing trackers like `TuningTracker` to stamp `directive.clear_tuning_state = True` directly when reset!
+  - `OnStateChange(old_state, new_state, directive)` (e.g., `StartingHandTracker` flushes/resets on `StartingHand -> ActionPhase`).
+  - `Step(ctx)`
+  - `FillDirective(machine, directive)`
+- **`SubstateBase`**: lightweight base class with `name: str`, `paused_trackers: tuple[str, ...] = ()`, and methods:
+  - `ShouldEnter(ctx) -> bool`
+  - `OnEnter(ctx)`
+  - `Step(ctx) -> bool` (returns `True` when requesting exit back to `"ActionPhase"`; sets `self.forced_exit = True` when watchdog/forced exit must suppress `Flush()`)
+  - `OnExit(machine, directive, forced=False)` (MUST NEVER call normal selection `Flush()` when `forced=True`!)
+  - `Reset(scope="match", directive=None)`
+  - `FillDirective(machine, directive)`
+- **Exact Tick Dispatch Order (100% Behavioral Parity)**:
+  1. Clock update → if `obs.t < self._prev_t`: `_Rollback(directive)` (if `self._active_substate is not None`, skeleton forces `self._ExitSubstate(directive, forced=True)` back to `"ActionPhase"` before resetting trackers/substates with `scope="rollback"`; inactive `CardSelectHelper` instances preserve recorded `cards`/`prev_counts` on `scope="rollback"` while resetting only their `StreamFilter`s; `TestNatureAndWisdomClockRollbackRebasesWatchdog` is explicitly updated to assert this safer forced-exit rollback contract).
+  2. Resize check (`obs.resized`) → `Resize(directive)` calling `Reset("resize", directive)` on trackers/substates.
+  3. Global lifecycle (`GameStart` → `StartNewGame()` + force-exit any active substate + transition to `"StartingHand"` and return; `observer_bar_detected` 2-hit auto-latch → `Reset("observer", directive)`; `Turn` / `Round` / `History` updates; `GameOver` → emit `GameOver` + force-exit any active substate + transition to `"GameNotStarted"` and return).
+  4. Always-on global trackers (`CharactersTracker`, `active_states=None`).
+  5. Phase dispatch:
+     - `GameNotStarted`: mid-match join check → transition to `"ActionPhase"` (skipping `ActionPhase` trackers on the transition tick).
+     - `StartingHand`: run `StartingHandTracker.Step(ctx)` → exit check → `_Transition("ActionPhase", directive)` (triggers `StartingHandTracker.OnStateChange`).
+     - `ActionPhase` (no active substate): run active trackers in exact order **`PlayedCardsTracker` → `CardFlowTracker` → `TuningTracker`**:
+       - `PlayedCardsTracker.Step(ctx)` publishes `ctx.signals["my_played"] = my_signal`, `ctx.signals["op_played"] = op_signal`, and `ctx.signals["op_played_owned"] = self.IsOpOwned(obs.op_played[0])` (trailing candidate, pending card, or post-emit cooldown hold) so `TuningTracker` reads observer exclusion cleanly without private cross-tracker access.
+       - After all `ActionPhase` trackers run, check `for substate in self._substates: if substate.ShouldEnter(ctx): self._EnterSubstate(substate, ctx); break` — **do NOT step the newly entered substate on the entry tick** (exact current behavior!).
+       - `_EnterSubstate(substate, ctx)`: calls `tracker.Reset("pause", ctx.directive)` on every tracker in `substate.paused_trackers` (`TuningTracker` clears tuning state + stamps `clear_tuning_state = True`; `PlayedCardsTracker` and `CardFlowTracker` treat `"pause"` as a **no-op** so `Played` cooldown/ownership and `CardFlow` pending `signal_queue`/evidence are preserved across substate suspension — preventing duplicate plays on quick exit and lost `MyCreateHand`/`MyDiscard` episodes — while custom trackers remain free to define their own `"pause"` reset!), sets `self._active_substate = substate`, `self.state_name = substate.name`, increments `reset_epoch`, sets `directive.dirty_invalidate = True`, and calls `substate.OnEnter(ctx)`.
+     - Active Substate (`self._active_substate is not None`): trackers in `paused_trackers` are skipped; run `done = self._active_substate.Step(ctx)`. If `done`: call `self._ExitSubstate(directive, forced=bool(getattr(self._active_substate, "forced_exit", False)))` returning to `"ActionPhase"`.
+- **Idempotent `_Directive(d)` Ownership Contract**:
+  - Preserve any one-shot command fields already set on `d` (`dirty_invalidate`, `clear_card_backs`, `clear_tuning_state`, `freeze_dice_*`, `eval_dice_change_token`, `clear_dice_baseline`, `invalidate_preview_before_t`).
+  - Reset ALL derived continuous fields fresh on every `_Directive(d)` call (`need_game_over`, `need_game_phase`, `need_round`, `need_turn`, `need_card_back`, `need_my_played`, `need_op_played`, `need_center`, `center_respect_board_guard`, `need_deck`, `char_mode`, `unknown_char_slots`, `need_observer_bar`, `need_tuning_ring`, `need_observer_dice_ring`, `need_tuning_chevron`, `tuning_active`, `active_center_snapshot_id`, `center_best_dists`, `center_best_snapshot_ids`, `departure_probes`, `idle_flags`).
+  - Populate core flags (`reset_epoch`, `state_name`, `need_game_over`, `need_round`, `need_turn`, `need_card_back`, `card_back_*`, `history_*`, `need_observer_bar`, core `idle_flags` for `game_start`, `game_over`, `round`, `turn`, `history`).
+  - Dispatch `tracker.FillDirective(self, d)` ONLY for trackers where `(tracker.active_states is None or self.state_name in tracker.active_states)` AND `tracker.name not in paused`.
+  - Finally, if `self._active_substate is not None`, call `self._active_substate.FillDirective(self, d)` giving the active substate sole authoritative ownership of `need_game_phase`, `need_center`, `center_respect_board_guard`, `idle_flags["game_phase"]`, and `idle_flags["center"]` (computed from the active Draw/Count/Select filter!). Calling `_Directive(d)` twice (post-`Step` and pre-`Sense`) is 100% idempotent with zero duplicate probes or consumed commands.
+- **Registration & Zero Cross-Subpackage `from ..` Imports**:
+  - `GameStateMachine.RegisterTracker(tracker)`, `RegisterSubstate(substate)`, and `EnterSubstate(name)` enable clean plugin mounting and direct substate unit testing with zero edits to `state_machine.py`. In `FrameManager.state`, map known `EGameState` names directly (`EGameState[name]`) and fall back to `EGameState.ActionPhase` for custom extension substates (while exposing the exact registered `state_name`) so `FrameManager` and pipeline runners never raise `KeyError`.
+  - Standardize all remaining cross-subpackage `from ..xxx` imports in non-test `watcher/` files (`capture/{base,bit_blt,windows_capture}.py`, `db/runtime.py`, `engine/frame_manager.py`, `protocol/mailer.py`, and mixed subpackage imports in `main.py`) to `from watcher.xxx`, keeping single-dot `.xxx` strictly for same-subpackage siblings. Enforce zero `from ..` imports in non-test `watcher/` via AST check in `test_v23_architecture.py`.
+
+### 11.3 Fix `score_l2_batch` Spike Regression & `VisualSensorPipeline` Architectural CV Speedup
+Reused-slot 60fps micro-profiling of `!test0.mp4` (`1,800` frames on `c532d6e`: `CenterLayoutSensor 1.642 ms` mean / `37.66 ms` peak, `RoundTurnSensor 0.327 ms`, `DeckFlowSensor 0.217 ms`, `DirtyGate.Prepare 0.160 ms`, `CharacterSensor 28.77 ms` peak, `PlayedCardSensor 12.33 ms` peak, `DepartureProbeSensor 10.58 ms` peak, `TuningDiceSensor 0.015 ms` already ultra-fast!) pinpoints 5 zero-drift optimizations:
+
+1. **`cv/recognition.py:score_l2_batch` Hybrid Alignment + Shift-Invariant Centering & Float64 Near-Tie Resolution (`1.39x–4.05x` faster at K=1..5)**:
+   - In `_align_l2`, center `search_l` by its scalar mean before squaring (`search_l_c = search_l - float(search_l.mean())`) prior to `cv2.matchTemplate(search_l_c, ...)` and `cv2.matchTemplate(search_l_c * search_l_c, ...)`. When more than one shift falls within `1e-4` of `best_score` (`np.count_nonzero(scores >= best_score - 1e-4) > 1`, triggering on ~0% of normal cards and only on numerical near-ties), evaluate ONLY those tied shifts in exact float64 with deterministic row-major tie-breaking so bright low-contrast near-ties match a direct float64 reference to `<= 1e-5` with zero overhead on normal frames.
+   - In `score_l2_batch`, remove the 648 KB `windows = search_l.ravel()[p.shift_rows]` gather + dense `windows @ tpl_mat.T` GEMM (and unused `_shift_rows`, `_shift_rows_for_mask`, `PreparedTemplate.shift_rows`, `align_vec`). Align each candidate via `_align_l2()` (C++ `cv2.matchTemplate` reusing `alignment_cache[id(p.align_mask)]` `(search_l_c, norms)` across shared masks), then retain reused `search_planes`, `blocks_by_offset[rx, ry]`, `p.StatisticsFlat(dx, dy)`, and `einsum` block scoring.
+   - Update `test_v23_architecture.py` white-box tests to assert Hybrid `alignment_cache` / `search_planes` / `StatisticsFlat` reuse and verify offsets + scores (`<= 1e-5`) against BOTH `score_l2` and a float64 alignment reference across all kinds, custom/scaled masks, shifts, and bright low-contrast near-ties.
+2. **Lazy `_ReadCost` on Live `CenterLayoutSensor.Sense()` (saves `0.10–0.15 ms/frame` mean + `~1.9 ms` on 6-card peaks, zero accuracy drift)**:
+   - Thread optional `cost_readers=None` through `ActionCardHandler.UpdateBatch` → `CardDatabase.RecognizeCards` (`db/runtime.py`) → `CardRecognizer.RecognizeBatch` → `CardRecognizer._Recognize`.
+   - Inside `_Recognize`, invoke `cost_readers[index]()` lazily ONLY when `observed_cost is None` AND the confusable `cluster` tie-break (`ranked[0]["final"] - ranked[1]["final"] < 0.015`) is actually reached, memoizing per slot so a `scale=1.20` retry never calls `_ReadCost` twice, and preserving negative-cost (`< 0 -> None`) normalization.
+   - Keep `CenterLayoutSensor.DetectCenterCards(read_costs=True)` default 100% intact for Stage 1A (`pipeline/backend.py`) and existing tests. In live `CenterLayoutSensor.Sense()`, call `DetectCenterCards(read_costs=False)` (returning numeric `[-1] * len(boxes)` placeholders so `observer.OnCenterCards` `int(cost)` stays 100% safe!) and bind per-slot lazy readers `lambda box=box: self._ReadCost(box)` into `_RecognizeCenterSlots`. In `_active_layout_cache`, store `costs=None` when unread (distinct from actual `-1` readings) so a subsequent eager `DetectCenterCards(read_costs=True)` cache hit within 250 ms materializes real costs instead of returning unread placeholders!
+3. **Same-Frame Cross-Sensor Action L1 Batching in `VisualSensorPipeline`**:
+   - After `BoardGuard` & `RoundTurn`, gather all eligible, non-`DirtyGate`-skipped `kind="action"` crops on the current frame across `my_played`, `op_played`, and `center` sentinels (when `center` will run a fresh sentinel scan rather than `_TryActiveLayout` cache) into **one** `extract_l1_labs_batch(crops, "action")` call (`np.concatenate` + single `cv2.cvtColor(BGR2LAB)`), then compute batched `1044d` vectors + SGEMM for `my_played`/`op_played` (handing precomputed L1 straight into `PlayedCardSensor`) and batched `864d` vectors + SGEMM for `center` sentinels (seeding `CenterLayoutSensor._DetectCenterCards()`'s initial `cache`).
+   - Preserve exact mask separation (`1044d` vs `864d`), `ctx.observer` hooks (`OnTaskFrame`, `OnCardUpdated`, `OnCenterCards`), and standalone unit-test fallback when sensors are invoked outside `VisualSensorPipeline.Sense()`.
+4. **Zero-Drift `Tuning` / `DirtyGate` / `Deck` / `Round` Refinements**:
+   - **Decouple `BoardGuard` from `need_tuning_chevron`**: Add `tuning_active: bool = False` on `SensorDirective` (set by `TuningTracker.FillDirective` when `action and not is_observer and turn == ETurn.My`), read `directive.tuning_active and self.is_dimmed` in `BoardGuard.Sense`, and set `need_tuning_chevron = d.need_tuning_ring and not self.in_tuning and not self._play_invalidated_dim` so chevron `matchTemplate` stops once tuning is already active or play-invalidated (preserving exact `cvtColor` → `MatchTuningChevron`, zero chevron `DirtyGate` skip risk, and exact `(144, 96, 3)` preview resize with ZERO CV drift — `TuningDiceSensor` already runs in `0.015 ms/frame` on reused slots!).
+   - **`VisualSensor.CanSkip(..., max_age=None)` & `DirtyGate.Prepare` Optimization**: Forward `max_age` through `VisualSensor.CanSkip`. Keep `min_local_points=1` on `DeckFlowSensor` and `RoundTurnSensor` (preserving 100% localized onset protection in `TestSubtleDeckAnimationCannotHideInsideCompactRegionMean` and low-gamma `Round` recall!), using `max_age=0.40` on `DeckFlowSensor` and `RoundTurnSensor` (preserving exact-byte `np.array_equal` in `DetectTurn` for zero turn threshold-cliff drift!). Streamline `DirtyGate.Prepare` contiguous 1D flat gather (avoiding copying the 4th alpha channel and redundant per-frame `regions_key` list-of-tuples construction) while keeping exact stride-safe fallback for non-contiguous WeMeet views and identical numeric MAD/local_count outputs.
+5. **Time-Bounded & Frame-Bounded Frame-Level Peak Shedding (`VisualSensorPipeline`)**:
+   - Partition execution into primary active-gameplay sensors (`BoardGuard`, `RoundTurn`, `CardBack`, `GamePhase`, batched Action L1 + `MyPlayed`/`OpPlayed`/`Center`, `Deck`, `Departure`, `Tuning`, and `CharacterSensor` when `char_mode == "vs"`) followed by sheddable low-frequency background pollers (`GameStart`, `GameOver`, `ReplayBar`, and `CharacterSensor` when `char_mode == "ingame"`).
+   - Set `heavy_frame = (len(obs.char_vs) >= 2 or (obs.center_count >= 2 and self.center.last_fresh_l2_count >= 2) or bool(obs.departure_probes))`.
+   - Decide deferral **BEFORE** calling a sheddable sensor's `Sense()` (so `Due()` timers are NEVER mutated/consumed on deferred frames!). Track `self._last_poller_t` (timestamp of the most recent frame where low-frequency pollers actually executed). Defer ONLY when `heavy_frame` is True AND the sensor is idle (`directive.idle_flags.get(idle_key, True)` is True, or `CharInGame`) AND `self._shed_streak < 2` AND `self._last_poller_t is not None` AND `0 <= t - self._last_poller_t` AND `(t - self._last_poller_t) + frame_dt <= 0.08`, where `frame_dt` is the last nonnegative frame interval (zero on first frame/rollback). This projects the next poll gap: up to two skipped frames at 60 FPS, one at 30 FPS, and none at 15 FPS or below, preserving six-slot character fallback confirmation. Whenever low-frequency pollers execute, update `self._last_poller_t = t` and reset `self._shed_streak = 0`; reset both on `Reset()`. Prepare `DirtyGate` cleanly for the sensors executing in the pass.
+
+### 11.4 Verification & Multi-Generation Performance Targets
+- **Correctness Zero-Regression Gate**:
+  - `cicd/scripts/verify.ps1 -Suite fast` (Debug/Release x64 MSBuild, C# xUnit, Main/OB `--smoke-resources`, all Python suites including zero-`cv2` `test_logic_engine_pure.py`, `test_v23_architecture.py`, new tracker/substate extensibility tests, new `PipelineFps` & `frame_limit=60` tests, Stage 1A **157 PASS / 0 FAIL**).
+  - `cicd/tests/test_packaging.py`, `test_database_builder.py`, `test_pipeline.py`, `test_remote_media.py`, `run_pipeline.py validate --all` (180/180), `test_logic_pipeline_v2.py --replay`.
+  - **All 14 real PC videos (60fps clips at FULL native 60fps, 30fps clips at native 30fps)**: zero event regressions, `!test0–3` 1×/2× exact parity, `2024-06-28` 2K 5/5 rapid tuning, 3/3 replay observer latch & 2/2 observer tuning, `BV19bCgzLEbo` 652s 1/1 tuning 0 FP, `clip_spectator` 0 `[-1]*5`, 7/7 zero-`cv2` JSONL tapes exact.
+- **Uninstrumented Bare-Metal Pure-Python Performance Targets (Full Native FPS, Reused Frame Buffer Matching Production `FrameMailbox`)**:
+  - `!test0` (1080p 60fps full 4,754 frames): mean **`<= 1.6–1.8 ms/frame`** (`>= 2.0×` faster vs `f830f877` `3.52 ms`, `>= 3.1×` vs `v1.3.14` `5.50 ms`), offline **`1% Low FPS >= 75 FPS`**, multi-card peaks strictly below `v2.2`.
+  - `2024-06-28` (2K 12,522 frames): mean **`<= 1.8 ms/frame`** (`>= 4.3×` vs `v1.3.14` `7.71 ms`), offline **`1% Low FPS >= 60 FPS`**.
+- **Interactive Multi-Gen Acceptance HTML (`agent/temp/`)**:
+  - Y-axis in **milliseconds (ms, lower is better)** with `16.67 ms (60 FPS)` and `33.33 ms (30 FPS)` horizontal reference lines, apples-to-apples bare overlay of **`v1.3.14` (read-only `git archive` from `develop`) vs `f830f877` (v2.1) vs `5530ade` (v2.2) vs Final**, full `Mean ms / P95 / P99 / Max / Mean FPS / 1% Low FPS` tables, `trackers/substates` architecture diagram, and Astra review disposition ledger.
+
+
+### 11.5 Surgical cache follow-up (2026-12-12)
+
+- Keep compiled DirtyGate plans in a FIFO-bounded 64-entry cache keyed by frame shape and the ordered negative-region keys/geometries. Full invalidation clears the cache; owner invalidation retains reusable geometry plans. Snapshots are current, independent of compiled plans, and the non-contiguous gather path remains unchanged.
+- Reuse the directive returned by `Step()` until its external-state signature changes or a facade operation marks it dirty. The signature covers state, round, turn, observer mode, both card-back readiness flags, reset epoch, and game-start status. Direct logic-field mutation and facade setters remain supported.
+- Scope one alignment cache to each image within `RecognizeBatch`, including its extracted search image and search planes. The scale-1.20 retry shares that cache; prepared-mask identity continues to separate scale-specific alignment entries.
+- Played positive L2 reuse requires supplied same-frame L1, enabled `stable_slot_l2_reuse`, a non-cluster positive result, L2 >= 0.78, margin >= 0.10, the same crop, cosine >= 0.996, and age in [0, 1.0). Cache hits preserve quality/details and observer callbacks. Reset/resize clear the cache; standalone recognition retains its normal path.
+- Center's L1-verified slot/layout lifetime is [0, 1.0), with unchanged per-frame cosine and small-layout art checks. Center negative DirtyGate freshness is bounded by 0.40 seconds, including batch preparation.
+- `EGameState` is defined in `logic/base.py` and re-exported by both existing import surfaces. Match reset and global/state tracker dispatch share their implementations. The later final polish below brings the core to 220 lines.
+
+
+### 11.6 Final polling and negative-cache polish
+
+- `SensorDirective.need_op_deck` defaults/resets to false. CardFlow enables it while its count filter is non-idle, an active episode exists, or a pending episode remains. DeckFlow always senses the local deck when `need_deck` is true, but includes/senses the opponent ROI only when both flags are true.
+- Round sensing uses `Due("round", t, 0.10, 0.011, idle)` (10 Hz idle) before the unchanged 0.40-second DirtyGate check. GameOver uses `Due("poll", t, 0.15, 0.033, idle)` (6.7 Hz idle). Non-idle candidates bypass the timers immediately; standalone round detection remains unchanged.
+- Played L1-verified reuse also accepts clear negative results (`card_id < 0`, reason `l2_gate`, L2 < 0.62) for less than 0.25 seconds. Positive guards and one-second TTL remain unchanged. Both paths retain geometry/cosine checks, DirtyGate observation, and observer callbacks.
+- The state-machine core is 220 lines. `StartNewGame(clear_backs=True, directive=None)` accepts the current tick's directive during GameStart and mid-match join, ensuring forced-exit one-shot flags reach the current output. `_Directive` stores the rebuilt directive so all Step return paths share the same finalization.

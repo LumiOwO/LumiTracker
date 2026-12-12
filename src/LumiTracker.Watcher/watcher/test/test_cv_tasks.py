@@ -92,7 +92,7 @@ class CvTaskTests(unittest.TestCase):
         manager = FrameManager(ctx=ctx)
         manager.Resize(640, 360)
         # Ownership fixtures use long candidates independently of production profiles.
-        for task in (manager.logic.my_played, manager.logic.op_played):
+        for task in (manager.logic.trackers["Played"].my_played, manager.logic.trackers["Played"].op_played):
             task.filter.confirm_time = 0.40
             task.filter.leave_time = 0.25
             task.filter.window_time = 1.0
@@ -115,7 +115,7 @@ class CvTaskTests(unittest.TestCase):
     def TestLeadingConfirmedPlayWaitsForTurnAndEmitsOnce(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        task = manager.logic.my_played
+        task = manager.logic.trackers["Played"].my_played
         for tick in range(21):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         self.assertEqual(self.Plays(), [])
@@ -129,7 +129,7 @@ class CvTaskTests(unittest.TestCase):
     def TestLeadingBufferExpiresAndNeverCrossesSides(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        my_task, op_task = manager.logic.my_played, manager.logic.op_played
+        my_task, op_task = manager.logic.trackers["Played"].my_played, manager.logic.trackers["Played"].op_played
         for tick in range(21):
             self.PlayTick(manager, my_task, tick / 50, 3, ETurn.My)
         self.PlayTick(manager, my_task, 1.1, -1)
@@ -142,7 +142,7 @@ class CvTaskTests(unittest.TestCase):
     def TestLeadingBufferGapWithinTtlDoesNotEmitTheSamePlayTwice(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        task = manager.logic.my_played
+        task = manager.logic.trackers["Played"].my_played
         for tick in range(21):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         for tick in range(21, 36):
@@ -158,7 +158,7 @@ class CvTaskTests(unittest.TestCase):
     def TestLeadingFlushRetainsDistinctCandidateEvidence(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        task = manager.logic.my_played
+        task = manager.logic.trackers["Played"].my_played
         for tick in range(21):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         for tick in range(21, 36):
@@ -179,7 +179,7 @@ class CvTaskTests(unittest.TestCase):
             with self.subTest(replacement=replacement):
                 manager = self.MakeManager()
                 manager.SetTurn(ETurn.My)
-                task = manager.logic.my_played
+                task = manager.logic.trackers["Played"].my_played
                 for tick in range(13):
                     self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
                 manager.ctx.clock.AdvanceTo(0.26)
@@ -194,7 +194,7 @@ class CvTaskTests(unittest.TestCase):
         manager.SetTurn(ETurn.My)
         manager.ctx.clock.AdvanceTo(10.0)
         manager.SetTurn(ETurn.Op)
-        task = manager.logic.my_played
+        task = manager.logic.trackers["Played"].my_played
         for tick in range(16):
             self.PlayTick(manager, task, 10.0 + tick / 50, 3, ETurn.My)
         for tick in range(16, 21):
@@ -209,7 +209,7 @@ class CvTaskTests(unittest.TestCase):
     def TestOwnedTrailingCandidateCompletesAcrossRawTurnBounce(self):
         manager = self.MakeManager(gating=False)
         manager.SetTurn(ETurn.My)
-        task = manager.logic.my_played
+        task = manager.logic.trackers["Played"].my_played
         for tick in range(13):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         manager.ctx.clock.AdvanceTo(0.26)
@@ -225,7 +225,7 @@ class CvTaskTests(unittest.TestCase):
     def TestNewLeadingCardDoesNotInheritTrailingOwnership(self):
         manager = self.MakeManager(gating=False)
         manager.SetTurn(ETurn.My)
-        task = manager.logic.my_played
+        task = manager.logic.trackers["Played"].my_played
         for tick in range(13):
             self.PlayTick(manager, task, tick / 50, 3, ETurn.My)
         manager.ctx.clock.AdvanceTo(0.26)
@@ -242,7 +242,7 @@ class CvTaskTests(unittest.TestCase):
     def TestIneligibleSideDoesNotRunRecognitionOrStartCandidate(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        task = manager.logic.my_played
+        task = manager.logic.trackers["Played"].my_played
         sensor = manager.sensors.my_played if task.expected_turn == ETurn.My else manager.sensors.op_played
         sensor.SetFrameBuffer(self.frame)
         with patch.object(sensor.card_handler, "Update") as update:
@@ -255,7 +255,7 @@ class CvTaskTests(unittest.TestCase):
             with self.subTest(gating=gating):
                 manager = self.MakeManager(gating)
                 manager.SetTurn(ETurn.Op)
-                task = manager.logic.my_played
+                task = manager.logic.trackers["Played"].my_played
                 for tick in range(40):
                     card = 1 + tick % 2 if tick < 20 else 3
                     self.PlayTick(manager, task, tick / 50, card, ETurn.My)
@@ -278,7 +278,7 @@ class CvTaskTests(unittest.TestCase):
             with self.subTest(side=name):
                 manager = self.MakeManager()
                 manager.SetTurn(own_turn)
-                task = getattr(manager.logic, "my_played" if name == "MyPlayed" else "op_played")
+                task = getattr(manager.logic.trackers["Played"], "my_played" if name == "MyPlayed" else "op_played")
                 for tick in range(17):
                     self.PlayTick(manager, task, tick / 50, 3, own_turn)
                 self.PlayTick(manager, task, 0.34, 4, own_turn)
@@ -296,7 +296,7 @@ class CvTaskTests(unittest.TestCase):
     def TestPositiveCardAlwaysReevaluatesLocalPatchOutsideSampleGrid(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.My)
-        task = manager.logic.my_played
+        task = manager.logic.trackers["Played"].my_played
         sensor = manager.sensors.my_played if task.expected_turn == ETurn.My else manager.sensors.op_played
         sensor.SetFrameBuffer(self.frame)
         sensor.card_handler.quality = 1.0
@@ -313,7 +313,7 @@ class CvTaskTests(unittest.TestCase):
         for gating in (False, True):
             manager = self.MakeManager(gating)
             manager.SetTurn(ETurn.My)
-            task = manager.logic.my_played
+            task = manager.logic.trackers["Played"].my_played
             sensor = manager.sensors.my_played
             sensor.card_handler.quality = 1.0
             def detect(*args):
@@ -355,7 +355,7 @@ class CvTaskTests(unittest.TestCase):
         self.assertEqual(len(calls), 18)
         self.assertTrue(all(len(boxes) == 2 for boxes in calls))
         self.assertNotEqual(calls[0][0], calls[0][1])
-        self.assertEqual(manager.logic.characters, list(range(6)))
+        self.assertEqual(manager.logic.trackers["Characters"].characters, list(range(6)))
         emitted = [payload for _, payload in self.events if payload.get("type") in ("MyCharacters", "OpCharacters")]
         self.assertEqual([event["type"] for event in emitted], ["MyCharacters", "OpCharacters"])
         self.assertEqual(emitted[1]["cards"], list(range(6)))
@@ -378,7 +378,7 @@ class CvTaskTests(unittest.TestCase):
                 manager.ctx.clock.AdvanceTo(tick * 0.2)
                 characters_tick(manager, task, task.frame_buffer)
         self.assertTrue(all(not call.args[0] for call in update.call_args_list))
-        self.assertTrue(all(card == -1 for card in manager.logic.characters))
+        self.assertTrue(all(card == -1 for card in manager.logic.trackers["Characters"].characters))
 
 
     def TestFallbackUsesLatestResizeAfterVsFrameStopsUpdating(self):
@@ -413,7 +413,7 @@ class CvTaskTests(unittest.TestCase):
     def TestDeckPositiveFramesKeepEveryTimestampAndSourceChangesInvalidate(self):
         manager = self.MakeManager()
         task = manager.sensors.deck
-        flow = manager.logic.card_flow
+        flow = manager.logic.trackers["CardFlow"]
         task.SetFrameBuffer(self.frame)
         manager.my_card_back = np.arange(16, dtype=np.uint8).reshape(4, 4)
         directive = SensorDirective(need_deck=True)
@@ -450,13 +450,13 @@ class CvTaskTests(unittest.TestCase):
         directive = SensorDirective(state_name="ActionPhase", idle_flags={"round": True})
         with patch.object(task, "DetectTurn", return_value=(ETurn.Null, 100)) as turn, \
                 patch.object(task, "DetectCurrentRound", return_value=-1) as detect:
-            for when in (0, 0.02, 0.04, 0.26):
+            for when in (0, 0.02, 0.04, 0.41):
                 manager.ctx.clock.AdvanceTo(when)
                 task.Sense(self.frame, when, directive, FrameObservation(when))
             self.assertEqual(turn.call_count, 4)
             self.assertEqual(detect.call_count, 2)
             directive.idle_flags["round"] = False
-            for when in (0.28, 0.30, 0.32):
+            for when in (0.43, 0.45, 0.47):
                 manager.ctx.clock.AdvanceTo(when)
                 task.Sense(self.frame, when, directive, FrameObservation(when))
             self.assertEqual(turn.call_count, 7)
@@ -483,7 +483,7 @@ class CvTaskTests(unittest.TestCase):
     def TestLeadingPlayCannotBecomeAnOpponentPlay(self):
         manager = self.MakeManager()
         manager.SetTurn(ETurn.Op)
-        my_task, op_task = manager.logic.my_played, manager.logic.op_played
+        my_task, op_task = manager.logic.trackers["Played"].my_played, manager.logic.trackers["Played"].op_played
         for tick in range(21):
             self.PlayTick(manager, my_task, tick / 50, 3, ETurn.My)
             self.PlayTick(manager, op_task, tick / 50, 4, ETurn.My)
@@ -514,15 +514,15 @@ class CvTaskTests(unittest.TestCase):
                 manager.Resize(frame.shape[1], frame.shape[0])
                 task = manager.sensors.characters
                 task.Reset()
-                manager.logic.characters = [-1] * 6
-                for flt in manager.logic.fallback_filters:
+                manager.logic.trackers["Characters"].characters = [-1] * 6
+                for flt in manager.logic.trackers["Characters"].fallback_filters:
                     flt.Reset()
                 task.SetFrameBuffer(frame)
                 task.SetRegionType(ERegionType.CharInGame)
                 for when in (i * 0.06 for i in range(24)):
                     ctx.clock.AdvanceTo(when)
                     characters_tick(manager, task, task.frame_buffer)
-                self.assertEqual(manager.logic.characters, expected)
+                self.assertEqual(manager.logic.trackers["Characters"].characters, expected)
 
 
 def load_tests(loader, tests, pattern):

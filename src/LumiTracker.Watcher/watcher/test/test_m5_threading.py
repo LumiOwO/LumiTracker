@@ -39,6 +39,7 @@ from test_protocol import FakeManager as ProtocolFakeManager, RecordingStream, S
 
 
 class FakeManager(ProtocolFakeManager):
+    ResetLiveWallTiming = FrameManager.ResetLiveWallTiming
     SetLiveFpsHooks = FrameManager.SetLiveFpsHooks
     EmitFpsIfDue = FrameManager.EmitFpsIfDue
 
@@ -1130,12 +1131,12 @@ class CaptureTests(unittest.TestCase):
                 pipeline.MainLoop()
             fps = [float(data["fps"]) for data in payloads if data.get("type") == "LogFps"]
             self.assertGreater(len(fps), 10)
-            expected = min(rate, 50, 1 / recognition_time if recognition_time else float("inf"))
+            expected = min(rate, 60, 1 / recognition_time if recognition_time else float("inf"))
             self.assertAlmostEqual(len(deliveries) / current[0], expected, delta=max(.1, expected * .05))
             if rate < 1:
                 self.assertIn(0.0, fps)
                 self.assertTrue(any(value > 0 for value in fps))
-            self.assertTrue(all(b - a >= .02 - 1e-9 for a, b in zip(deliveries, deliveries[1:])))
+            self.assertTrue(all(b - a >= 1 / 60 - 1e-9 for a, b in zip(deliveries, deliveries[1:])))
             self.assertEqual(completions, list(range(1, len(deliveries) + 1)))
             self.assertEqual(session.last_frame, len(deliveries))
             pipeline.Close()
@@ -1581,6 +1582,7 @@ class Source:
         self.RequestStop()
 from watcher.engine.frame_manager import FrameManager
 class Manager:
+    ResetLiveWallTiming = FrameManager.ResetLiveWallTiming
     SetLiveFpsHooks = FrameManager.SetLiveFpsHooks
     EmitFpsIfDue = FrameManager.EmitFpsIfDue
     def __init__(self):

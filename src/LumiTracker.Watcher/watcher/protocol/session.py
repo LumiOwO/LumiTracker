@@ -190,6 +190,8 @@ class SessionController:
                     return
                 self.state = "running"
                 self.state_version += 1
+                if self.mailbox is not None:
+                    self.mailbox.SetIntervalRecording(True)
                 if self.mode == "replay" and self.source is not None:
                     self.source.Resume()
                 if self.mode == "replay":
@@ -201,6 +203,8 @@ class SessionController:
                     return
                 self.state = "paused"
                 self.state_version += 1
+                if self.mailbox is not None:
+                    self.mailbox.SetIntervalRecording(False)
                 if self.mode == "replay" and self.source is not None:
                     self.source.Pause()
                 self._Ack(envelope, "applied")
@@ -229,10 +233,10 @@ class SessionController:
         with self.frame_lock:
             return self._ProcessFrame(frame)
 
-    def OnPacketArrived(self, packet, on_completed=None):
+    def OnPacketArrived(self, packet, on_completed=None, on_admitted=None):
         # Single-consumer mailbox path: FrameMailbox._in_flight guarantees serialization.
         return self._ProcessFrame(packet.frame, size=(packet.width, packet.height),
-                                  generation=packet.generation, on_completed=on_completed,
+                                  generation=packet.generation, on_completed=on_completed, on_admitted=on_admitted,
                                   timestamp=getattr(packet, "timestamp", None))
 
     def WaitReplayRunnable(self):
@@ -247,7 +251,7 @@ class SessionController:
             action()
             return True
 
-    def _ProcessFrame(self, frame, size=None, generation=None, on_completed=None, timestamp=None):
+    def _ProcessFrame(self, frame, size=None, generation=None, on_completed=None, timestamp=None, on_admitted=None):
         with self.lock:
             if self.frame_active:
                 raise RuntimeError("Concurrent frame processing detected")
@@ -255,6 +259,8 @@ class SessionController:
                     or (self.state == "paused" and (self.steps_remaining == 0
                         or (generation is not None and generation <= self.step_min_generation)))):
                 return False
+            if on_admitted is not None:
+                on_admitted(self.state_version)
             step_request = self.step_request
             if step_request is not None:
                 self.steps_remaining -= 1
@@ -276,7 +282,14 @@ class SessionController:
                 self.frame_manager.Resize(*size)
                 with self.lock:
                     self._applied_size = size
-            self.frame_manager.OnFrameArrived(frame)
+            defer_fps_emit = on_completed is not None and hasattr(self.frame_manager, "_defer_fps_emit")
+            if defer_fps_emit:
+                self.frame_manager._defer_fps_emit = True
+            try:
+                self.frame_manager.OnFrameArrived(frame)
+            finally:
+                if defer_fps_emit:
+                    self.frame_manager._defer_fps_emit = False
         except Exception as exc:
             with self.lock:
                 self.frame_active = False

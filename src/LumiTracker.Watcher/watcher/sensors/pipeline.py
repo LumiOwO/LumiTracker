@@ -7,7 +7,7 @@ from .board_guard import BoardGuard
 from .base import SensorBase
 from .card_back_store import CardBackStore
 from .card_back import CardBackSensor
-from .cards import PlayedCardSensor, CharacterSensor, CenterLayoutSensor, DeckFlowSensor, DepartureProbeSensor
+from .cards import prepare_action_batch, PlayedCardSensor, CharacterSensor, CenterLayoutSensor, DeckFlowSensor, DepartureProbeSensor
 from .controls import GameStartSensor, GameOverSensor, GamePhaseSensor, RoundTurnSensor, ReplayBarSensor
 from .dirty_gate import DirtyGate
 from .tuning import TuningDiceSensor
@@ -43,6 +43,11 @@ class VisualSensorPipeline:
         self.card_back.card_backs = self.deck.card_backs = self.departure.card_backs = self.card_backs
         self.card_back.board_guard = self.board_guard
         self.departure.center = self.center
+        self._primary = (self.game_phase, self.my_played, self.op_played, self.card_back,
+                         self.center, self.deck, self.departure, self.tuning)
+        self._pollers = (self.game_start, self.game_over, self.replay_bar)
+        self._last_poller_t = None
+        self._shed_streak = 0
         self._last_t = None
         self._recovery_tick = None
         self._resized = False
@@ -53,6 +58,8 @@ class VisualSensorPipeline:
         for sensor in self._sensors:
             sensor.Reset(scope)
         self.center.snapshots.clear()
+        self._last_poller_t = None
+        self._shed_streak = 0
         self._recovery_tick = None
 
     def OnResize(self, width, height, ratio_type):
@@ -81,13 +88,17 @@ class VisualSensorPipeline:
         self._Apply(directive)
         if self._last_t is not None and t < self._last_t:
             self.Reset("rollback")
+            self._last_t = None
             directive = replace(directive, center_best_dists={})
+        prev_t = self._last_t
+        frame_dt = (t - prev_t) if (prev_t is not None and t >= prev_t) else 0.0
         self._last_t = t
         obs = FrameObservation(t, now_iso.isoformat() if hasattr(now_iso, "isoformat") else now_iso,
                                resized=self._resized)
         self._resized = False
         if not self._sized:
             return obs
+        region_directive = directive
         if directive.card_back_pre_game:
             tick = math.floor((t + 1e-9) / 0.10)
             idle = (all(directive.idle_flags.get(name, True) for name in ("round", "turn", "history"))
@@ -96,10 +107,32 @@ class VisualSensorPipeline:
                 directive = replace(directive, need_turn=False, need_round=False, need_card_back=False)
             self._recovery_tick = tick
         active_regions = [(sensor, name, box) for sensor in self._sensors
-                          for name, box in sensor.DirtyRegions(directive)]
+                          for name, box in sensor.DirtyRegions(region_directive)]
         self.dirty_gate.Prepare(frame, active_regions)
-        for sensor in self._sensors:
+        self.board_guard.Sense(frame, t, directive, obs)
+        self.round_turn.Sense(frame, t, directive, obs)
+        prepare_action_batch(frame, t, directive, obs, (self.my_played, self.op_played), self.center)
+        if directive.char_mode == "vs":
+            self.characters.Sense(frame, t, directive, obs)
+        self.center.last_fresh_l2_count = 0
+        for sensor in self._primary:
             sensor.Sense(frame, t, directive, obs)
+        heavy_frame = (len(obs.char_vs) >= 2
+                       or (obs.center_count >= 2 and self.center.last_fresh_l2_count >= 2)
+                       or bool(obs.departure_probes))
+        shed = (heavy_frame and self._shed_streak < 2 and self._last_poller_t is not None
+                and 0 <= t - self._last_poller_t and (t - self._last_poller_t) + frame_dt <= 0.08
+                and all(directive.idle_flags.get(sensor.idle_key, True) for sensor in self._pollers))
+        self._shed_streak = self._shed_streak + 1 if shed else 0
+        if not shed:
+            self._last_poller_t = t
+        for sensor in self._pollers:
+            if not shed or not directive.idle_flags.get(sensor.idle_key, True):
+                sensor.Sense(frame, t, directive, obs)
+                self._last_poller_t = t
+                self._shed_streak = 0
+        if directive.char_mode == "ingame" and (not shed or not directive.idle_flags.get("characters", True)):
+            self.characters.Sense(frame, t, directive, obs)
         if directive.card_back_pre_game:
             self.board_guard.Reset()
         return obs

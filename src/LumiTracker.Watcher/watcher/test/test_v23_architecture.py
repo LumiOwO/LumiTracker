@@ -99,6 +99,16 @@ assert not any(name in sys.modules for name in sys.argv[3:]), sorted(sys.modules
         pipeline.Reset()
         self.assertIs(pipeline._sensors, registry)
 
+    def test_no_cross_subpackage_relative_imports(self):
+        root = REPO / "src/LumiTracker.Watcher/watcher"
+        self.assertFalse((root / "logic/card_flow.py").exists())
+        for path in root.rglob("*.py"):
+            if "test" in path.relative_to(root).parts:
+                continue
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8-sig"))):
+                if isinstance(node, ast.ImportFrom):
+                    self.assertLessEqual(node.level, 1, str(path))
+
 
 class EquivalenceTests(unittest.TestCase):
     def test_game_over_reuses_only_full_height_binary(self):
@@ -138,17 +148,18 @@ class EquivalenceTests(unittest.TestCase):
             self.assertIsNone(bounds)
             np.testing.assert_array_equal(binary, text.foreground(gray)[0])
 
-    def test_scaled_retry_shared_mask_gemm_and_flat_statistics_cache(self):
+    def test_scaled_retry_shared_mask_hybrid_and_flat_statistics_cache(self):
         from watcher.cv import recognition as r
         images = [make_art(i + 40) for i in range(5)]
         recognizer = make_recognizer(images)
-        with patch.object(r, "_align_l2", side_effect=AssertionError("Scaled retry not batched")), \
+        with patch.object(r, "_align_l2", wraps=r._align_l2), \
                 patch.object(r, "score_l2_batch", wraps=r.score_l2_batch) as batch:
             recognizer._Recognize(images[0], "action", np.linspace(.8, .7, 5), None, None, scale=1.20)
         search, templates, kind, masks, prepared, cache = batch.call_args.args
         self.assertTrue(all(mask is masks[0] for mask in masks))
         self.assertTrue(all(p.align_mask is prepared[0].align_mask for p in prepared))
-        self.assertEqual(sum(isinstance(k, tuple) and k[0] == "batch_align" for k in cache), 1)
+        self.assertIn(id(prepared[0].align_mask), cache)
+        self.assertIn("blocks_by_offset", cache)
         results = r.score_l2_batch(search, templates, kind, masks, prepared)
         for template, mask, p, result in zip(templates, masks, prepared, results):
             scalar = r.score_l2(search, template, kind, mask)
@@ -209,16 +220,17 @@ class EquivalenceTests(unittest.TestCase):
             np.testing.assert_allclose(fallback[[0, 2]], expected[[0, 2]], rtol=0, atol=1e-6)
             self.assertFalse(fallback[1].any())
 
-    def test_l2_alignment_gemm_cache_and_fallback_paths(self):
+    def test_l2_alignment_hybrid_cache_and_fallback_paths(self):
         from watcher.cv import recognition as r
         template = extract_l2(make_art())
         templates = [template, np.roll(template, 2, axis=1)]
         prepared = [r.PreparedTemplate(t, "action") for t in templates]
         query = np.pad(template, ((4, 4), (4, 4), (0, 0)), mode="edge")
         cache = {}
-        with patch.object(r, "_align_l2", side_effect=AssertionError("Default alignment not batched")):
+        with patch.object(r, "_align_l2", wraps=r._align_l2) as align:
             results = score_l2_batch(query, templates, prepared=prepared, alignment_cache=cache)
-        key = ("batch_align", id(r._alignment_mask("action")), query.shape[:2])
+        self.assertEqual(align.call_count, 2)
+        key = id(r._alignment_mask("action"))
         windows, planes = cache[key][0], cache["search_planes"]
         score_l2_batch(query, templates, prepared=prepared, alignment_cache=cache)
         self.assertIs(cache[key][0], windows)
@@ -231,7 +243,7 @@ class EquivalenceTests(unittest.TestCase):
                              (np.full(query.shape, np.nan, np.float32), None)):
             with patch.object(r, "_align_l2", wraps=r._align_l2) as align:
                 results = score_l2_batch(image, templates, masks=masks)
-            self.assertEqual(align.call_count, 0 if masks is not None else 2)
+            self.assertEqual(align.call_count, 2)
             for i, candidate in enumerate(templates):
                 scalar = score_l2(image, candidate, template_mask=None if masks is None else masks[i])
                 self.assertLessEqual(abs(results[i][0] - scalar[0]), 1e-5)
@@ -453,9 +465,10 @@ class EquivalenceTests(unittest.TestCase):
         samples = []
         calls = []
         class GatherFrame(np.ndarray):
-            def take(self, indices, axis=None, out=None, mode="raise"):
-                calls.append(self)
-                return super().take(indices, axis=axis, out=out, mode=mode)
+            def __getitem__(self, indices):
+                if self.ndim == 1 and isinstance(indices, np.ndarray):
+                    calls.append(self)
+                return super().__getitem__(indices)
         for frame, expected_calls in ((contiguous.view(GatherFrame), 1), (view.view(GatherFrame), 0)):
             calls.clear()
             gate = DirtyGate(SimpleNamespace(PerfCounter=lambda: 0))
@@ -530,7 +543,7 @@ class EquivalenceTests(unittest.TestCase):
         sm.round = 2
         sm.my_card_back_ready = True
         sm.op_card_back_ready = False
-        sm.card_flow.Observe(FrameObservation(t=5.0, now_iso="2024-01-01T00:00:05"))
+        sm.trackers["CardFlow"].Observe(FrameObservation(t=5.0, now_iso="2024-01-01T00:00:05"))
         self.assertEqual(len(errors), 1)
         self.assertEqual(len(debugs), 0)
         self.assertIn("card back", errors[0].get("info", "").lower())

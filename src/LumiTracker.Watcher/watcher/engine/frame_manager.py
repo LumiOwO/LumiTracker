@@ -1,4 +1,5 @@
 import os
+import time
 
 from watcher.enums import EGameEvent, EClientType
 from watcher.cv.image_io import SaveImage
@@ -6,9 +7,9 @@ from watcher.engine.context import RuntimeContext
 from watcher.cv.preprocess import WeMeetContentCropper
 
 from types import SimpleNamespace
-from watcher.logic import EGameState
+from watcher.logic import EGameState, SensorDirective
 from watcher.logic import GameStateMachine
-from ..sensors import VisualSensorPipeline
+from watcher.sensors import VisualSensorPipeline
 from watcher.cv.feature import CardName, ChracterName
 
 class FrameManager:
@@ -28,6 +29,8 @@ class FrameManager:
         self.sensors = VisualSensorPipeline(self.ctx)
         self.observation_sink = observation_sink
         self._directive = self.logic.directive
+        self._directive_signature = self._DirectiveSignature()
+        self._directive_dirty = False
 
         # logs
         self.prev_log_time   = self.ctx.clock.PerfCounter()
@@ -36,6 +39,11 @@ class FrameManager:
         self.fps_interval    = self.ctx.cfg.LOG_INTERVAL / 10
         self._live_metrics_provider = None
         self._on_live_fps_window = None
+        self._defer_fps_emit = False
+        self._wall_perf_counter = time.perf_counter
+        self._last_logic_wall_t = None
+        self._logic_dts = []
+        self._logic_compute_ms = []
         self.test_on_resize  = test_on_resize
         self.need_capture    = False
         self.log_dir         = log_dir
@@ -48,6 +56,7 @@ class FrameManager:
         self._last_card_back_size = None
 
     def StartNewGame(self):
+        self._directive_dirty = True
         self.logic.clock.t = self.ctx.clock.PerfCounter()
         self.logic.clock.now = self.ctx.clock.Now()
         self.logic.StartNewGame()
@@ -55,10 +64,12 @@ class FrameManager:
         self.sensors.card_backs.Clear()
 
     def SetTurn(self, turn):
+        self._directive_dirty = True
         self.logic.clock.t = self.ctx.clock.PerfCounter()
         self.logic.SetTurn(turn)
 
     def Resize(self, client_width, client_height):
+        self._directive_dirty = True
         if client_width == 0 or client_height == 0:
             return
         # Update ratio
@@ -96,7 +107,13 @@ class FrameManager:
             height=image.shape[0],
             )
 
+    def _DirectiveSignature(self):
+        logic = self.logic
+        return (logic.state_name, logic.round, logic.turn, logic.is_observer, logic.my_card_back_ready,
+                logic.op_card_back_ready, logic.reset_epoch, logic.game_started)
+
     def OnFrameArrived(self, frame_buffer):
+        t_start = self._wall_perf_counter() if self._on_live_fps_window is not None else None
         # skip invalid frames
         if frame_buffer.size == 0:
             return
@@ -127,7 +144,9 @@ class FrameManager:
             self.CaptureTest(frame_buffer)
             self.need_capture = False
 
-        self._directive = self.logic._Directive(self._directive)
+        if self._directive is None or self._directive_dirty or self._directive_signature != self._DirectiveSignature():
+            self._directive = self.logic._Directive(self._directive or SensorDirective())
+            self._directive_dirty = False
         obs = self.sensors.Sense(frame_buffer, self.ctx.clock.PerfCounter(), self.ctx.clock.Now(), self._directive)
 
         def resolve_preview(valid_after, enter_t, lookback_s=1.80):
@@ -136,12 +155,20 @@ class FrameManager:
             return card
 
         events, self._directive = self.logic.Step(obs, resolve_preview=resolve_preview)
+        self._directive_signature = self._DirectiveSignature()
         if self.observation_sink is not None:
             self.observation_sink(obs)
 
         self.EmitEvents(events)
+        if t_start is not None:
+            t_end = self._wall_perf_counter()
+            self._logic_compute_ms.append((t_end - t_start) * 1000.0)
+            if self._last_logic_wall_t is not None:
+                self._logic_dts.append(t_end - self._last_logic_wall_t)
+            self._last_logic_wall_t = t_end
         self.frame_count += 1
-        self.EmitFpsIfDue()
+        if not self._defer_fps_emit:
+            self.EmitFpsIfDue()
 
     def EmitEvents(self, events):
         for event in events:
@@ -157,9 +184,19 @@ class FrameManager:
                     payload["names"] = [CardName(card, self.db) for card in cards]
             self.ctx.EmitEvent(EGameEvent[event.event], **payload)
 
-    def SetLiveFpsHooks(self, metrics_provider, on_window_emitted=None):
+    def ResetLiveWallTiming(self):
+        self._last_logic_wall_t = None
+        self._logic_dts.clear()
+        self._logic_compute_ms.clear()
+        self.frame_count = 0
+        self.prev_log_time = self.ctx.clock.PerfCounter()
+
+    def SetLiveFpsHooks(self, metrics_provider, on_window_emitted=None, wall_perf_counter=time.perf_counter):
         self._live_metrics_provider = metrics_provider
         self._on_live_fps_window = on_window_emitted
+        self._wall_perf_counter = wall_perf_counter
+        self._last_logic_wall_t = None
+        self._logic_dts, self._logic_compute_ms = [], []
 
     def EmitFpsIfDue(self):
         cur_time = self.ctx.clock.PerfCounter()
@@ -174,13 +211,16 @@ class FrameManager:
             self.prev_log_time = cur_time
             return None
 
-        published, dropped = self._live_metrics_provider()
+        published, dropped, publish_dts = self._live_metrics_provider()
+        logic_dts, compute_ms = self._logic_dts, self._logic_compute_ms
+        self._logic_dts, self._logic_compute_ms = [], []
         self.ctx.EmitTelemetry(EGameEvent.LogFps, fps=f"{logic_fps}",
                                capture_fps=f"{published / elapsed}", dropped=dropped)
         self.frame_count = 0
         self.prev_log_time = cur_time
         if self._on_live_fps_window is not None:
-            self._on_live_fps_window(elapsed, processed_frames, published, dropped)
+            self._on_live_fps_window(elapsed, processed_frames, published, dropped,
+                                     publish_dts, logic_dts, compute_ms)
 
     def FindContentBox(self, frame_buffer):
         self.cropper.FindContentBox(frame_buffer)
@@ -207,6 +247,7 @@ class FrameManager:
 
     @game_started.setter
     def game_started(self, value):
+        self._directive_dirty = True
         self.logic.game_started = value
 
     @property
@@ -223,6 +264,7 @@ class FrameManager:
 
     @round.setter
     def round(self, value):
+        self._directive_dirty = True
         self.logic.round = value
 
     @property
@@ -271,6 +313,7 @@ class FrameManager:
 
     @turn.setter
     def turn(self, value):
+        self._directive_dirty = True
         self.logic.turn = value
 
     @property
@@ -291,10 +334,11 @@ class FrameManager:
 
     @property
     def state(self):
-        return SimpleNamespace(GetState=lambda: EGameState[self.logic.state_name])
+        return SimpleNamespace(GetState=lambda: EGameState.__members__.get(self.logic.state_name, EGameState.ActionPhase))
 
     @state.setter
     def state(self, value):
+        self._directive_dirty = True
         raw = value.GetState() if hasattr(value, "GetState") else value
         self.logic.state_name = raw.name if hasattr(raw, "name") else EGameState(raw).name
 

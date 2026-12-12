@@ -42,7 +42,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.feature_crop_box2, [0.5285714285714286, 0.7055555555555556, 0.23809523809523808, 0.1388888888888889])
         cfg.feature_crop_box0[0] = -1
         self.assertEqual(config.LoadConfig().feature_crop_box0[0], 0.16666666666666666)
-        self.assertEqual((cfg.threshold, cfg.strict_threshold, cfg.frame_limit, cfg.LOG_INTERVAL), (26, 19, 50, 10))
+        self.assertEqual((cfg.threshold, cfg.strict_threshold, cfg.frame_limit, cfg.LOG_INTERVAL), (26, 19, 60, 10))
 
     def TestPostOverlayBoundsAndForwardedSnapshot(self):
         with workspace() as root:
@@ -59,7 +59,7 @@ class ConfigTests(unittest.TestCase):
                     user.write_text(json.dumps({"LOG_INTERVAL":value, "frame_limit":value}), encoding="utf-8")
                     with patch.object(config, "LogWarning") as warn:
                         cfg = config.LoadConfig(user)
-                    self.assertEqual((cfg.LOG_INTERVAL, cfg.frame_limit), (10, 50))
+                    self.assertEqual((cfg.LOG_INTERVAL, cfg.frame_limit), (10, 60))
                     self.assertEqual(warn.call_count, 2)
                     self.assertEqual(config.LoadConfig(user, {"LOG_INTERVAL":7, "frame_limit":60}).LOG_INTERVAL, 7)
             user.write_text('[]', encoding="utf-8")
@@ -98,7 +98,7 @@ def guarded_open(path, *args, **kwargs):
 builtins.open = guarded_open
 io.open = guarded_open
 from watcher.config import cfg, LoadConfig
-assert cfg.frame_limit == 50 and LoadConfig().LOG_INTERVAL == 10
+assert cfg.frame_limit == 60 and LoadConfig().LOG_INTERVAL == 10
 spec = importlib.util.spec_from_file_location('builder', root / 'cicd/card_studio/build_database.py')
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)

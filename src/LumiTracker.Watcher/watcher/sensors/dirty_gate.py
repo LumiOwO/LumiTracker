@@ -10,6 +10,7 @@ class DirtyGate:
         self.refresh_time = refresh_time
         self.local_threshold = local_threshold
         self.records = {}
+        self._plan_cache = {}
         self.samples = {}
         self.frame = None
         self._packed_keys = None
@@ -23,6 +24,7 @@ class DirtyGate:
         self._packed_keys = None
         self._snapshots_dirty = True
         if owner is None:
+            self._plan_cache.clear()
             self.records.clear()
             self.samples.clear()
             self._mads.clear()
@@ -48,18 +50,17 @@ class DirtyGate:
 
     def Prepare(self, frame, active_regions):
         self.frame = frame
-        regions_key = ([(owner, name, box.left, box.top, box.right, box.bottom)
-                        for owner, name, box in active_regions if box is not None], frame.shape[:2])
-        if self._packed_keys is None or self._regions_key != regions_key:
+        if self._packed_keys is None or not self._SameRegions(frame, active_regions):
             self._BuildPlan(frame, active_regions)
-            self._regions_key = regions_key
+            self._regions_key = ([(owner, name, box.left, box.top, box.right, box.bottom)
+                                  for owner, name, box in active_regions if box is not None], frame.shape)
         if not self._packed_keys:
             return
         if self._snapshots_dirty:
             self._snapshots = np.concatenate([self.records[key]["snapshot"] for key in self._packed_keys])
             self._snapshots_dirty = False
         if frame.flags["C_CONTIGUOUS"]:
-            packed = frame.reshape(-1, frame.shape[2]).take(self._flat_idx, axis=0)[:, :3].astype(np.int16)
+            packed = frame.reshape(-1)[self._flat_channels].reshape(-1, 3).astype(np.int16)
         else:
             packed = frame[self._ys, self._xs, :3].astype(np.int16)
         d = np.abs(packed - self._snapshots)
@@ -71,6 +72,23 @@ class DirtyGate:
             self.samples[key] = packed[span]
             self._mads[key] = float(mad)
             self._local_counts[key] = int(local_count)
+
+    def _SameRegions(self, frame, active_regions):
+        if self._regions_key is None or self._regions_key[1] != frame.shape:
+            return False
+        previous = self._regions_key[0]
+        index = 0
+        for owner, name, box in active_regions:
+            if box is None:
+                continue
+            if index >= len(previous):
+                return False
+            old = previous[index]
+            if (owner is not old[0] or name != old[1] or box.left != old[2] or box.top != old[3]
+                    or box.right != old[4] or box.bottom != old[5]):
+                return False
+            index += 1
+        return index == len(previous)
 
     def _BuildPlan(self, frame, active_regions):
         self.samples = {}
@@ -95,16 +113,28 @@ class DirtyGate:
             ys.append(record["ys"])
             xs.append(record["xs"])
             lengths.append(len(record["ys"]))
+        cache_key = (frame.shape, tuple((key, self.records[key]["geometry"]) for key in keys))
+        cached = self._plan_cache.get(cache_key)
+        if cached is not None:
+            (self._packed_keys, self._ys, self._xs, self._flat_channels, self._offsets,
+             self._denominators, self._spans, self._key_to_span) = cached
+            self._snapshots_dirty = True
+            return
         self._packed_keys = tuple(keys)
         self._key_to_span = {}
         if keys:
             self._ys, self._xs = np.concatenate(ys), np.concatenate(xs)
-            self._flat_idx = self._ys * frame.shape[1] + self._xs
+            flat_idx = (self._ys * frame.shape[1] + self._xs) * frame.shape[2]
+            self._flat_channels = (flat_idx[:, None] + np.arange(3)).ravel()
             self._offsets = np.cumsum([0] + lengths[:-1])
             self._denominators = np.asarray(lengths) * 3
             self._spans = [slice(offset, offset + length) for offset, length in zip(self._offsets, lengths)]
             self._key_to_span = dict(zip(keys, self._spans))
             self._snapshots_dirty = True
+            if len(self._plan_cache) >= 64:
+                self._plan_cache.pop(next(iter(self._plan_cache)))
+            self._plan_cache[cache_key] = (self._packed_keys, self._ys, self._xs, self._flat_channels,
+                                           self._offsets, self._denominators, self._spans, self._key_to_span)
 
     def _Sample(self, owner, name, box, frame):
         key = (owner, name)
@@ -158,5 +188,5 @@ class DirtyGate:
         key = (owner, name)
         if negative and self._packed_keys is not None and key in self._key_to_span and not self._snapshots_dirty:
             self._snapshots[self._key_to_span[key]] = sample
-        else:
+        elif negative or key in self._key_to_span:
             self._snapshots_dirty = True

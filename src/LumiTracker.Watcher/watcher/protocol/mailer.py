@@ -263,14 +263,14 @@ class ProtocolWriter:
         return self.state == "CLOSED"
 
     def EmitEvent(self, event_type, payload):
-        from ..enums import EGameEvent
+        from watcher.enums import EGameEvent
         if (not isinstance(event_type, EGameEvent) or event_type in (EGameEvent.Invalid, EGameEvent.LogFps)
                 or "type" in payload):
             raise ValueError("Invalid event type or conflicting type field")
         return self.Write("event", {"type": event_type.name, **payload})
 
     def EmitTelemetry(self, telemetry_type, payload):
-        from ..enums import EGameEvent
+        from watcher.enums import EGameEvent
         if not isinstance(telemetry_type, EGameEvent) or telemetry_type != EGameEvent.LogFps or "type" in payload:
             raise ValueError("Invalid telemetry type or conflicting type field")
         return self.Write("telemetry", {"type": telemetry_type.name, **payload})
@@ -279,7 +279,7 @@ class ProtocolWriter:
         return self.Write("diagnostic", {**payload, "level": level})
 
     def Receive(self, level, payload):
-        from ..enums import EGameEvent
+        from watcher.enums import EGameEvent
         event_type = payload.get("type")
         if event_type == "LogFps":
             kind, data = "telemetry", payload

@@ -421,9 +421,11 @@ class CardHandler:
         return self.region_buffer
 
     @staticmethod
-    def UpdateBatch(handlers, frame_buffer, db, observed_costs=None, precomputed_l1=None):
+    def UpdateBatch(handlers, frame_buffer, db, observed_costs=None, precomputed_l1=None, cost_readers=None):
         images = [handler._ExtractRegion(frame_buffer) for handler in handlers]
         options = {} if precomputed_l1 is None else {"precomputed_l1": precomputed_l1}
+        if cost_readers is not None:
+            options["cost_readers"] = cost_readers
         results = db.RecognizeCards(images, [handler.kind for handler in handlers],
                                     [handler.event for handler in handlers], observed_costs, **options)
         packed = []

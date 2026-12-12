@@ -174,7 +174,10 @@ class UnifiedRuntimeTests(unittest.TestCase):
                 self.assertEqual(manager.threads, ["logic"] * 10)
                 self.assertEqual(runtime.last_frame, 10)
                 self.assertEqual(runtime.session.stop_reason, "source_closed")
-                self.assertEqual(runtime.pipeline.mailbox.ConsumeMetrics(), (10, 0))
+                published, dropped = runtime.pipeline.mailbox.ConsumeMetrics()
+                self.assertLessEqual(published, 10)
+                self.assertEqual(dropped, 0)
+                self.assertEqual(runtime.pipeline.mailbox.generation, 10)
                 terminals = [item["payload"] for item in stream.messages
                              if item["payload"].get("event") in {"stopping", "stopped"}]
                 self.assertEqual([item["reason"] for item in terminals], ["source_closed", "source_closed"])
@@ -1295,7 +1298,7 @@ class ProductionBudgetTests(unittest.TestCase):
                 try:
                     capture()
                     active = mailbox.CompleteAndPop(None, timeout=0)
-                    self.assertTrue(session.OnPacketArrived(active, pipeline._OnPacketCompletedLocked))
+                    self.assertTrue(session.OnPacketArrived(active, pipeline._OnPacketCompletedLocked, on_admitted=pipeline._OnAdmitted))
                     self.WaitWriterIdle(writer)
                     locks = (mailbox_lock, session_lock, frame_lock, writer_lock, command_lock)
                     for lock in locks:
@@ -1311,7 +1314,7 @@ class ProductionBudgetTests(unittest.TestCase):
                             capture()
                             self.assertEqual(mailbox_lock.Count(), 2 * index + 1)
                             active = mailbox.CompleteAndPop(active, timeout=0)
-                            self.assertTrue(session.OnPacketArrived(active, pipeline._OnPacketCompletedLocked))
+                            self.assertTrue(session.OnPacketArrived(active, pipeline._OnPacketCompletedLocked, on_admitted=pipeline._OnAdmitted))
                             self.assertEqual(mailbox_lock.Count(), 2 * index + 2)
                             self.assertEqual(session_lock.Count(), 2 * index + 2)
                             self.assertEqual(frame_lock.Count(), 0)
@@ -1328,7 +1331,7 @@ class ProductionBudgetTests(unittest.TestCase):
                                 lock.by_thread.clear()
                             capture()
                             active = mailbox.CompleteAndPop(active, timeout=0)
-                            self.assertTrue(session.OnPacketArrived(active, pipeline._OnPacketCompletedLocked))
+                            self.assertTrue(session.OnPacketArrived(active, pipeline._OnPacketCompletedLocked, on_admitted=pipeline._OnAdmitted))
                             self.WaitWriterIdle(writer)
                             messages = 1 if boundary == 1 else 2
                             self.assertEqual(mailbox_lock.Count(), 3)

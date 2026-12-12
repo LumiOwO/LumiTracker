@@ -1351,8 +1351,11 @@
             return kind !== 'database_audit';
         }
 
+        const BUDGET_60_MS = 16.67;
+
         function overPct(r, thresholdMs) {
             const b = r.timing?.backend;
+            if (thresholdMs === BUDGET_60_MS && b?.over_16_67ms_pct != null) return b.over_16_67ms_pct;
             if (thresholdMs === WARN_MS && b?.over_33_33ms_pct != null) return b.over_33_33ms_pct;
             if (thresholdMs === CRIT_MS && b?.over_50ms_pct != null) return b.over_50ms_pct;
             if (r.frames?.length) {
@@ -1374,11 +1377,13 @@
             if (applyBudget) {
                 if (key.endsWith('_ms')) {
                     cls = num > CRIT_MS ? 'hot' : num > WARN_MS ? 'warm' : '';
+                } else if (key === 'low_1pct_fps') {
+                    cls = num < 30 ? 'hot' : num < 60 ? 'warm' : 'ok-val';
                 } else if (key === 'max_fps') {
                     cls = num < 20 ? 'hot' : num < 30 ? 'warm' : 'ok-val';
                 } else if (key === 'over_50ms_pct') {
                     cls = num > 0 ? 'hot' : '';
-                } else if (key === 'over_33_33ms_pct') {
+                } else if (key === 'over_33_33ms_pct' || key === 'over_16_67ms_pct') {
                     cls = num > 0 ? 'warm' : '';
                 }
             }
@@ -1962,6 +1967,7 @@
                 }
                 ctx.restore();
             };
+            drawThresh(BUDGET_60_MS, '#7fd4e699', '16.7ms (60fps)');
             drawThresh(WARN_MS, '#f7c97899', '33.3ms (30fps)');
             drawThresh(CRIT_MS, '#ff7e8faa', '50.0ms (20fps)');
 
@@ -3425,7 +3431,7 @@
                 const nums = node('span',
                     `${(b.mean_ms ?? 0).toFixed(1)} / ${(b.p95_ms ?? 0).toFixed(1)} / ${(b.max_ms ?? 0).toFixed(1)} ms`,
                     'hbar-nums mono');
-                row.title = `${shortId}\nMean: ${(b.mean_ms ?? 0).toFixed(2)} ms\np95: ${(b.p95_ms ?? 0).toFixed(2)} ms\nMax: ${(b.max_ms ?? 0).toFixed(2)} ms\nEst. Max FPS: ${(b.max_fps ?? 0).toFixed(1)}`;
+                row.title = `${shortId}\nMean: ${(b.mean_ms ?? 0).toFixed(2)} ms\np95: ${(b.p95_ms ?? 0).toFixed(2)} ms\nMax: ${(b.max_ms ?? 0).toFixed(2)} ms\nEst. Max FPS: ${(b.max_fps ?? 0).toFixed(1)}\n1% Low FPS: ${(b.low_1pct_fps ?? 0).toFixed(1)}`;
                 row.onclick = () => {
                     switchMainView('cases');
                     selectCase(index, 'timing');
@@ -3439,6 +3445,7 @@
             if (col === 'id') return r.id;
             if (col === 'kind') return r.kind;
             if (col === 'status') return r.status;
+            if (col === 'over_16_67ms_pct') return overPct(r, BUDGET_60_MS) ?? -1;
             if (col === 'over_33_33ms_pct') return overPct(r, WARN_MS) ?? -1;
             if (col === 'over_50ms_pct') return overPct(r, CRIT_MS) ?? -1;
             return r.timing?.backend?.[col] ?? -1;
@@ -3468,6 +3475,8 @@
                 { key: 'p99_ms', label: 'p99' },
                 { key: 'max_ms', label: 'Max ms' },
                 { key: 'max_fps', label: 'Max FPS' },
+                { key: 'low_1pct_fps', label: '1% Low FPS' },
+                { key: 'over_16_67ms_pct', label: '<60fps %' },
                 { key: 'over_33_33ms_pct', label: '<30fps %' },
                 { key: 'over_50ms_pct', label: '<20fps %' }
             ];
@@ -3505,6 +3514,8 @@
                     metricCell(b.p99_ms, 'p99_ms', applyBudget),
                     metricCell(b.max_ms, 'max_ms', applyBudget),
                     applyBudget ? metricCell(b.max_fps, 'max_fps', true) : node('span', 'offline batch', 'muted'),
+                    metricCell(b.low_1pct_fps, 'low_1pct_fps', applyBudget),
+                    metricCell(overPct(r, BUDGET_60_MS), 'over_16_67ms_pct', applyBudget),
                     applyBudget ? metricCell(overPct(r, WARN_MS), 'over_33_33ms_pct', true) : node('span', '—', 'muted'),
                     applyBudget ? metricCell(overPct(r, CRIT_MS), 'over_50ms_pct', true) : node('span', '—', 'muted')
                 ];

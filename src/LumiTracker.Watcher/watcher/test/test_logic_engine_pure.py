@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from watcher.logic import GameLogicEngine, FrameObservation, DepartureProbeObs, SensorDirective
+from watcher.logic import GameLogicEngine, FrameObservation, DepartureProbeObs, SensorDirective, LogicTracker, SubstateBase
 
 assert "cv2" not in sys.modules, "watcher.logic must not load OpenCV"
 
@@ -18,6 +18,98 @@ from watcher.enums import ETurn
 
 
 class PureLogicTests(unittest.TestCase):
+    def test_registered_slots_pause_order_and_forced_exit(self):
+        calls = []
+
+        class CustomTracker(LogicTracker):
+            name = "CustomTracker"
+            active_states = ("ActionPhase", "Custom")
+
+            def Step(self, ctx):
+                calls.append("tracker")
+                self.signals = dict(ctx.signals)
+
+            def Reset(self, scope="match", directive=None):
+                calls.append(scope)
+
+        class CustomSubstate(SubstateBase):
+            name = "Custom"
+            paused_trackers = ("CustomTracker", "Played", "CardFlow", "Tuning")
+
+            def ShouldEnter(self, ctx):
+                calls.append("should_enter")
+                return ctx.obs.t > 0
+
+            def OnEnter(self, ctx):
+                calls.append("enter")
+
+            def Step(self, ctx):
+                calls.append("substate")
+
+            def OnExit(self, machine, directive, forced=False):
+                calls.append(("exit", forced))
+
+            def FillDirective(self, machine, directive):
+                directive.need_center = True
+                directive.center_respect_board_guard = False
+                directive.idle_flags["center"] = False
+
+        e = self.Action()
+        tracker = CustomTracker()
+        e.RegisterTracker(tracker)
+        e.RegisterSubstate(CustomSubstate())
+        played = e.trackers["Played"].my_played
+        played.filter.HoldConfirmed(9)
+        flow = e.trackers["CardFlow"]
+        queue = flow.signal_queue
+        e.Step(FrameObservation(1))
+        self.assertEqual(calls, ["tracker", "should_enter", "pause", "enter"])
+        self.assertEqual(set(tracker.signals), {"my_played", "op_played", "op_played_owned"})
+        self.assertIs(flow.signal_queue, queue)
+        self.assertEqual(played.filter.value, 9)
+        self.assertTrue(e.directive.clear_tuning_state)
+        e.Step(FrameObservation(1.01))
+        self.assertEqual(calls[-1], "substate")
+        d = e._Directive(SensorDirective(clear_card_backs=True))
+        first = repr(d)
+        self.assertEqual(repr(e._Directive(d)), first)
+        self.assertTrue(d.clear_card_backs)
+        self.assertFalse(d.center_respect_board_guard)
+        e.Step(FrameObservation(0))
+        self.assertIn(("exit", True), calls)
+        self.assertNotEqual(e.state_name, "Custom")
+
+    def test_nature_pause_preserves_pending_flow_and_cooldown(self):
+        e = self.Action()
+        played, flow, tuning = e.trackers["Played"], e.trackers["CardFlow"], e.trackers["Tuning"]
+        played.my_played.filter.HoldConfirmed(9)
+        episode = object()
+        flow.signal_queue.append(episode)
+        tuning.pending_confirm = (1, 0, -1)
+        e.EnterSubstate("NatureAndWisdom")
+        self.assertIs(flow.signal_queue[0], episode)
+        self.assertEqual(played.my_played.filter.value, 9)
+        self.assertIsNone(tuning.pending_confirm)
+        self.assertTrue(e.directive.clear_tuning_state)
+        for trigger in ("GameOver", "GameStart", "new_game", "rollback"):
+            e = self.Action()
+            e.EnterSubstate("NatureAndWisdom")
+            substate = e.substates["NatureAndWisdom"]
+            substate.nature_select.Flush = Mock()
+            substate.OnExit = Mock(wraps=substate.OnExit)
+            if trigger == "new_game":
+                e.StartNewGame()
+            elif trigger == "rollback":
+                e._prev_t = 10
+                e.Step(FrameObservation(0))
+            else:
+                flt = e.game_over_filter if trigger == "GameOver" else e.game_start_filter
+                flt.Filter = Mock(return_value="Win" if trigger == "GameOver" else True)
+                e.Step(FrameObservation(1))
+            substate.nature_select.Flush.assert_not_called()
+            self.assertTrue(substate.OnExit.call_args.kwargs["forced"])
+            self.assertIsNone(e._active_substate)
+
     def Action(self, mode="self"):
         engine = GameLogicEngine(observer_mode=mode)
         engine.state_name = "ActionPhase"
@@ -39,9 +131,9 @@ class PureLogicTests(unittest.TestCase):
     def test_nature_long_think_and_empty_watchdog(self):
         for normal in (True, False):
             e = self.Action()
-            e.state_name = "NatureAndWisdom"
-            e.stage = "Select"
-            e.nature_select.Reset(2, [1, 2])
+            e.EnterSubstate("NatureAndWisdom")
+            e.substates["NatureAndWisdom"].stage = "Select"
+            e.substates["NatureAndWisdom"].nature_select.Reset(2, [1, 2])
             events, _ = self.Feed(e, [i / 10 for i in range(401)],
                                  center_count=2, center_slots=[(1, 0, None), (3, 0, None)])
             self.assertEqual(e.state_name, "NatureAndWisdom")
@@ -67,7 +159,7 @@ class PureLogicTests(unittest.TestCase):
 
     def test_nature_draw_count_select_flush_order(self):
         e = self.Action()
-        e.state_name = "NatureAndWisdom"
+        e.EnterSubstate("NatureAndWisdom")
         events = []
         for tick in range(41):
             t = tick * .05
@@ -89,7 +181,8 @@ class PureLogicTests(unittest.TestCase):
     def test_nature_animation_watchdog(self):
         for stage in ("Draw", "Count"):
             e = self.Action()
-            e.state_name, e.stage = "NatureAndWisdom", stage
+            e.EnterSubstate("NatureAndWisdom")
+            e.substates["NatureAndWisdom"].stage = stage
             self.Feed(e, [14.9])
             self.assertEqual(e.state_name, "NatureAndWisdom")
             events, _ = self.Feed(e, [15.0])
@@ -102,7 +195,7 @@ class PureLogicTests(unittest.TestCase):
                 e = self.Action()
                 e.state_name = "StartingHand"
                 e.round = number
-                e.starting_select.cards = cards[:]
+                e.trackers["StartingHand"].select.cards = cards[:]
                 events, d = e.Step(FrameObservation(1, my_card_back_ready=True, op_card_back_ready=True))
                 drawn = [event.payload["cards"] for event in events if event.event == "MyDrawn"]
                 self.assertEqual(drawn, [] if cards[0] < 0 else [cards])
@@ -136,12 +229,12 @@ class PureLogicTests(unittest.TestCase):
     def test_tuning_slow_drag_callback_and_count_guard(self):
         for pre, post, expected in ((8, 8, True), (8, 7, False), (-1, 7, True), (8, -1, True)):
             e = self.Action()
-            e._preview_valid_after = 0.5
+            e.trackers["Tuning"]._preview_valid_after = 0.5
             resolve = Mock(return_value=44)
             e.Step(FrameObservation(2, board_calibrated=True, board_dimmed=True,
                                     tuning_chevron_score=0.9), resolve)
             _, d = e.Step(FrameObservation(2.1, board_calibrated=True), resolve)
-            self.assertIsNotNone(e.pending_confirm)
+            self.assertIsNotNone(e.trackers["Tuning"].pending_confirm)
             _, d = e.Step(FrameObservation(2.36, board_calibrated=True), resolve)
             self.assertIsNotNone(d.eval_dice_change_token)
             events, _ = e.Step(FrameObservation(2.4, board_calibrated=True, has_pre_dice=True,
@@ -171,7 +264,7 @@ class PureLogicTests(unittest.TestCase):
         e = self.Action("observer")
         events, _ = self.Feed(e, [0, 0.1, 0.2], turn_raw="My", turn_dist=0, op_played=(278, 0, None))
         self.assertEqual(events, [])
-        self.assertIsNotNone(e.pending_observer)
+        self.assertIsNotNone(e.trackers["Tuning"].pending_observer)
         e.Step(FrameObservation(0.8, turn_raw=raw))
         events, _ = e.Step(FrameObservation(0.9, turn_raw=raw, dice_visible=visible, has_pre_dice=True,
             dice_delta_frac=frac, dice_delta_mean=mean, pre_dice_count=pre, post_dice_count=post))
@@ -191,16 +284,16 @@ class PureLogicTests(unittest.TestCase):
     def test_observer_op_played_leading_trailing_and_cooldown_exclusion(self):
         e = self.Action("observer")
         self.Feed(e, [0, .04], turn_raw="Op", turn_dist=100, op_played=(10, 0, None))
-        self.assertIsNone(e.pending_observer)
+        self.assertIsNone(e.trackers["Tuning"].pending_observer)
         e.turn = ETurn.Op
         self.Feed(e, [.08], turn_raw="Op", op_played=(10, 0, None))
         e.SetTurn(ETurn.My)
         self.Feed(e, [.10, .14], turn_raw="My", op_played=(10, 0, None))
-        self.assertIsNone(e.pending_observer)
-        e.op_played_filter.HoldConfirmed(10)
+        self.assertIsNone(e.trackers["Tuning"].pending_observer)
+        e.trackers["Played"].op_played.filter.HoldConfirmed(10)
         self.Feed(e, [.20, .30, .40, .50], turn_raw="My", op_played=(10, 0, None))
-        self.assertIsNone(e.pending_observer)
-        self.assertFalse(e.observer_tune_filter.HasPendingCandidate())
+        self.assertIsNone(e.trackers["Tuning"].pending_observer)
+        self.assertFalse(e.trackers["Tuning"].observer_tune_filter.HasPendingCandidate())
 
     def test_characters_unsampled_slots_keep_votes(self):
         e = self.Action()
@@ -209,7 +302,7 @@ class PureLogicTests(unittest.TestCase):
             slot = tick % 6
             emitted, _ = e.Step(FrameObservation(tick * .06, char_ingame=[(slot, slot + 10, 0, None)]))
             events.extend(emitted)
-        self.assertEqual(e.characters, list(range(10, 16)))
+        self.assertEqual(e.trackers["Characters"].characters, list(range(10, 16)))
         self.assertEqual([v.event for v in events], ["MyCharacters", "OpCharacters"])
         self.assertEqual(events[1].payload["cards"], list(range(10, 16)))
 
@@ -220,30 +313,30 @@ class PureLogicTests(unittest.TestCase):
         self.assertTrue(d.departure_probes[0].need_glide)
         _, d = e.Step(FrameObservation(.15, departure_probes={7: DepartureProbeObs(.60, .1, .2)}))
         self.assertFalse(d.departure_probes[0].need_glide)
-        self.assertEqual(e.card_flow._active_info.probe_frames, 1)
+        self.assertEqual(e.trackers["CardFlow"]._active_info.probe_frames, 1)
 
     def test_rollback_preserves_select_but_clears_flow_and_tuning(self):
         e = self.Action()
-        e.starting_select.cards = [1, -1, -1, -1, -1]
-        e.nature_select.Reset(2, [3, 4])
-        e.nature_select.cards = [3, 5]
+        e.trackers["StartingHand"].select.cards = [1, -1, -1, -1, -1]
+        e.substates["NatureAndWisdom"].nature_select.Reset(2, [3, 4])
+        e.substates["NatureAndWisdom"].nature_select.cards = [3, 5]
         e.Step(FrameObservation(10))
-        e.card_flow.signal_queue.append(object())
-        e.pending_observer = [1, 10, None, True]
+        e.trackers["CardFlow"].signal_queue.append(object())
+        e.trackers["Tuning"].pending_observer = [1, 10, None, True]
         e.Step(FrameObservation(1))
-        self.assertEqual(e.starting_select.cards[0], 1)
-        self.assertEqual(e.nature_select.cards, [3, 5])
-        self.assertEqual(dict(e.nature_select.prev_counts), {3: 1, 4: 1})
-        self.assertFalse(e.card_flow.signal_queue)
-        self.assertIsNone(e.pending_observer)
+        self.assertEqual(e.trackers["StartingHand"].select.cards[0], 1)
+        self.assertEqual(e.substates["NatureAndWisdom"].nature_select.cards, [3, 5])
+        self.assertEqual(dict(e.substates["NatureAndWisdom"].nature_select.prev_counts), {3: 1, 4: 1})
+        self.assertFalse(e.trackers["CardFlow"].signal_queue)
+        self.assertIsNone(e.trackers["Tuning"].pending_observer)
 
     def test_resize_resets_pending_state(self):
         e = self.Action()
         self.Feed(e, [0, .05, .10], center_count=1, center_slots=[(4, 0, None)], center_snapshot_id=7)
-        e.pending_confirm = (0, 0, -1)
+        e.trackers["Tuning"].pending_confirm = (0, 0, -1)
         _, d = e.Step(FrameObservation(.2, resized=True))
-        self.assertIsNone(e.card_flow._active_info)
-        self.assertIsNone(e.pending_confirm)
+        self.assertIsNone(e.trackers["CardFlow"]._active_info)
+        self.assertIsNone(e.trackers["Tuning"].pending_confirm)
         self.assertTrue(d.clear_tuning_state)
         self.assertFalse(d.clear_card_backs)
 
@@ -331,12 +424,12 @@ class PureLogicTests(unittest.TestCase):
         e = self.Action(mode="observer")
         for t in (1.00, 1.04, 1.08):
             e.Step(FrameObservation(t, turn_raw="My", op_played=(278, 0.0, None)))
-        self.assertIsNotNone(e.pending_observer)
+        self.assertIsNotNone(e.trackers["Tuning"].pending_observer)
         # Brief 1-frame miss at 1.10 then card reappears at 1.12 -> must NOT evaluate dice prematurely at 1.36.
         _, d_miss = e.Step(FrameObservation(1.10, turn_raw="My", op_played=(-1, 100.0, None)))
         self.assertIsNone(d_miss.eval_dice_change_token)
         e.Step(FrameObservation(1.12, turn_raw="My", op_played=(278, 0.0, None)))
-        self.assertIsNone(e.pending_observer[2])
+        self.assertIsNone(e.trackers["Tuning"].pending_observer[2])
         _, d_mid = e.Step(FrameObservation(1.36, turn_raw="My", op_played=(278, 0.0, None)))
         self.assertIsNone(d_mid.eval_dice_change_token)
         # At 1.65 (1.08 + 0.57 >= 0.55) dice check triggers and confirms.
@@ -348,7 +441,7 @@ class PureLogicTests(unittest.TestCase):
 
         # 2) _best_slots entry with snapshot_id=None must be excluded from directive.center_best_dists.
         e2 = self.Action()
-        e2.card_flow._best_slots[1] = (10.0, None)
+        e2.trackers["CardFlow"]._best_slots[1] = (10.0, None)
         d = e2._Directive(SensorDirective())
         self.assertNotIn(1, d.center_best_dists)
 

@@ -1,7 +1,7 @@
 """Test drivers that join production sensors and scalar logic explicitly."""
 
 from watcher.enums import ETurn
-from watcher.logic import FrameObservation, SensorDirective
+from watcher.logic import FrameObservation, SensorDirective, StepContext
 
 
 def flush_events(manager):
@@ -30,7 +30,7 @@ def characters_tick(manager, sensor, frame):
     obs = FrameObservation(t)
     engine.clock.Update(obs)
     directive = SensorDirective(char_mode="ingame" if engine.game_started else "none",
-                                unknown_char_slots=tuple(i for i, card in enumerate(engine.characters) if card < 0))
+                                unknown_char_slots=tuple(i for i, card in enumerate(engine.trackers["Characters"].characters) if card < 0))
     sensor.Sense(frame, t, directive, obs)
-    engine._Characters(obs)
+    engine.trackers["Characters"].Step(StepContext(engine, obs, engine.turn, directive))
     flush_events(manager)

@@ -18,9 +18,9 @@ from watcher.engine.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
 from watcher.enums import EGameEvent, ERegionType, ERatioType, ETurn
 from watcher.cv.feature import CropBox
-from watcher.logic import EGameState, FrameObservation, SensorDirective
+from watcher.logic import StepContext, EGameState, FrameObservation, SensorDirective
 from sensor_test_support import flush_events
-from watcher.logic.card_flow import CardFlowLogic
+from watcher.logic.trackers.card_flow import CardFlowLogic
 from pipeline.test_pipeline import fake_database
 
 
@@ -67,7 +67,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
     def TestMissingCardBackWarnsOnceOnlyAfterRoundOne(self):
         manager = self.MakeManager()
         task = manager.sensors.deck
-        flow = manager.logic.card_flow
+        flow = manager.logic.trackers["CardFlow"]
         with patch.object(manager.logic, "LogError") as error:
             for round_number in (0, 1):
                 manager.round = round_number
@@ -96,17 +96,17 @@ class Stage2CorrectnessTests(unittest.TestCase):
                 if first_side == "both":
                     first_indices = range(6)
                 for index in first_indices:
-                    engine.characters[index] = index
+                    engine.trackers["Characters"].characters[index] = index
                 with patch.object(manager.ctx, "EmitEvent") as emit, \
                         patch("watcher.engine.frame_manager.ChracterName", side_effect=lambda card, db: str(card)):
-                    engine._Characters(FrameObservation(0))
+                    engine.trackers["Characters"].Step(StepContext(engine, FrameObservation(0), ETurn.Null, SensorDirective()))
                     flush_events(manager)
                     if first_side == "op":
                         self.assertEqual(manager.op_characters, [3, 4, 5])
                         emit.assert_not_called()
-                    engine.characters = list(range(6))
-                    engine._Characters(FrameObservation(0))
-                    engine._Characters(FrameObservation(0))
+                    engine.trackers["Characters"].characters = list(range(6))
+                    engine.trackers["Characters"].Step(StepContext(engine, FrameObservation(0), ETurn.Null, SensorDirective()))
+                    engine.trackers["Characters"].Step(StepContext(engine, FrameObservation(0), ETurn.Null, SensorDirective()))
                     flush_events(manager)
                     self.assertEqual([call.args[0] for call in emit.call_args_list],
                                      [EGameEvent.MyCharacters, EGameEvent.OpCharacters])
@@ -114,9 +114,9 @@ class Stage2CorrectnessTests(unittest.TestCase):
                     self.assertEqual(emit.call_args_list[1].kwargs["cards"], list(range(6)))
                     self.assertEqual(emit.call_args_list[1].kwargs["names"], ["3", "4", "5"])
                 engine.StartNewGame()
-                self.assertFalse(engine.my_characters_emitted)
-                self.assertFalse(engine.op_characters_emitted)
-                self.assertEqual(engine.characters, [-1] * 6)
+                self.assertFalse(engine.trackers["Characters"].my_characters_emitted)
+                self.assertFalse(engine.trackers["Characters"].op_characters_emitted)
+                self.assertEqual(engine.trackers["Characters"].characters, [-1] * 6)
 
 
     def TestCardFlowUsesQualityVotesAndRejectsWeakSingleFrame(self):
@@ -251,14 +251,15 @@ class Stage2CorrectnessTests(unittest.TestCase):
     def TestNatureAndWisdomConsumptionClearsEpisodeVotes(self):
         manager = self.MakeManager()
         state = manager.logic
-        state.state_name, state.stage, state.drawn_card = "NatureAndWisdom", "Count", 2
-        task = state.nature_count
+        state.EnterSubstate("NatureAndWisdom")
+        state.substates["NatureAndWisdom"].stage, state.substates["NatureAndWisdom"].drawn_card = "Count", 2
+        task = state.substates["NatureAndWisdom"].nature_count
         task.signaled_num_cards = 1
         task.card_recorder = {1: [deque([(0.0, 2, 3.0, 0)])]}
-        with patch.object(task, "Observe"), patch.object(state.nature_select, "Reset") as select:
-            state._Nature(FrameObservation(0), ETurn.Null, SensorDirective())
+        with patch.object(task, "Observe"), patch.object(state.substates["NatureAndWisdom"].nature_select, "Reset") as select:
+            state.substates["NatureAndWisdom"].Step(StepContext(state, FrameObservation(0), ETurn.Null, SensorDirective()))
         select.assert_called_once_with(1, [2])
-        self.assertEqual(state.stage, "Select")
+        self.assertEqual(state.substates["NatureAndWisdom"].stage, "Select")
         self.assertEqual(task.card_recorder, {})
         self.assertEqual(task.signaled_num_cards, 0)
 
@@ -267,7 +268,7 @@ class Stage2CorrectnessTests(unittest.TestCase):
         manager = self.MakeManager("WeMeet")
         manager.my_card_back = np.arange(120, dtype=np.uint8).reshape(12, 10)
         manager.op_card_back = manager.my_card_back.copy()
-        from watcher.logic import FrameObservation
+        from watcher.logic import StepContext, FrameObservation
         manager.sensors.Sense = lambda frame, t, now, directive: FrameObservation(t)
         manager.FindContentBox = lambda frame: setattr(manager, "content_box", (40, 20, 680, 380))
         frame = np.zeros((420, 760, 4), np.uint8)

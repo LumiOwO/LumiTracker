@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 
 import numpy as np
 
-from ..config import cfg, LogDebug, LogInfo
+from watcher.config import cfg, LogDebug, LogInfo
 from watcher.engine.mailbox import FrameSlot
 from watcher.engine.pacer import winmm
 from . import win32_gdi
