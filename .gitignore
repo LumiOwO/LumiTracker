@@ -444,7 +444,6 @@ FodyWeavers.xsd
 /agent/temp
 
 /python/*/
-!/python/Thirdparty/
 /cards
 /temp
 /watcher

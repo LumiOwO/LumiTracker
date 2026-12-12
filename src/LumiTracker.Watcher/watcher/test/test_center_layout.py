@@ -60,13 +60,13 @@ class PreprocessingTests(unittest.TestCase):
         from watcher.cv.text import MatchDigit
         self.assertEqual(MatchDigit(np.zeros((10, 10), np.uint8), fake_database().templates)[0], -1)
 
-    def TestGameOverSingleGrayConversionAndLegacyCrop(self):
+    def TestGameOverSingleGrayConversionAndBounds(self):
         task = make_task(task_type=GameOverSensor)
         box = task.crop_box
         image = task.frame_buffer[box.top:box.bottom, box.left:box.right]
         image[15:45, 10:120, :3] = 255
-        content, valid = task.CropMainContent(image, ctx=task.ctx)
-        self.assertTrue(valid)
+        start, end = task.MainContentBounds(cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY))
+        content = image[start:end]
         self.assertTrue(np.shares_memory(content, image))
         with patch('watcher.sensors.controls.cv2.cvtColor', wraps=cv2.cvtColor) as convert:
             task.DetectGameResult()
@@ -77,32 +77,30 @@ class PreprocessingTests(unittest.TestCase):
         np.testing.assert_array_equal(save.call_args.args[0], content)
         self.assertEqual(save.call_args.args[0].shape[2], 4)
 
-    def TestPoolIdentityAndCleanResizeForBothTasks(self):
-        for task_type in (CenterLayoutSensor, CenterLayoutSensor):
-            task = make_task(task_type=task_type)
-            first = task._Handlers(task._layout_boxes[5])
-            first[0].quality, first[0].details = 1.25, {'l2': .95}
-            task.Reset()
-            second = task._Handlers(task._layout_boxes[2])
-            self.assertIs(first[0], second[0])
-            self.assertEqual((second[0].quality, second[0].details), (0.0, {}))
-            self.assertEqual(len(task._handler_pool), 10)
-            self.assertEqual(len(task._Handlers([task._layout_boxes[1][0]] * 11)), 11)
-            self.assertIs(first[0], task._handler_pool[0])
+    def TestPoolIdentityAndCleanResize(self):
+        task = make_task(task_type=CenterLayoutSensor)
+        first = task._Handlers(task._layout_boxes[5])
+        first[0].quality, first[0].details = 1.25, {'l2': .95}
+        task.Reset()
+        second = task._Handlers(task._layout_boxes[2])
+        self.assertIs(first[0], second[0])
+        self.assertEqual((second[0].quality, second[0].details), (0.0, {}))
+        self.assertEqual(len(task._handler_pool), 10)
+        self.assertEqual(len(task._Handlers([task._layout_boxes[1][0]] * 11)), 11)
+        self.assertIs(first[0], task._handler_pool[0])
 
-    def TestBothTasksReusePoolAcrossTicks(self):
-        for task_type, options in ((CenterLayoutSensor, {}), (CenterLayoutSensor, {})):
-            task = make_task(task_type=task_type, **options)
-            task.DetectCenterCards = lambda read_costs=True: (task._layout_boxes[2], [-1, -1])
-            seen = []
-            def update(handlers, *args, **kwargs):
-                seen.append(tuple(id(handler) for handler in handlers))
-                return [(-1, 100.0, {}) for _ in handlers]
-            with patch.object(ActionCardHandler, 'UpdateBatch', side_effect=update):
-                sense_center(task)
-                task.ctx.clock.AdvanceTo(.02)
-                sense_center(task)
-            self.assertEqual(seen[0], seen[1])
+    def TestReusePoolAcrossTicks(self):
+        task = make_task(task_type=CenterLayoutSensor)
+        task.DetectCenterCards = lambda read_costs=True: (task._layout_boxes[2], [-1, -1])
+        seen = []
+        def update(handlers, *args, **kwargs):
+            seen.append(tuple(id(handler) for handler in handlers))
+            return [(-1, 100.0, {}) for _ in handlers]
+        with patch.object(ActionCardHandler, 'UpdateBatch', side_effect=update):
+            sense_center(task)
+            task.ctx.clock.AdvanceTo(.02)
+            sense_center(task)
+        self.assertEqual(seen[0], seen[1])
 
 
 class HandoffTests(unittest.TestCase):

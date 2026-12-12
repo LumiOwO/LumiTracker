@@ -1,6 +1,5 @@
 """Pure signal acceptance tests; deliberately isolated from all image libraries."""
 
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -9,7 +8,7 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from watcher.logic import GameLogicEngine, FrameObservation, DepartureProbeObs, SensorDirective, LogicTracker, SubstateBase
+from watcher.logic import GameStateMachine, FrameObservation, DepartureProbeObs, SensorDirective, LogicTracker, SubstateBase
 
 assert "cv2" not in sys.modules, "watcher.logic must not load OpenCV"
 
@@ -20,7 +19,7 @@ from watcher.enums import ETurn
 class PureLogicTests(unittest.TestCase):
     def test_deferred_slot_preserves_filter_state_only_for_valid_layout(self):
         from watcher.logic.trackers.card_select import CardSelectHelper
-        helper = CardSelectHelper(GameLogicEngine(), 2)
+        helper = CardSelectHelper(GameStateMachine(), 2)
         helper.filters = [Mock(), Mock()]
         for flt in helper.filters:
             flt.Filter.return_value = -1
@@ -125,7 +124,7 @@ class PureLogicTests(unittest.TestCase):
             self.assertIsNone(e._active_substate)
 
     def Action(self, mode="self"):
-        engine = GameLogicEngine(observer_mode=mode)
+        engine = GameStateMachine(observer_mode=mode)
         engine.state_name = "ActionPhase"
         engine.game_started = True
         engine.turn = ETurn.My
@@ -224,13 +223,13 @@ class PureLogicTests(unittest.TestCase):
         self.assertTrue(d.history_capture_armed)
         _, d = e.Step(FrameObservation(4, my_card_back_ready=True, op_card_back_ready=True))
         self.assertFalse(d.history_capture_armed)
-        e = GameLogicEngine()
+        e = GameStateMachine()
         events, d = self.Feed(e, [i / 10 for i in range(5)], round_num=5, my_card_back_ready=True)
         self.assertEqual([v.event for v in events], ["GameStart", "Round"])
         self.assertTrue(e.mid_match_join)
         self.assertEqual(e.first_turn, ETurn.Null)
         self.assertFalse(d.clear_card_backs)
-        e = GameLogicEngine()
+        e = GameStateMachine()
         directives = [e.Step(FrameObservation(i / 10, game_start=True, game_start_dist=0))[1] for i in range(5)]
         self.assertTrue(any(d.clear_card_backs for d in directives))
         e = self.Action()
@@ -272,7 +271,7 @@ class PureLogicTests(unittest.TestCase):
             self.assertEqual(e.is_observer, mode == "observer")
         for invalid in (None, "AUTO", "", 1):
             with self.assertRaises(ValueError):
-                GameLogicEngine(invalid)
+                GameStateMachine(invalid)
 
     def ObserverRun(self, visible, frac=0.1, mean=8, pre=8, post=8, raw="My"):
         e = self.Action("observer")
@@ -379,7 +378,7 @@ class PureLogicTests(unittest.TestCase):
         root.mkdir(exist_ok=True)
         results = []
         for speed in (1, 2):
-            e = GameLogicEngine(observer_mode="self")
+            e = GameStateMachine(observer_mode="self")
             events = []
             with tempfile.TemporaryDirectory(dir=root) as directory:
                 path = Path(directory) / "observations.jsonl"
@@ -422,7 +421,7 @@ class PureLogicTests(unittest.TestCase):
         self.assertEqual(d_late.departure_probes, [])
 
     def test_history_pending_does_not_arm_commit_and_tuning_carries_entry_t(self):
-        e = GameLogicEngine(observer_mode="self")
+        e = GameStateMachine(observer_mode="self")
         e.state_name = "StartingHand"
         e.game_started = True
         # Single History hit must sample (history_sampling=True) without arming commit (history_capture_armed=False).

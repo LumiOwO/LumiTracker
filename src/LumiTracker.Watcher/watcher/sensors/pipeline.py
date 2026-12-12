@@ -78,11 +78,9 @@ class VisualSensorPipeline:
         if directive.clear_tuning_state:
             self.tuning.Reset("tuning")
         if directive.clear_dice_baseline:
-            self.tuning.pre_dice_lab = None
-            self.tuning.pre_dice_count = -1
+            self.tuning.ClearDiceBaseline()
         if directive.invalidate_preview_before_t is not None:
-            self.tuning._preview_valid_after = directive.invalidate_preview_before_t
-            self.tuning._last_sample_t = directive.invalidate_preview_before_t
+            self.tuning.InvalidatePreviewBefore(directive.invalidate_preview_before_t)
 
     def Sense(self, frame, t, now_iso, directive):
         self._Apply(directive)
@@ -102,7 +100,7 @@ class VisualSensorPipeline:
         if directive.card_back_pre_game:
             tick = math.floor((t + 1e-9) / 0.10)
             idle = (all(directive.idle_flags.get(name, True) for name in ("round", "turn", "history"))
-                    and not self.card_back._calibration and not self.card_back._history_stability)
+                    and not self.card_back.is_busy)
             if tick == self._recovery_tick and idle:
                 directive = replace(directive, need_turn=False, need_round=False, need_card_back=False)
             self._recovery_tick = tick

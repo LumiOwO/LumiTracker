@@ -13,6 +13,10 @@ HISTORY_THRESHOLD = 0.70
 class CardBackSensor(VisualSensor):
     idle_key = "history"
 
+    @property
+    def is_busy(self):
+        return bool(self._calibration or self._history_stability)
+
     def __init__(self, ctx):
         super().__init__(ctx)
         self.Reset()

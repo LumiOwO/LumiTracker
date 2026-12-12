@@ -4,7 +4,7 @@ Date: 2026-12-12. Branch: `feat/logic-pipeline-v2`. Baseline: `c532d6e`.
 
 ## Status
 
-**PASS — All Phase 9 (v2.4) implementation, host build/test gates, 14-video regression, 7-tape zero-`cv2` replay, 4-generation bare-metal performance targets, and 2-pass staged Astra code review gates passed.**
+**PASS — All Phase 9 (v2.4) implementation, host build/test gates, 14-video regression, 7-tape zero-`cv2` replay, 4-generation bare-metal performance targets, and 2-pass staged code review gates passed.**
 
 Edits remain confined to the `logic-pipeline-v2` worktree. No `develop`, `backend-cv-optimization`, `_shared`, `cards/`, C# UI, or native launcher files were modified.
 
@@ -50,17 +50,17 @@ Same host, same bundled `python/python.exe`, single reused BGRA `slot` (matching
   - `clip_spectator_1080p`: **0** bogus `[-1]*5` flushes (`0.905 ms` mean, `144.6` 1% Low FPS).
   - All 14 videos exceed **73+ 1% Low FPS** (`73.0–144.6 FPS`).
 
-## Two-Pass Staged Astra Review & Host Catch Triage
+## Two-Pass Staged Review & Host Catch Triage
 
 - **Host Leader Catches (Fixed)**:
   1. `_align_l2` flat-frame `-1.0` tie-break bug (`29 ms` spikes on `clip_jp_pvp_1080p` / `BV19bCgzLEbo` fade-ins) -> early return on zero norms & moving `scores[y, x] <= -1.0` above tie-breaking lifted `clip_jp_pvp_1080p` 1% Low FPS from `32.2 -> 115.9 FPS`.
   2. `_EnterSubstate` / `_ExitSubstate` missing `[GameState] old ---> new` debug logs -> restored without double-logging on preemption (`--replay` 61/61 PASS).
   3. `DirtyGate.Observe` spurious `_snapshots_dirty` invalidation on repeated non-negative observations + pre-game throttle plan thrash (`742 -> 62` rebuilds).
-- **Staged Code Review Pass 1 (`01a26997-c2c3-70f2-95af-53588c7174d1`) — 0 P0, 3 P1**:
+- **Staged Code Review Pass 1 — 0 P0, 3 P1**:
   - P1 #1 (Low-FPS `<= 15 FPS` peak shedding starving 6-slot `CharInGame`): **Accepted** — fixed via projected poll gap `(t - _last_poller_t) + frame_dt <= 0.08` + 14 FPS regression test.
   - P1 #2 (Idle Round polling suppressing changed ROIs on synthetic 217 ms banner): **Rejected (over-defense)** — real banners last 1.5–2.0s (0.75–1.0s at 2x); bypassing `Due()` on animated center boards regresses 2K latency by ~0.25 ms/f.
   - P1 #3 (In-flight frame emitting stale crossing-epoch telemetry): **Accepted** — scoped `_defer_fps_emit` inside `SessionController._ProcessFrame` with `finally` restoration so live sessions emit under `session.lock` in `_OnPacketCompletedLocked` while direct `OnFrameArrived()` callers remain unaffected.
-- **Staged Code Review Pass 2A (resumed P0) & Pass 2B (cold full, `01a269a5-e9b4-75e0-8500-8866def8e41d`)**:
+- **Staged Code Review Pass 2A (resumed P0) & Pass 2B (cold full)**:
   - Pass 2A: **ZERO P0 ISSUES**.
   - Pass 2B: **ZERO P0 / P1 blockers**, 1 P2 doc mismatch (`spec.md:114` `0.067s -> 0.10s`) -> **Accepted** and reconciled.
 

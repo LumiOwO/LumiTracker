@@ -3,7 +3,6 @@ using LumiTracker.Core.Abstractions;
 using LumiTracker.Core.Protocol;
 using LumiTracker.Core.State;
 using LumiTracker.Watcher;
-using Newtonsoft.Json.Linq;
 using Xunit;
 
 namespace LumiTracker.Tests

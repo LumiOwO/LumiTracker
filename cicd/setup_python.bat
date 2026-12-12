@@ -15,7 +15,7 @@ if "%ALLOW_SHARED_WRITE%"=="0" (
     if errorlevel 1 exit /b 1
 )
 
-for %%D in ("python/Scripts" "python/Lib" "python/images") do (
+for %%D in ("python/Scripts" "python/Lib") do (
     if exist %%D rmdir /s /q %%D
     if exist %%D exit /b 1
 )

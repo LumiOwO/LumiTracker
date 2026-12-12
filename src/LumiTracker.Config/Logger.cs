@@ -1,4 +1,4 @@
-﻿using Newtonsoft.Json;
+using Newtonsoft.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Console;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -12,9 +12,9 @@ namespace LumiTracker.Config
     {
         public CustomJsonTextWriter(TextWriter writer, bool indented) : base(writer)
         {
-            Formatting  = indented ? Formatting.Indented : Formatting.None;
+            Formatting = indented ? Formatting.Indented : Formatting.None;
             Indentation = 2;
-            IndentChar  = ' ';
+            IndentChar = ' ';
         }
 
         protected override void WriteIndent()
@@ -32,28 +32,26 @@ namespace LumiTracker.Config
 
     public class LogHelper
     {
-        public static readonly string AnsiWhite   = "\x1b[37m";
-        public static readonly string AnsiGray    = "\x1b[37m";
-        public static readonly string AnsiRed     = "\x1b[31m";
-        public static readonly string AnsiGreen   = "\x1b[32m";
-        public static readonly string AnsiBlue    = "\x1b[34m";
-        public static readonly string AnsiCyan    = "\x1b[36m";
+        public static readonly string AnsiWhite = "\x1b[37m";
+        public static readonly string AnsiGray = "\x1b[37m";
+        public static readonly string AnsiRed = "\x1b[31m";
+        public static readonly string AnsiGreen = "\x1b[32m";
+        public static readonly string AnsiCyan = "\x1b[36m";
         public static readonly string AnsiMagenta = "\x1b[35m";
-        public static readonly string AnsiYellow  = "\x1b[33m";
-        public static readonly string AnsiOrange  = "\x1b[38;5;208m";
-        public static readonly string AnsiEnd     = "\x1b[39m\x1b[22m";
+        public static readonly string AnsiYellow = "\x1b[33m";
+        public static readonly string AnsiEnd = "\x1b[39m\x1b[22m";
 
         public static readonly Regex AnsiRegex = new Regex(@"\x1b\[\d{1,3}(;\d{1,3})*m", RegexOptions.Compiled);
 
         public static string GetAnsiColor(LogLevel logLevel) => logLevel switch
         {
-            LogLevel.Trace       => AnsiGray,
-            LogLevel.Debug       => AnsiCyan,
+            LogLevel.Trace => AnsiGray,
+            LogLevel.Debug => AnsiCyan,
             LogLevel.Information => AnsiGreen,
-            LogLevel.Warning     => AnsiYellow,
-            LogLevel.Error       => AnsiRed,
-            LogLevel.Critical    => AnsiMagenta,
-            _                    => AnsiWhite,
+            LogLevel.Warning => AnsiYellow,
+            LogLevel.Error => AnsiRed,
+            LogLevel.Critical => AnsiMagenta,
+            _ => AnsiWhite,
         };
 
         public static string GetAnsiColorFromGuid(Guid guid)
@@ -64,13 +62,13 @@ namespace LumiTracker.Config
 
         public static string GetShortLevelStr(LogLevel logLevel) => logLevel switch
         {
-            LogLevel.Trace       => "[TRACE]",
-            LogLevel.Debug       => "[DEBUG]",
+            LogLevel.Trace => "[TRACE]",
+            LogLevel.Debug => "[DEBUG]",
             LogLevel.Information => " [INFO]",
-            LogLevel.Warning     => " [WARN]",
-            LogLevel.Error       => "[ERROR]",
-            LogLevel.Critical    => "[FATAL]",
-            _                    => "  [LOG]",
+            LogLevel.Warning => " [WARN]",
+            LogLevel.Error => "[ERROR]",
+            LogLevel.Critical => "[FATAL]",
+            _ => "  [LOG]",
         };
 
         public static bool ContainsDictOrArray(JToken token)
@@ -93,11 +91,11 @@ namespace LumiTracker.Config
             string res = "";
             using (var stringWriter = new StringWriter())
             {
-                bool indented = forceIndent  ? true  :
+                bool indented = forceIndent ? true :
                                 forceCompact ? false :
                                 ContainsDictOrArray(token);
                 var customWriter = new CustomJsonTextWriter(stringWriter, indented);
-                var serializer   = JsonSerializer.CreateDefault();
+                var serializer = JsonSerializer.CreateDefault();
                 serializer.Serialize(customWriter, token);
                 res = stringWriter.ToString();
             }
@@ -107,8 +105,8 @@ namespace LumiTracker.Config
 
     public class ScopeState
     {
-        public Guid   Guid  { get; set; } = Guid.Empty;
-        public string Name  { get; set; } = "";
+        public Guid Guid { get; set; } = Guid.Empty;
+        public string Name { get; set; } = "";
         public string Color { get; set; } = LogHelper.AnsiWhite;
     }
 
@@ -139,14 +137,10 @@ namespace LumiTracker.Config
 
         private readonly AsyncLocal<ScopeState> _currentScope = new AsyncLocal<ScopeState>();
 
-        public FileLogger(StreamWriter writer, LogLevel minLevel) : this(writer, minLevel, new object())
-        {
-        }
-
         public FileLogger(StreamWriter writer, LogLevel minLevel, object writeLock)
         {
-            _writer    = writer;
-            _minLevel  = minLevel;
+            _writer = writer;
+            _minLevel = minLevel;
             _writeLock = writeLock;
         }
 
@@ -167,10 +161,10 @@ namespace LumiTracker.Config
             if (!IsEnabled(logLevel))
                 return;
 
-            string scope    = _currentScope.Value != null ? $"({_currentScope.Value.Name}) " : "";
+            string scope = _currentScope.Value != null ? $"({_currentScope.Value.Name}) " : "";
             string levelStr = LogHelper.GetShortLevelStr(logLevel);
 
-            string message  = formatter(state, exception);
+            string message = formatter(state, exception);
             message = LogHelper.AnsiRegex.Replace(message, string.Empty); // Filter ansi color text
 
             string timeStr = DateTime.Now.ToString("yyyy/MM/dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
@@ -193,7 +187,7 @@ namespace LumiTracker.Config
 
         public FileLoggerProvider(StreamWriter writer, LogLevel minLevel)
         {
-            _writer   = writer;
+            _writer = writer;
             _minLevel = minLevel;
         }
 

@@ -200,22 +200,6 @@ def extract_search(image, kind="action"):
     return cv2.cvtColor(bgr[:, :, :3], cv2.COLOR_BGR2LAB)
 
 
-def _similarity(query, template):
-    query = np.asarray(query, dtype=np.float32)
-    template = np.asarray(template, dtype=np.float32)
-    if not len(query) or not np.isfinite(query).all() or not np.isfinite(template).all():
-        return -1.0
-    ql = query[:, 0] - query[:, 0].mean()
-    tl = template[:, 0] - template[:, 0].mean()
-    luminance = 0.0
-    if np.std(ql) >= 2.0 and np.std(tl) >= 2.0:
-        luminance = float(np.dot(ql, tl) / (np.linalg.norm(ql) * np.linalg.norm(tl)))
-    qa = (query[:, 1:] - 128.0).ravel()
-    ta = (template[:, 1:] - 128.0).ravel()
-    chroma = float(np.dot(qa, ta) / (np.linalg.norm(qa) * np.linalg.norm(ta) + 80.0))
-    return float(np.clip(0.60 * luminance + 0.40 * chroma, -1.0, 1.0))
-
-
 def score_patch(aligned_lab, template_lab, patch, mask=None):
     x0, y0, x1, y1 = patch
     if mask is None:
@@ -697,10 +681,8 @@ class CardRecognizer:
                                 max(0, round(36 + (patch[1] - 36) * scale)),
                                 min(48, round(24 + (patch[2] - 24) * scale)),
                                 min(72, round(36 + (patch[3] - 36) * scale))] for patch in patches]
-                query_mask = np.pad(safe_mask(kind), SHIFT_RADIUS, constant_values=False)
                 dx, dy = item["offset"]
-                mask = mask & query_mask[SHIFT_RADIUS + dy:SHIFT_RADIUS + dy + 72,
-                                         SHIFT_RADIUS + dx:SHIFT_RADIUS + dx + 48]
+                mask = mask & _query_mask(kind, dx, dy)
                 scores = [score_patch(item["aligned"], template, patch, mask)
                           for patch in patches] if item["aligned"] is not None else [-1.0]
                 item["patch"] = float(np.mean(scores)) if scores else -1.0

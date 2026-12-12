@@ -1,4 +1,4 @@
-﻿namespace LumiTracker.Core.Updating;
+namespace LumiTracker.Core.Updating;
 
 public static class InstallRootAccess
 {

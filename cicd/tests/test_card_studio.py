@@ -1645,7 +1645,7 @@ class CardStudioHttpTests(unittest.TestCase):
         self.assertEqual(res["result"]["enriched"], 1)
         self.assertEqual(res["batch"]["token_candidates"][0]["element"], "Dendro")
 
-    def test_astra_review_fixes_enrichment_cache_breaker_share_talent_sync_and_guards(self):
+    def test_review_fixes_enrichment_cache_breaker_share_talent_sync_and_guards(self):
         from cicd.card_studio.sources import token_enrich
 
         # 1. Real (cid, lang) existing_details cache avoids HTTP calls, and re-enrichment fills missing EN/JP without clobbering manual values.

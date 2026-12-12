@@ -20,7 +20,7 @@ Exploration shows that the changelog is an SPA, which can be problematic to scra
 
 ## Decisions
 
-- **Two-Step Process**: The update process is split into two scripts (Task 1: Fetch, Task 2: Update). 
+- **Two-Step Process**: The update process is split into two scripts (Task 1: Fetch, Task 2: Update).
   - *Rationale*: A human needs to intervene to fill the `share_id`, review translations, and manually download avatar images.
 - **API Diffing Approach**: Fetch the entire bulk JSON API (`/api/v2/{lang}/gcg`) and diff the `name` (zh-HANS) against the local `actions.csv`, `characters.csv`, and `tokens.csv`. Any name not found locally is considered a new card.
   - *Rationale*: The changelog is an SPA without a clean version-specific API endpoint. Diffing is significantly faster and more robust than scraping.
@@ -50,4 +50,3 @@ python.exe agent/scripts/update_cards_db.py <version>
 # Example: python.exe agent/scripts/update_cards_db.py v6.4
 ```
 This will assign sequential internal IDs, update the main CSV databases, append to `share_code.csv`, and migrate all images to their final locations.
-

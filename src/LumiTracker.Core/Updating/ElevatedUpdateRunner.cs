@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using System.Text;
 using LumiTracker.Config;
 using Microsoft.Extensions.Logging.Abstractions;

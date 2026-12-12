@@ -17,8 +17,7 @@ from watcher.engine.clock import VirtualClock
 from watcher.engine.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
 from watcher.enums import EGameEvent, ERegionType, ERatioType, ETurn
-from watcher.cv.feature import CropBox
-from watcher.logic import StepContext, EGameState, FrameObservation, SensorDirective
+from watcher.logic import StepContext, FrameObservation, SensorDirective
 from sensor_test_support import flush_events
 from watcher.logic.trackers.card_flow import CardFlowLogic
 from pipeline.test_pipeline import fake_database
@@ -52,16 +51,16 @@ class Stage2CorrectnessTests(unittest.TestCase):
 
     def TestActionPhaseKeepsMissingCardBackThroughRoundOne(self):
         manager = self.MakeManager()
-        manager.state = EGameState.ActionPhase
+        manager.logic.state_name = "ActionPhase"
         for round_number in (0, 1, 2):
-            manager.round = round_number
+            manager.logic.round = round_number
             for my_missing, op_missing in ((True, True), (True, False), (False, True), (False, False)):
                 manager.logic.my_card_back_ready = not my_missing
                 manager.logic.op_card_back_ready = not op_missing
-                directive = manager.logic._Directive(SensorDirective())
+                directive = manager.logic.CurrentDirective()
                 self.assertEqual(directive.need_card_back, my_missing or op_missing)
                 self.assertEqual(manager.sensors._sensors.count(manager.sensors.card_back), 1)
-            self.assertFalse(manager.logic._Directive(SensorDirective()).need_card_back)
+            self.assertFalse(manager.logic.CurrentDirective().need_card_back)
 
 
     def TestMissingCardBackWarnsOnceOnlyAfterRoundOne(self):
@@ -70,20 +69,20 @@ class Stage2CorrectnessTests(unittest.TestCase):
         flow = manager.logic.trackers["CardFlow"]
         with patch.object(manager.logic, "LogError") as error:
             for round_number in (0, 1):
-                manager.round = round_number
+                manager.logic.round = round_number
                 self.assertFalse(task._IsCardBackValid(False))
                 self.assertFalse(task._IsCardBackValid(True))
                 flow.Observe(FrameObservation(0))
             error.assert_not_called()
             self.assertFalse(flow.invalid_card_back_notified)
-            manager.round = 2
+            manager.logic.round = 2
             for _ in range(2):
                 self.assertFalse(task._IsCardBackValid(False))
                 self.assertFalse(task._IsCardBackValid(True))
                 flow.Observe(FrameObservation(0))
             error.assert_called_once()
         task.scale = 1.0
-        manager.my_card_back = np.ones((3, 3), np.uint8)
+        manager.sensors.card_backs.my_card_back = np.ones((3, 3), np.uint8)
         self.assertTrue(task._IsCardBackValid(False))
 
 
@@ -98,11 +97,11 @@ class Stage2CorrectnessTests(unittest.TestCase):
                 for index in first_indices:
                     engine.trackers["Characters"].characters[index] = index
                 with patch.object(manager.ctx, "EmitEvent") as emit, \
-                        patch("watcher.engine.frame_manager.ChracterName", side_effect=lambda card, db: str(card)):
+                        patch("watcher.engine.frame_manager.CharacterName", side_effect=lambda card, db: str(card)):
                     engine.trackers["Characters"].Step(StepContext(engine, FrameObservation(0), ETurn.Null, SensorDirective()))
                     flush_events(manager)
                     if first_side == "op":
-                        self.assertEqual(manager.op_characters, [3, 4, 5])
+                        self.assertEqual(manager.logic.op_characters, [3, 4, 5])
                         emit.assert_not_called()
                     engine.trackers["Characters"].characters = list(range(6))
                     engine.trackers["Characters"].Step(StepContext(engine, FrameObservation(0), ETurn.Null, SensorDirective()))
@@ -266,11 +265,10 @@ class Stage2CorrectnessTests(unittest.TestCase):
 
     def TestWemeetResizesCardBacksOncePerEffectiveSize(self):
         manager = self.MakeManager("WeMeet")
-        manager.my_card_back = np.arange(120, dtype=np.uint8).reshape(12, 10)
-        manager.op_card_back = manager.my_card_back.copy()
-        from watcher.logic import StepContext, FrameObservation
+        manager.sensors.card_backs.my_card_back = np.arange(120, dtype=np.uint8).reshape(12, 10)
+        manager.sensors.card_backs.op_card_back = manager.sensors.card_backs.my_card_back.copy()
         manager.sensors.Sense = lambda frame, t, now, directive: FrameObservation(t)
-        manager.FindContentBox = lambda frame: setattr(manager, "content_box", (40, 20, 680, 380))
+        manager.cropper.FindContentBox = lambda frame: setattr(manager.cropper, "content_box", (40, 20, 680, 380))
         frame = np.zeros((420, 760, 4), np.uint8)
         with patch.object(manager, "_ResizeCardBacks", wraps=manager._ResizeCardBacks) as resize_backs, \
                 patch.object(manager.sensors, "OnResize", wraps=manager.sensors.OnResize) as resize_tasks, \
@@ -285,13 +283,13 @@ class Stage2CorrectnessTests(unittest.TestCase):
             manager.OnFrameArrived(frame)
             self.assertEqual(resize_backs.call_count, 1)
             self.assertEqual(resize_image.call_count, 2)
-            manager.FindContentBox = lambda buffer: setattr(manager, "content_box", (20, 10, 740, 415))
+            manager.cropper.FindContentBox = lambda buffer: setattr(manager.cropper, "content_box", (20, 10, 740, 415))
             manager.Resize(760, 420)
             manager.OnFrameArrived(frame)
             resize_backs.assert_called_with(720, 405, ERatioType.E16_9)
             self.assertEqual(resize_image.call_count, 4)
         box = manager.ctx.regions[ERatioType.E16_9][ERegionType.CardBack]
-        self.assertEqual(manager.my_card_back.shape, (round(405 * box[3]), round(720 * box[2])))
+        self.assertEqual(manager.sensors.card_backs.my_card_back.shape, (round(405 * box[3]), round(720 * box[2])))
 
 
 if __name__ == "__main__":

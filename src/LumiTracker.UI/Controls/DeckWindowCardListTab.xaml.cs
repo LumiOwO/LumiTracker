@@ -1,4 +1,4 @@
-﻿using LumiTracker.ViewModels.Windows;
+using LumiTracker.ViewModels.Windows;
 using LumiTracker.Models;
 using System.Windows.Controls;
 using System.Collections.ObjectModel;
@@ -8,7 +8,7 @@ using System.ComponentModel;
 namespace LumiTracker.Controls
 {
     /// <summary>
-    /// Interaction logic for PlayedCardsTabItem.xaml
+    /// Interaction logic for DeckWindowCardListTab.xaml
     /// </summary>
     public partial class DeckWindowCardListTab : UserControl
     {
@@ -44,17 +44,14 @@ namespace LumiTracker.Controls
 
         public double WindowWidth
         {
-            get { return (double)GetValue(WindowWidthProperty); }
-            set { SetValue(WindowWidthProperty, value); }
-        }
-
-        public static readonly DependencyProperty VerticalScrollBarVisibilityProperty = DependencyProperty.Register(
-            "VerticalScrollBarVisibility", typeof(ScrollBarVisibility), typeof(DeckWindowCardListTab), new PropertyMetadata(ScrollBarVisibility.Hidden));
-
-        public ScrollBarVisibility VerticalScrollBarVisibility
-        {
-            get { return (ScrollBarVisibility)GetValue(VerticalScrollBarVisibilityProperty); }
-            set { SetValue(VerticalScrollBarVisibilityProperty, value); }
+            get
+            {
+                return (double)GetValue(WindowWidthProperty);
+            }
+            set
+            {
+                SetValue(WindowWidthProperty, value);
+            }
         }
 
         public static readonly DependencyProperty NumberToTouchProperty = DependencyProperty.Register(

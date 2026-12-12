@@ -4,10 +4,10 @@
             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
             xmlns:helpers="clr-namespace:LumiTracker.Helpers"
-            xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
+            xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
             xmlns:ctrls="clr-namespace:LumiTracker.Controls"
             xmlns:system="clr-namespace:System;assembly=System.Runtime"
-            mc:Ignorable="d" 
+            mc:Ignorable="d"
             d:DesignHeight="450" d:DesignWidth="800">
     <UserControl.Resources>
     <ResourceDictionary>
@@ -15,7 +15,6 @@
             <ui:ThemesDictionary Theme="Dark" />
         </ResourceDictionary.MergedDictionaries>
 
-        <helpers:SizeWithRatioConverter x:Key="SizeWithRatioConverter" />
 
         <SolidColorBrush x:Key="HeaderBackground" Color="#2b2b29" />
 

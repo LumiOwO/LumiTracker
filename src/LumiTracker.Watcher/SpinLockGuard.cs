@@ -1,4 +1,4 @@
-﻿namespace LumiTracker.Watcher
+namespace LumiTracker.Watcher
 {
     public ref struct SpinLockGuard
     {

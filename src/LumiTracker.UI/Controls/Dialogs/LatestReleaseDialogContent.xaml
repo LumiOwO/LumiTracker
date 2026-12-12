@@ -1,8 +1,8 @@
 ﻿<UserControl x:Class="LumiTracker.Controls.LatestReleaseDialogContent"
             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
-            xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
             xmlns:helpers="clr-namespace:LumiTracker.Helpers"
             xmlns:ctrls="clr-namespace:LumiTracker.Controls"
             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
@@ -10,13 +10,12 @@
             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
             mc:Ignorable="d">
     <UserControl.Resources>
-        <helpers:SizeWithRatioConverter x:Key="SizeWithRatioConverter" />
         <helpers:BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
 
         <SolidColorBrush x:Key="TextControlPlaceholderForeground" Color="#909090"/>
 
         <!-- Remove IsFocused trigger -->
-        <Style x:Key="CustomRichTextBoxStyle" 
+        <Style x:Key="CustomRichTextBoxStyle"
             TargetType="{x:Type RichTextBox}"
             BasedOn="{StaticResource DefaultRichTextBoxStyle}">
             <Setter Property="Template">
@@ -74,17 +73,17 @@
             Margin="10,0,0,0"
             FontWeight="Bold"
             FontSize="20"
-            Visibility="{Binding ShowDonationPrompt, 
+            Visibility="{Binding ShowDonationPrompt,
                 Converter={StaticResource BooleanToVisibilityConverter},
                 ConverterParameter=Collapsed}"
             >
             <Run Text="{svs:Localization Donate_Prompt}"/>
             <Run Foreground="Red" Text="♥"/>
         </TextBlock>
-        
+
         <RichTextBox
             Grid.Row="1"
-            x:Name="MainContent" 
+            x:Name="MainContent"
             Margin="10, 15, 10, 0"
             Padding="10, 8, 20, 0"
             IsReadOnly="True"

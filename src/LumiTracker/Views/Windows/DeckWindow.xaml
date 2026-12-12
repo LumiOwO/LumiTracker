@@ -107,7 +107,7 @@
         Width="{Binding Width}"
         HorizontalAlignment="Stretch"
         VerticalAlignment="Bottom"
-        x:Name="MainContent" 
+        x:Name="MainContent"
         >
         <Grid.RowDefinitions>
             <RowDefinition Height="*" />
@@ -121,10 +121,10 @@
             </MultiBinding>
         </Grid.Height>
 
-        <!-- Main Content -->        
-        <Grid 
+        <!-- Main Content -->
+        <Grid
             Grid.Row="0"
-            x:Name="DeckWindowPopup" 
+            x:Name="DeckWindowPopup"
             HorizontalAlignment="Stretch"
             VerticalAlignment="Stretch"
             >
@@ -138,17 +138,17 @@
                 </MultiBinding>
             </Grid.Visibility>
 
-            <TabControl 
+            <TabControl
                 Grid.Row="0"
                 Margin="0,8,0,0"
-                Loaded="OnTabControlLoaded" 
-                x:Name="DeckWindowTabControl" 
+                Loaded="OnTabControlLoaded"
+                x:Name="DeckWindowTabControl"
                 >
 
                 <!-- My Cards -->
-                <TabItem 
-                    Height="{Binding Height, 
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                <TabItem
+                    Height="{Binding Height,
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.042
                         }"
                     Width="{Binding Path=Width, Converter={StaticResource SizeWithRatioConverter}, ConverterParameter=0.5}"
@@ -162,9 +162,9 @@
                             IconMargin="0,0,6,0"
                             Margin="0,0,2,0"
                             Text="{svs:Localization Tab_MyCards}"
-                            FontSize="{Binding Height, 
+                            FontSize="{Binding Height,
                                 RelativeSource={RelativeSource AncestorType={x:Type Window}},
-                                Converter={StaticResource SizeWithRatioConverter}, 
+                                Converter={StaticResource SizeWithRatioConverter},
                                 ConverterParameter=0.0185
                                 }"
                             />
@@ -180,9 +180,9 @@
                 </TabItem>
 
                 <!-- Op Cards -->
-                <TabItem 
-                    Height="{Binding Height, 
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                <TabItem
+                    Height="{Binding Height,
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.042
                         }"
                     Width="{Binding Path=Width, Converter={StaticResource SizeWithRatioConverter}, ConverterParameter=0.5}"
@@ -196,9 +196,9 @@
                             IconMargin="0,0,6,0"
                             Margin="0,0,2,0"
                             Text="{svs:Localization Tab_OpCards}"
-                            FontSize="{Binding Height, 
+                            FontSize="{Binding Height,
                                 RelativeSource={RelativeSource AncestorType={x:Type Window}},
-                                Converter={StaticResource SizeWithRatioConverter}, 
+                                Converter={StaticResource SizeWithRatioConverter},
                                 ConverterParameter=0.0185
                                 }"
                             />
@@ -251,8 +251,8 @@
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            
-            <ToggleButton 
+
+            <ToggleButton
                 x:Name="Expander"
                 Grid.Column="0"
                 IsChecked="True"
@@ -261,8 +261,8 @@
                 FontWeight="Bold"
                 Foreground="Black"
                 Margin="4,0,0,0"
-                FontSize="{Binding Height, 
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                FontSize="{Binding Height,
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.016
                     }"
                 Style="{StaticResource CustomExpandCollapseToggleButtonStyle}"
@@ -273,16 +273,16 @@
             </ToggleButton>
 
             <!-- Expanded -->
-            <TextBlock 
+            <TextBlock
                 Grid.Column="0"
                 Grid.ColumnSpan="2"
                 HorizontalAlignment="Center"
                 VerticalAlignment="Center"
                 FontWeight="Bold"
                 Foreground="Black"
-                Text="{svs:Localization AppName}" 
-                FontSize="{Binding Height, 
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                Text="{svs:Localization AppName}"
+                FontSize="{Binding Height,
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.016
                     }"
                 Visibility="{Binding IsChecked,
@@ -294,7 +294,7 @@
                 />
 
             <!-- Collapsed -->
-            <ui:SymbolIcon 
+            <ui:SymbolIcon
                 Grid.Column="1"
                 Margin="2,3,6,0"
                 HorizontalAlignment="Left"
@@ -306,8 +306,8 @@
                     ConverterParameter=Collapsed,
                     Mode=OneWay
                     }"
-                FontSize="{Binding Height, 
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                FontSize="{Binding Height,
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.025
                     }"
                 Symbol="PlayingCards20" />

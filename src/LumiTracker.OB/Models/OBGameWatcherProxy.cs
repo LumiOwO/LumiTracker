@@ -5,24 +5,21 @@ using LumiTracker.OB.ViewModels.Pages;
 using LumiTracker.ViewModels.Windows;
 using LumiTracker.Core.State;
 using Microsoft.Extensions.Logging;
-using Newtonsoft.Json.Linq;
 using System.IO;
 
 namespace LumiTracker.OB
 {
     public class OBGameWatcherProxy
     {
-        private ScopeState          Scope;
         private readonly MatchEventCoordinator coordinator;
-        public  DeckWindowViewModel DeckWindowViewModel { get; }
-        private string              WorkingDir;
+        public DeckWindowViewModel DeckWindowViewModel { get; }
+        private string WorkingDir;
 
-        private ClientInfo          ClientInfo;
+        private ClientInfo ClientInfo;
 
         public OBGameWatcherProxy(ScopeState scope, ClientInfo clientInfo)
         {
             ClientInfo = clientInfo;
-            Scope = scope;
             WorkingDir = Path.Combine(Configuration.OBWorkingDir, scope.Guid.ToString());
 
             coordinator = new MatchEventCoordinator(new MatchSessionState(Configuration.Constants));

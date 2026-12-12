@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Globalization;
 
 namespace LumiTracker.Config
@@ -35,19 +35,19 @@ namespace LumiTracker.Config
         }
 
         private static readonly uint BetaMask = 0xff;
-        public readonly int Beta  // 8 bits 
+        public readonly int Beta  // 8 bits
         {
             get
             {
                 // Non-beta should be the maximum, so mapping 0 -> 0xff
-                return (int)( ((Data >> 8) + 1) & BetaMask );
+                return (int)(((Data >> 8) + 1) & BetaMask);
             }
         }
         // 0 = non-Beta
         public readonly bool IsBeta => Beta > 0;
 
         private static readonly uint PatchMask = 0xff;
-        public readonly int Patch  // 8 bits 
+        public readonly int Patch  // 8 bits
         {
             get
             {
@@ -61,14 +61,14 @@ namespace LumiTracker.Config
             Debug.Assert(major >= 0 && major <= MajorMask);
             Debug.Assert(minor >= 0 && minor <= MinorMask);
             Debug.Assert(build >= 0 && build <= BuildMask);
-            Debug.Assert(beta  >= 0 && beta  <= BetaMask );
+            Debug.Assert(beta >= 0 && beta <= BetaMask);
             Debug.Assert(patch >= 0 && patch <= PatchMask);
 
-            Data = ( ((uint)major    ) & MajorMask ) << 29
-                |  ( ((uint)minor    ) & MinorMask ) << 24
-                |  ( ((uint)build    ) & BuildMask ) << 16
-                |  ( ((uint)beta - 1 ) & BetaMask  ) << 8
-                |  ( ((uint)patch    ) & PatchMask )
+            Data = (((uint)major) & MajorMask) << 29
+                | (((uint)minor) & MinorMask) << 24
+                | (((uint)build) & BuildMask) << 16
+                | (((uint)beta - 1) & BetaMask) << 8
+                | (((uint)patch) & PatchMask)
                 ;
         }
 
@@ -152,10 +152,10 @@ namespace LumiTracker.Config
 
         public int CompareTo(AppVersion other) => Data.CompareTo(other.Data);
         public static bool operator ==(AppVersion lhs, AppVersion rhs) => lhs.Data == rhs.Data;
-        public static bool operator < (AppVersion lhs, AppVersion rhs) => lhs.Data <  rhs.Data;
+        public static bool operator <(AppVersion lhs, AppVersion rhs) => lhs.Data < rhs.Data;
         public static bool operator <=(AppVersion lhs, AppVersion rhs) => lhs.Data <= rhs.Data;
         public static bool operator !=(AppVersion lhs, AppVersion rhs) => !(lhs == rhs);
-        public static bool operator > (AppVersion lhs, AppVersion rhs) => rhs < lhs;
+        public static bool operator >(AppVersion lhs, AppVersion rhs) => rhs < lhs;
         public static bool operator >=(AppVersion lhs, AppVersion rhs) => rhs <= lhs;
 
         public override bool Equals(object? obj) => obj is AppVersion other && this == other;
@@ -164,7 +164,7 @@ namespace LumiTracker.Config
 
         private string ToVersionString(bool showPatch)
         {
-            string BetaStr  = IsBeta ? $"-Beta{Beta}" : "";
+            string BetaStr = IsBeta ? $"-Beta{Beta}" : "";
             string PatchStr = showPatch ? $"-Patch{Patch}" : "";
             return $"{Major}.{Minor}.{Build}{BetaStr}{PatchStr}";
         }

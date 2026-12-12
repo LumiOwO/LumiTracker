@@ -1,6 +1,5 @@
 using LumiTracker.Controls;
 using LumiTracker.Config;
-using LumiTracker.Core.Abstractions;
 using LumiTracker.Core.Protocol;
 using LumiTracker.Core.State;
 using LumiTracker.Models;
@@ -86,13 +85,19 @@ namespace LumiTracker.UI
             Assert(ReferenceEquals(originalView, chronological.View) && chronological.View.Count == 0,
                 "Match reset replaced the observable view.");
 
-            Assert(model.MyCards.SequenceEqual([model.MyHandList, model.MyInDeckList, model.MyPlayedList,
-                model.MyTunedList, model.MyDiscardedList]), "Overlay zone order failed.");
+            Assert(model.MyCards.SequenceEqual([model.MyHandList,
+                model.MyInDeckList,
+                model.MyPlayedList,
+                model.MyTunedList,
+                model.MyDiscardedList]), "Overlay zone order failed.");
             Assert(model.MyHandList.IsExpanded && !model.MyTunedList.IsExpanded && !model.MyDiscardedList.IsExpanded,
                 "Zone expansion defaults failed.");
             var tab = new DeckWindowCardListTab
             {
-                ViewModel = model, CardLists = model.MyCards, WindowHeight = 900, WindowWidth = 300,
+                ViewModel = model,
+                CardLists = model.MyCards,
+                WindowHeight = 900,
+                WindowWidth = 300,
             };
             tab.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
             void ArrangeTab()

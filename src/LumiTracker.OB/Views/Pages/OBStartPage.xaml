@@ -20,7 +20,6 @@
     mc:Ignorable="d">
 
     <Page.Resources>
-        <helpers:StringToVisibilityConverter x:Key="StringToVisibilityConverter" />
         <helpers:BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
         <helpers:BooleanNotToVisibilityConverter x:Key="BooleanNotToVisibilityConverter" />
 
@@ -34,12 +33,6 @@
                 />
         </DataTemplate>
 
-        <!--<Style 
-            x:Key="HeaderStyle" 
-            TargetType="DataGridColumnHeader" 
-            BasedOn="{StaticResource {x:Type ui:DataGrid}}">
-            <Setter Property="Background" Value="#002c2c2c"/>
-        </Style>-->
 
         <!--  This style is based on Wpf.UI -->
         <Style x:Key="HeaderStyle" TargetType="{x:Type DataGridColumnHeader}">
@@ -86,14 +79,14 @@
 
 
     <StackPanel
-        Margin="-5,0,0,0" 
+        Margin="-5,0,0,0"
         >
         <StackPanel
             Orientation="Horizontal">
 
-            <TextBlock 
-                Margin="5,0,0,0" 
-                Text="{svs:Localization OB_NatId}" 
+            <TextBlock
+                Margin="5,0,0,0"
+                Text="{svs:Localization OB_NatId}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -101,7 +94,7 @@
                 />
 
             <ui:TextBox
-                Margin="18,0,0,0" 
+                Margin="18,0,0,0"
                 FontSize="15"
                 Width="200"
                 TextWrapping="WrapWithOverflow"
@@ -110,9 +103,9 @@
                 Text="{Binding ViewModel.NatId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                 />
 
-            <TextBlock 
-                Margin="20,0,0,0" 
-                Text="{svs:Localization OB_Port}" 
+            <TextBlock
+                Margin="20,0,0,0"
+                Text="{svs:Localization OB_Port}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -120,7 +113,7 @@
                 />
 
             <ui:NumberBox
-                Margin="18,0,0,0" 
+                Margin="18,0,0,0"
                 Padding="8,8.5,8,8.5"
                 FontSize="15"
                 MinWidth="80"
@@ -136,7 +129,7 @@
         <Grid
             Margin="0, 2, 0, 0"
             >
-            <StackPanel 
+            <StackPanel
                 Visibility="{Binding ViewModel.ServerStarted,
                     Converter={StaticResource BooleanNotToVisibilityConverter},
                     ConverterParameter=Hidden,
@@ -144,17 +137,17 @@
                     }"
                 Orientation="Horizontal">
                 <ui:ProgressRing
-                    Grid.Column="2" 
-                    Margin="5,0,0,0" 
+                    Grid.Column="2"
+                    Margin="5,0,0,0"
                     Height="14"
                     Width="14"
                     IsIndeterminate="True"
                     />
-                <TextBlock 
+                <TextBlock
                     Grid.Row="0"
-                    Grid.Column="2" 
-                    Margin="5,0,0,0" 
-                    Text="{svs:Localization OB_ServerStarting}" 
+                    Grid.Column="2"
+                    Margin="5,0,0,0"
+                    Text="{svs:Localization OB_ServerStarting}"
                     FontSize="14"
                     FontWeight="Bold"
                     Foreground="Gray"
@@ -163,7 +156,7 @@
                     />
             </StackPanel>
 
-            <StackPanel 
+            <StackPanel
                 Visibility="{Binding ViewModel.ServerStarted,
                     Converter={StaticResource BooleanToVisibilityConverter},
                     ConverterParameter=Hidden,
@@ -171,14 +164,14 @@
                     }"
                 Orientation="Horizontal">
                 <ui:SymbolIcon
-                    Margin="5,0,0,0" 
+                    Margin="5,0,0,0"
                     FontWeight="Bold"
                     Symbol="Checkmark24"
                     Foreground="Green"
                     FontSize="14"
                     />
-                <TextBlock 
-                    Margin="4,0,0,0" 
+                <TextBlock
+                    Margin="4,0,0,0"
                     FontSize="14"
                     FontWeight="Bold"
                     HorizontalAlignment="Left"
@@ -188,13 +181,13 @@
                     <Run Text="{svs:Localization OB_ServerStarted}"/>
                     <Run/>
                 </TextBlock>
-                <ui:Button 
+                <ui:Button
                     Margin="2,3,0,0"
                     Height="25"
                     Padding="8,0,8,0"
                     Command="{Binding ViewModel.ServerHostAddressCopiedCommand, Mode=OneWay}"
                     >
-                    <TextBlock 
+                    <TextBlock
                         FontSize="14"
                         Text="{svs:Localization Copy}" />
                 </ui:Button>
@@ -215,11 +208,11 @@
             </Grid.RowDefinitions>
 
 
-            <TextBlock 
+            <TextBlock
                 Grid.Row="0"
                 Grid.Column="0"
-                Margin="0,0,10,2" 
-                Text="{svs:Localization OB_IconDirectory}" 
+                Margin="0,0,10,2"
+                Text="{svs:Localization OB_IconDirectory}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -235,15 +228,15 @@
                 HorizontalAlignment="Left"
                 Text="{Binding ViewModel.TokensIconDir, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                 />
-            <ui:Button 
+            <ui:Button
                 Grid.Column="2"
                 Margin="10,2,0,0"
                 Height="30"
                 Padding="9,5,9,6"
                 Command="{Binding ViewModel.SelectTokensIconDirCommand, Mode=OneWay}"
                 >
-                <TextBlock 
-                    FontSize="14" 
+                <TextBlock
+                    FontSize="14"
                     Text="{svs:Localization OB_ChangeDir}"/>
 
             </ui:Button>
@@ -255,12 +248,12 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            
-            <TextBlock 
+
+            <TextBlock
                 Grid.Column="0"
-                Margin="0,0,10,0" 
+                Margin="0,0,10,0"
                 FontWeight="Bold"
-                Text="{svs:Localization OB_MaxTokens}" 
+                Text="{svs:Localization OB_MaxTokens}"
                 FontSize="15"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
@@ -279,14 +272,14 @@
         </Grid>
 
 
-        <StackPanel 
+        <StackPanel
             Margin="5, 15, 0, 0"
             Orientation="Horizontal">
-            <ui:Button 
+            <ui:Button
                 Height="Auto"
                 Padding="9,5,9,6"
                 Command="{Binding ViewModel.LocateLogFileCommand, Mode=OneWay}">
-                <TextBlock 
+                <TextBlock
                     FontSize="14"
                     Text="{svs:Localization LogFile}" />
                 <ui:Button.Icon>
@@ -294,12 +287,12 @@
                 </ui:Button.Icon>
             </ui:Button>
 
-            <ui:Button 
+            <ui:Button
                 Height="Auto"
                 Margin="10, 0, 0, 0"
                 Padding="9,5,9,6"
                 Command="{Binding ViewModel.LocateAppDirCommand, Mode=OneWay}">
-                <TextBlock 
+                <TextBlock
                     FontSize="14"
                     Text="{svs:Localization AppPath}" />
                 <ui:Button.Icon>
@@ -316,7 +309,7 @@
             MaxHeight="275"
             >
             <ui:DataGrid.Columns>
-                <DataGridTemplateColumn 
+                <DataGridTemplateColumn
                     Header=""
                     MinWidth="5"
                     Width="Auto">
@@ -328,7 +321,7 @@
                     </DataGridTemplateColumn.HeaderTemplate>
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <ui:Button 
+                            <ui:Button
                                 Height="Auto"
                                 Margin="5, 2"
                                 Padding="6,3,8,3"
@@ -344,8 +337,8 @@
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTemplateColumn 
-                    Header="{svs:Localization OB_Header_Connected}" 
+                <DataGridTemplateColumn
+                    Header="{svs:Localization OB_Header_Connected}"
                     MinWidth="50"
                     Width="Auto">
                     <DataGridTemplateColumn.HeaderStyle>
@@ -360,7 +353,7 @@
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
                                 >
-                            <StackPanel 
+                            <StackPanel
                                 Visibility="{Binding Value.Connected,
                                     Converter={StaticResource BooleanNotToVisibilityConverter},
                                     ConverterParameter=Hidden,
@@ -368,13 +361,13 @@
                                     }"
                                 Orientation="Horizontal">
                                 <TextBlock
-                                    HorizontalAlignment="Left" 
+                                    HorizontalAlignment="Left"
                                     VerticalAlignment="Center"
                                     FontWeight="Bold"
                                     Foreground="Red"
                                     Text="{svs:Localization OBConnectState_None}" />
                             </StackPanel>
-                            <StackPanel 
+                            <StackPanel
                                 Visibility="{Binding Value.Connected,
                                     Converter={StaticResource BooleanToVisibilityConverter},
                                     ConverterParameter=Hidden,
@@ -382,7 +375,7 @@
                                     }"
                                 Orientation="Horizontal">
                                 <TextBlock
-                                    HorizontalAlignment="Left" 
+                                    HorizontalAlignment="Left"
                                     VerticalAlignment="Center"
                                     FontWeight="Bold"
                                     Foreground="Green"
@@ -392,8 +385,8 @@
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTemplateColumn 
-                    Header="{svs:Localization OB_Header_Name}" 
+                <DataGridTemplateColumn
+                    Header="{svs:Localization OB_Header_Name}"
                     Width="*">
                     <DataGridTemplateColumn.HeaderStyle>
                         <StaticResource ResourceKey="HeaderStyle" />
@@ -416,8 +409,8 @@
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTemplateColumn 
-                    Header="{svs:Localization OB_Header_GameStarted}" 
+                <DataGridTemplateColumn
+                    Header="{svs:Localization OB_Header_GameStarted}"
                     MinWidth="50"
                     Width="Auto">
                     <DataGridTemplateColumn.HeaderStyle>
@@ -437,7 +430,7 @@
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
                                 >
-                            <StackPanel 
+                            <StackPanel
                                 Visibility="{Binding Value.GameStarted,
                                     Converter={StaticResource BooleanNotToVisibilityConverter},
                                     ConverterParameter=Hidden,
@@ -445,13 +438,13 @@
                                     }"
                                 Orientation="Horizontal">
                                 <TextBlock
-                                    HorizontalAlignment="Left" 
+                                    HorizontalAlignment="Left"
                                     VerticalAlignment="Center"
                                     FontWeight="Bold"
                                     Foreground="Gray"
                                     Text="{svs:Localization OB_GameNotStarted}" />
                             </StackPanel>
-                            <StackPanel 
+                            <StackPanel
                                 Visibility="{Binding Value.GameStarted,
                                     Converter={StaticResource BooleanToVisibilityConverter},
                                     ConverterParameter=Hidden,
@@ -459,7 +452,7 @@
                                     }"
                                 Orientation="Horizontal">
                                     <TextBlock
-                                    HorizontalAlignment="Left" 
+                                    HorizontalAlignment="Left"
                                     VerticalAlignment="Center"
                                     FontWeight="Bold"
                                     Foreground="#f9ca24"
@@ -469,8 +462,8 @@
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>
-                <DataGridTemplateColumn 
-                    Header="GUID" 
+                <DataGridTemplateColumn
+                    Header="GUID"
                     MinWidth="200"
                     Width="Auto">
                     <DataGridTemplateColumn.HeaderStyle>
@@ -481,7 +474,7 @@
                     </DataGridTemplateColumn.HeaderTemplate>
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <TextBlock 
+                            <TextBlock
                                 VerticalAlignment="Center"
                                 HorizontalAlignment="Center"
                                 Margin="10, 0"

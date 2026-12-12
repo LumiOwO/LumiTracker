@@ -8,8 +8,18 @@ namespace LumiTracker.Tests
     {
         private static readonly string[] Shared =
         [
-            "ELanguage", "EClientType", "ECaptureType", "EInputType", "EGameEvent", "ERegionType",
-            "ERatioType", "EActionCardType", "EElementType", "ECostType", "EActionCard", "ECharacterCard",
+            "ELanguage",
+            "EClientType",
+            "ECaptureType",
+            "EInputType",
+            "EGameEvent",
+            "ERegionType",
+            "ERatioType",
+            "EActionCardType",
+            "EElementType",
+            "ECostType",
+            "EActionCard",
+            "ECharacterCard",
         ];
 
         [Fact]

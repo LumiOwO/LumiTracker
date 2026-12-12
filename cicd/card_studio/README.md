@@ -52,7 +52,7 @@ Double-click **`cicd\card_studio.bat`** from Explorer (or run `python -B -m cicd
   - Newly fetched candidate tokens default to **`收录`** (`include`) so projected `#id`s appear immediately; switch rare non-hand cards to **`永久忽略`** or **`暂存变体`** as needed. Stage 3 hard-blocks writes if any candidate token remains `pending`.
   - **`收录`** (`include`): add to `cards/generated/tokens.csv` in the exact order shown in Stage 2 (renaming an OBC candidate to a canonical name such as `藏品` automatically silences its original `obc_content_id` in `ignored_non_hand`). Included tokens preview their projected `tokens.csv` `#id` live in the left rail and detail header (`预计 #N` before apply, `已入库 #N` after apply), and can be reordered before apply by dragging items in the left rail or clicking **`↑ 上移`** / **`↓ 下移`** in the detail bar (with `Ctrl+Z` undo and immediate auto-save).
   - **`永久忽略`** (`ignore_non_hand`): cards that never enter hand (direct-equip vehicles, selection-only upgrades, duplicate aliases).
-  - **`暂存变体`** (`defer_variant`): playable hand variants currently indistinguishable under grayscale ORB (e.g. color variants of `呼噜噜秘藏瓶`).
+  - **`暂存变体`** (`defer_variant`): playable hand variants currently indistinguishable under current card descriptors (e.g. color variants of `呼噜噜秘藏瓶`).
   - Already-triaged OBC entries are skipped before downloading images on future fetches.
 - **`旧卡属性变动` (Existing-card diffs & manual patches)**:
   - Auto-detected Yatta cost/element changes default checked; translation diffs default unchecked. Click **`确认变动无误`** to turn the left-rail review indicator green.

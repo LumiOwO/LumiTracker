@@ -8,7 +8,7 @@
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:tray="http://schemas.lepo.co/wpfui/2022/xaml/tray"
     xmlns:svs="clr-namespace:LumiTracker.Services;assembly=LumiTracker.UI"
-    
+
     Title="{Binding ViewModel.AppTitle.Text}"
     Width="1100"
     Height="650"
@@ -25,12 +25,6 @@
     WindowStartupLocation="CenterScreen"
     mc:Ignorable="d"
     >
-    <!--<ui:FluentWindow.InputBindings>
-        <KeyBinding
-            Key="F"
-            Command="{Binding ElementName=AutoSuggestBox, Path=FocusCommand}"
-            Modifiers="Control" />
-    </ui:FluentWindow.InputBindings>-->
 
     <Grid>
         <Grid.RowDefinitions>
@@ -46,7 +40,7 @@
             CloseWindowByDoubleClickOnIcon="False"
             >
             <ui:TitleBar.Icon>
-                <ui:SymbolIcon 
+                <ui:SymbolIcon
                     Symbol="PlayingCards20"
                     Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                               />
@@ -91,6 +85,6 @@
     </Grid>
 
 
-    
-    
+
+
 </ui:FluentWindow>

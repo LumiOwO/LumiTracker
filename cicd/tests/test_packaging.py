@@ -211,6 +211,30 @@ class PackagingTests(unittest.TestCase):
         PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", False, py_files, img_files, patch_only)
         PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", True, py_files, img_files, patch_only)
 
+        for name, bucket, error in (
+            ("fonts/demo.TtF", "patch", "Forbidden font"),
+            ("assets/images/demo.OTF", "assets", "Forbidden font"),
+            ("python/demo.TtF", "python", "Forbidden font"),
+            ("assets/database/old.ANN", "patch", "Legacy ANN"),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, error):
+                extra = {str(app / name)}
+                PACKAGE.validate_staged_release(
+                    root, app, "1.4.0-beta1", True,
+                    py_files | extra if bucket == "python" else py_files,
+                    img_files | extra if bucket == "assets" else img_files,
+                    patch_only | extra if bucket == "patch" else patch_only,
+                )
+
+        # Full-distribution staging root also rejects leaked font files outside app dir.
+        leaked_root_font = root / "leaked.ttf"
+        leaked_root_font.write_bytes(b"fake-ttf")
+        try:
+            with self.assertRaisesRegex(ValueError, "Forbidden font"):
+                PACKAGE.validate_staged_release(root, app, "1.4.0-beta1", False, py_files, img_files, patch_only)
+        finally:
+            leaked_root_font.unlink()
+
         # Future layout without OB or python/ still passes protocol gate cleanly.
         (app / "LumiTrackerOB.exe").unlink()
         PACKAGE.shutil.rmtree(app / "python")
@@ -290,6 +314,8 @@ class PackagingTests(unittest.TestCase):
         self.assertTrue(calls[0][0][0].endswith("LumiTrackerApp.exe"))
         self.assertTrue(calls[1][0][0].endswith("LumiTrackerOB.exe"))
         self.assertEqual("-B", calls[2][0][1])
+        self.assertIn("watcher.protocol.session", calls[2][0][-1])
+        self.assertIn("FrameManager('YuanShen', '', False, ctx=ctx)", calls[2][0][-1])
         self.assertEqual("1", calls[2][2])
         self.assertTrue(calls[0][1])
 

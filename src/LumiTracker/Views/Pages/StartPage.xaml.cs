@@ -1,4 +1,4 @@
-﻿using LumiTracker.Services;
+using LumiTracker.Services;
 using LumiTracker.ViewModels.Pages;
 using Wpf.Ui.Controls;
 
@@ -10,7 +10,7 @@ namespace LumiTracker.Views.Pages
 
         public StartPage(StartViewModel viewModel)
         {
-            ViewModel   = viewModel;
+            ViewModel = viewModel;
             DataContext = this;
 
             InitializeComponent();
@@ -25,8 +25,8 @@ namespace LumiTracker.Views.Pages
         public async Task OnShowDonateDialog()
         {
             var service = App.GetService<StyledContentDialogService>();
-            if (service != null) 
-            { 
+            if (service != null)
+            {
                 await service.ShowDonateDialogAsync();
             }
         }

@@ -24,10 +24,9 @@ from watcher.capture.bit_blt import BitBlt
 from watcher.capture.windows_capture import WindowsCapture
 from watcher.engine.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
-from watcher.enums import EClientType, ETurn
+from watcher.enums import EClientType
 from watcher.engine.mailbox import FrameMailbox, FramePacket, FrameSlot
 from watcher.main import CapturePipeline
-from watcher.engine.pacer import FramePacer
 from watcher.protocol.mailer import ProtocolWriter
 from watcher.protocol.session import SessionController
 from watcher.logic import FrameObservation, SensorDirective
@@ -727,8 +726,7 @@ class LiveFpsTests(unittest.TestCase):
         ctx = RuntimeContext(cfg=config.LoadConfig(overrides={"LOG_INTERVAL": interval}), clock=clock,
                              event_sink=lambda level, data: self.messages.append((level, data)), db=fake_database())
         manager = FrameManager(ctx=ctx)
-        state = SimpleNamespace(GetState=lambda: 0)
-        manager.state = state
+        manager.logic.state_name = "GameNotStarted"
         writer = ProtocolWriter(SID, RecordingStream())
         session = SessionController(manager, writer)
         pipeline = CapturePipeline(ControlledSource(), session)
@@ -753,7 +751,7 @@ class LiveFpsTests(unittest.TestCase):
             pipeline.mailbox.PublishFrame(pixels)
             return original_exchange(None, timeout=0)
         with patch.object(pipeline.mailbox, "CompleteAndPop", side_effect=pop), \
-                patch.object(manager, "FindContentBox", return_value=None) as find, \
+                patch.object(manager.cropper, "FindContentBox", return_value=None) as find, \
                 patch.object(pipeline, "_OnIdle", side_effect=AssertionError("Unexpected timeout")):
             pipeline.MainLoop()
         fps = [data for _, data in self.messages if data.get("type") == "LogFps"]

@@ -11,11 +11,7 @@ import uuid
 from pathlib import Path
 
 from .rules import (
-    ACTION_HEADERS,
     ARTIFACT_ANCHOR_ID,
-    CHAR_HEADERS,
-    TOKEN_HEADERS,
-    apply_name_short_defaults,
     check_write,
     extract_game_version_label,
     inspect_image_health,

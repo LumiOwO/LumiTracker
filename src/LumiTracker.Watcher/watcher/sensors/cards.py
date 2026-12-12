@@ -1,6 +1,5 @@
 """Card recognition, center layouts, and raw motion cues."""
 
-from types import SimpleNamespace
 import os
 import cv2
 import numpy as np
@@ -105,9 +104,7 @@ class PlayedCardSensor(VisualSensor):
                 peer.Begin(frame, directive)
                 if (not self.CanSkip("main", self.card_handler.crop_box, dependencies=dependencies)
                         and not peer.CanSkip("main", peer.card_handler.crop_box, dependencies=dependencies)):
-                    entries = [self._PrecomputedL1(frame, t), peer._PrecomputedL1(frame, t)]
-                    options = {"precomputed_l1": entries} if any(entry is not None for entry in entries) else {}
-                    results = ActionCardHandler.UpdateBatch([self.card_handler, peer.card_handler], frame, self.db, **options)
+                    results = ActionCardHandler.UpdateBatch([self.card_handler, peer.card_handler], frame, self.db)
                     for sensor, result in zip((self, peer), results):
                         sensor._batch_result = (frame, t, result)
                         sensor.ObserveRegion("main", sensor.card_handler.crop_box, result[0] < 0,
@@ -515,8 +512,6 @@ class CenterLayoutSensor(VisualSensor):
             self.bboxes = []
             self.center_buffer = self.frame_buffer[
                 self.center_crop.top:self.center_crop.bottom, self.center_crop.left:self.center_crop.right]
-            self.gray = None
-            self.thresh = None
         if self.CanSkip("center", self.center_art_crop, min_local_points=6, max_age=0.40):
             self._active_layout_cache = None
             self._frame_labs = None
@@ -881,8 +876,6 @@ class DeckFlowSensor(VisualSensor):
         if not self._IsCardBackValid(is_op):
             return
 
-        now = self.ctx.clock.PerfCounter()
-        side = 1 if is_op else 0
         card_back = self.card_backs.op_card_back_scaled if is_op else self.card_backs.my_card_back_scaled
         deck_crop = self.op_deck_crop if is_op else self.my_deck_crop
         name = "op_deck" if is_op else "my_deck"
@@ -905,15 +898,6 @@ class DeckFlowSensor(VisualSensor):
         _, max_val, _, max_loc = cv2.minMaxLoc(result)
         found = max_val > threshold
         self.ObserveRegion(name, deck_crop, not found, dependencies=dependencies)
-
-        if self.ctx.cfg.DEBUG:
-            bboxes = []
-            if not is_op:
-                self.my_deck_buffer = deck_buffer
-                self.my_deck_bboxes = bboxes
-            else:
-                self.op_deck_buffer = deck_buffer
-                self.op_deck_bboxes = bboxes
 
         return int(max_loc[0]) if found else None
 
@@ -942,8 +926,8 @@ class DepartureProbeSensor(VisualSensor):
         self._glide_templates.clear()
         self._probe_times.clear()
 
-    def _ProbeDeparture(self, info):
-        box = info.slot_boxes[0]
+    def _ProbeDeparture(self, snapshot_id, box, thumb, need_flip, need_glide):
+        my_flip = op_flip = down_glide = 0.0
         self.card_backs.PrepareFlipTemplates(box)
         pw, ph = getattr(self.card_backs, "_flip_patch_size", None) or (max(1, box.width // 2), max(1, box.height // 2))
         crop = self.Crop(box)
@@ -957,7 +941,7 @@ class DepartureProbeSensor(VisualSensor):
         shared_back = (not self.card_backs.backs_distinguishable and "my" in self.card_backs._flip_cache and "op" in self.card_backs._flip_cache
                        and self.card_backs._flip_cache["my"][0] == self.card_backs._flip_cache["op"][0])
         probes = (("my", self.card_backs._flip_cache["my"]),) if shared_back else self.card_backs._flip_cache.items()
-        if not getattr(info, "need_flip", True):
+        if not need_flip:
             probes = ()
         for side, (is_bgr, templates) in probes:
             patch = bgr_patch if is_bgr else gray_patch
@@ -966,36 +950,36 @@ class DepartureProbeSensor(VisualSensor):
                 score = max(score, float(cv2.minMaxLoc(cv2.matchTemplate(patch, template, cv2.TM_CCOEFF_NORMED))[1]))
                 if shared_back and score >= 0.70:
                     break
-            name = "max_" + side + "_flip"
-            setattr(info, name, max(getattr(info, name), score))
-            if shared_back:
-                info.max_op_flip = max(info.max_op_flip, score)
-        if (not getattr(info, "need_glide", True) or max(info.max_my_flip, info.max_op_flip) >= FLIP_THRESHOLD
-                or info.max_down_glide >= 0.65 or not info.slot_thumbs):
-            return
+            if side == "my":
+                my_flip = max(my_flip, score)
+            if side == "op" or shared_back:
+                op_flip = max(op_flip, score)
+        if not need_glide or max(my_flip, op_flip) >= FLIP_THRESHOLD:
+            return DepartureProbeObs(my_flip, op_flip, down_glide)
         height, width = self.frame_buffer.shape[:2]
         left, right = max(0, box.left - round(0.14*width)), min(width, box.right + round(0.14*width))
         top, bottom = max(0, box.bottom - round(0.04*height)), min(height, round(0.96*height))
         corridor = self.frame_buffer[top:bottom, left:right]
         size = (round((right-left)*24/box.width), round((bottom-top)*36/box.height))
         if size[0] < 24 or size[1] < 36:
-            return
+            return DepartureProbeObs(my_flip, op_flip, down_glide)
         # Average a 4x4 grid of bilinear samples to avoid aliasing small card details.
         compact = cv2.resize(corridor, (size[0] * 4, size[1] * 4), interpolation=cv2.INTER_LINEAR)
         compact = cv2.resize(compact, (size[0] * 2, size[1] * 2), interpolation=cv2.INTER_LINEAR)
         compact = cv2.resize(compact, size, interpolation=cv2.INTER_LINEAR)
         gray = cv2.cvtColor(compact, cv2.COLOR_BGRA2GRAY if compact.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
-        templates = self._glide_templates.get(info.snapshot_id)
+        templates = self._glide_templates.get(snapshot_id)
         if templates is None:
-            templates = [cv2.resize(info.slot_thumbs[0], (round(24*s), round(36*s)),
+            templates = [cv2.resize(thumb, (round(24*s), round(36*s)),
                                     interpolation=cv2.INTER_AREA) for s in (1.0, 0.80, 0.65, 0.50)]
-            self._glide_templates[info.snapshot_id] = templates
+            self._glide_templates[snapshot_id] = templates
         score = -1.0
         for template in templates:
             score = max(score, cv2.minMaxLoc(cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED))[1])
             if score >= 0.65:
                 break
-        info.max_down_glide = max(info.max_down_glide, float(score))
+        down_glide = max(down_glide, float(score))
+        return DepartureProbeObs(my_flip, op_flip, down_glide)
 
     def Sense(self, frame, t, directive, obs):
         self.Begin(frame, directive)
@@ -1010,13 +994,9 @@ class DepartureProbeSensor(VisualSensor):
                 if snapshot is None:
                     continue
                 box, thumb = snapshot
-                info = SimpleNamespace(snapshot_id=request.snapshot_id, slot_boxes=[box], slot_thumbs=[thumb],
-                    max_my_flip=0.0, max_op_flip=0.0, max_down_glide=0.0,
-                    need_glide=request.need_glide, need_flip=request.need_flip)
-                self._ProbeDeparture(info)
+                obs.departure_probes[request.snapshot_id] = self._ProbeDeparture(
+                    request.snapshot_id, box, thumb, request.need_flip, request.need_glide)
                 self._probe_times[request.snapshot_id] = t
-                obs.departure_probes[request.snapshot_id] = DepartureProbeObs(
-                    info.max_my_flip, info.max_op_flip, info.max_down_glide)
         obs.backs_distinguishable = self.card_backs.backs_distinguishable
         retained = {p.snapshot_id for p in directive.departure_probes}
         retained.update(directive.center_best_snapshot_ids)

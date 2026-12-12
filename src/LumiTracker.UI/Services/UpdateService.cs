@@ -39,12 +39,6 @@ namespace LumiTracker.Services
 
         public ReleaseMeta? ReleaseMeta;
 
-        public Stopwatch? globalStopwatch;
-
-        public long downloadedBytes;
-
-        public long totalBytes;
-
         // Progress dialog UI
         [ObservableProperty]
         private string _progressText = "";
@@ -82,11 +76,11 @@ namespace LumiTracker.Services
         public UpdateContext()
         {
             // Settings UI
-            PromptText         = new ();
-            PromptColor        = Brushes.White;
-            PromptIcon         = SymbolRegular.Question24;
-            PromptShowLoading  = Visibility.Collapsed;
-            PromptShowIcon     = Visibility.Collapsed;
+            PromptText = new();
+            PromptColor = Brushes.White;
+            PromptIcon = SymbolRegular.Question24;
+            PromptShowLoading = Visibility.Collapsed;
+            PromptShowIcon = Visibility.Collapsed;
 
             Reset();
             State = EUpdateState.None;
@@ -95,24 +89,21 @@ namespace LumiTracker.Services
         public void Reset()
         {
             // Controls
-            State              = EUpdateState.GetReleaseMeta;
+            State = EUpdateState.GetReleaseMeta;
             ProgressDialogTask = null;
-            ReleaseMeta        = null;
-            globalStopwatch    = null;
-            downloadedBytes    = 0;
-            totalBytes         = 0;
+            ReleaseMeta = null;
 
             // Progress dialog UI
-            ProgressText       = "";
-            Indeterminate      = true;
-            ElapsedTime        = "";
-            RemainTime         = "";
-            DownloadSpeed      = "";
-            Progress           = 0.0;
-            DownloadedSize     = "0.00 MB";
-            TotalSize          = "0.00 MB";
-            ReadyToRestart     = false;
-            DialogButtonText   = Lang.Cancel;
+            ProgressText = "";
+            Indeterminate = true;
+            ElapsedTime = "";
+            RemainTime = "";
+            DownloadSpeed = "";
+            Progress = 0.0;
+            DownloadedSize = "0.00 MB";
+            TotalSize = "0.00 MB";
+            ReadyToRestart = false;
+            DialogButtonText = Lang.Cancel;
             DialogButtonEnabled = true;
         }
     }
@@ -167,7 +158,6 @@ namespace LumiTracker.Services
                     Configuration.Get<bool>("subscribe_to_beta_updates"), Lang.UpdatePrompt_DefaultPatchLog,
                     token, attempts);
                 token.ThrowIfCancellationRequested();
-                Configuration.SetTemporal("releaseMeta", release);
                 ctx.ReleaseMeta = release;
                 if (Configuration.AppVersion >= release.version)
                 {
@@ -204,20 +194,18 @@ namespace LumiTracker.Services
                 ctx.DialogButtonText = Lang.Cancel;
                 ctx.DialogButtonEnabled = true;
                 var progress = new Progress<UpdateDownloadProgress>(value =>
-                {
-                    if (!installing || ctx.State != EUpdateState.Download)
-                    {
-                        return;
-                    }
-                    ctx.downloadedBytes = value.DownloadedBytes;
-                    ctx.totalBytes = value.TotalBytes;
-                    ctx.ElapsedTime = UpdateFormatting.FormatTime(value.ElapsedSeconds);
-                    ctx.RemainTime = UpdateFormatting.FormatTime(value.RemainingSeconds);
-                    ctx.DownloadSpeed = UpdateFormatting.FormatBytes(value.BytesPerSecond) + "/s";
-                    ctx.DownloadedSize = UpdateFormatting.FormatBytes(value.DownloadedBytes);
-                    ctx.TotalSize = UpdateFormatting.FormatBytes(value.TotalBytes);
-                    ctx.Progress = value.Progress;
-                });
+                                                                    {
+                                                                        if (!installing || ctx.State != EUpdateState.Download)
+                                                                        {
+                                                                            return;
+                                                                        }
+                                                                        ctx.ElapsedTime = UpdateFormatting.FormatTime(value.ElapsedSeconds);
+                                                                        ctx.RemainTime = UpdateFormatting.FormatTime(value.RemainingSeconds);
+                                                                        ctx.DownloadSpeed = UpdateFormatting.FormatBytes(value.BytesPerSecond) + "/s";
+                                                                        ctx.DownloadedSize = UpdateFormatting.FormatBytes(value.DownloadedBytes);
+                                                                        ctx.TotalSize = UpdateFormatting.FormatBytes(value.TotalBytes);
+                                                                        ctx.Progress = value.Progress;
+                                                                    });
                 var stages = new Progress<EUpdateState>(state =>
                 {
                     if (!installing)

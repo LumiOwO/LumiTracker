@@ -1,4 +1,4 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Config;
 using LumiTracker.Models;
 using LumiTracker.Services;
 using LumiTracker.ViewModels.Pages;
@@ -33,7 +33,7 @@ namespace LumiTracker.Controls
 
         public static readonly DependencyProperty TabControlWidthProperty = DependencyProperty.Register(
             "TabControlWidth", typeof(double), typeof(DeckPageDuelHistoryTab), new PropertyMetadata(1.0));
-        
+
         public double TabControlWidth
         {
             get { return (double)GetValue(TabControlWidthProperty); }

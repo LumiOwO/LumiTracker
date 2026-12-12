@@ -52,7 +52,6 @@ class WeMeetContentCropper:
         # Invert the mask to keep non-keyed areas
         mask_inv = cv2.bitwise_not(combined_mask)
         mask_inv = cv2.morphologyEx(mask_inv, cv2.MORPH_OPEN, np.ones((5, 5)), iterations=1)
-        # SaveImage(mask_inv, "temp/temp1.png", remove_alpha=True)
 
         height, width = frame_buffer.shape[:2]
         boxes = []
@@ -92,10 +91,8 @@ class WeMeetContentCropper:
 
     def _RemoveSmallMargins(self, frame_buffer, box):
         x, y, w, h = box
-        # LogDebug(info=f"{(x, y, w, h)}")
         img = frame_buffer[y:y+h, x:x+w]
         image_width, image_height = w, h
-        # SaveImage(img, "temp/temp2.png", remove_alpha=True)
 
         # Convert the image to grayscale
         gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
@@ -107,7 +104,6 @@ class WeMeetContentCropper:
         thres = 10
         borders_rows = np.where((binary.sum(axis=1) <= thres) | (binary.sum(axis=1) >= (image_width - thres)))[0]
         borders_cols = np.where((binary.sum(axis=0) <= thres) | (binary.sum(axis=0) >= (image_height - thres)))[0]
-        # LogDebug(info=f"{borders_rows=}, {borders_cols=}")
 
         # Function to find continuous ranges
         def get_continuous_indices(indices):
@@ -118,7 +114,6 @@ class WeMeetContentCropper:
         # Get continuous rows and columns
         borders_rows = get_continuous_indices(borders_rows)
         borders_cols = get_continuous_indices(borders_cols)
-        # LogDebug(info=f"{borders_rows=}, {borders_cols=}")
 
         top, bottom = 0, image_height
         left, right = 0, image_width
@@ -130,7 +125,6 @@ class WeMeetContentCropper:
             left = max(int(borders_cols[0][-1]) + 1, 0)
         if len(borders_cols) > 0 and borders_cols[-1][-1] == image_width - 1:
             right = min(int(borders_cols[-1][0]), image_width)
-        # SaveImage(img[top:bottom, left:right], "temp/temp3.png", remove_alpha=True)
 
         left   += x
         right  += x

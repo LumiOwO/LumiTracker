@@ -1,5 +1,4 @@
-﻿using LumiTracker.OB.ViewModels.Pages;
-using System.Windows.Input;
+using LumiTracker.OB.ViewModels.Pages;
 using Wpf.Ui.Controls;
 
 
@@ -15,11 +14,6 @@ namespace LumiTracker.OB.Views.Pages
             DataContext = this;
 
             InitializeComponent();
-        }
-
-        private void OnCardsListClicked(object sender, MouseButtonEventArgs e)
-        {
-            e.Handled = true;
         }
     }
 }

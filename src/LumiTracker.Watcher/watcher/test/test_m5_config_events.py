@@ -1,13 +1,11 @@
 """M5 config isolation and complete typed event payload compatibility."""
 
 import copy
-import io
 import json
 import os
 import subprocess
 import sys
 import unittest
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -20,7 +18,6 @@ import numpy as np
 from watcher import config
 from watcher.engine.context import RuntimeContext
 from watcher.enums import EGameEvent, ERegionType
-from watcher.sensors.controls import EGameResult
 from watcher.engine.frame_manager import FrameManager
 from watcher.protocol.schema import InitConfig, ProtocolError
 from watcher.protocol.mailer import ProtocolWriter
@@ -187,7 +184,7 @@ class TypedEventTests(unittest.TestCase):
                     if "card_id" in payload:
                         payload.pop("name", None)
                     with patch("watcher.engine.frame_manager.CardName", side_effect=lambda card, db: "card:" + str(card)), \
-                            patch("watcher.engine.frame_manager.ChracterName", side_effect=lambda card, db: "character:" + str(card)):
+                            patch("watcher.engine.frame_manager.CharacterName", side_effect=lambda card, db: "character:" + str(card)):
                         manager.EmitEvents([EmittedEvent(event, payload)])
                 self.assertEqual(received, [expected])
         self.assertEqual(len(fixtures), 14)

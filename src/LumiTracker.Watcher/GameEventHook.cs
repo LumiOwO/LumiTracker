@@ -4,8 +4,6 @@ using Microsoft.Extensions.Logging;
 using LumiTracker.Config;
 using Newtonsoft.Json.Linq;
 using Newtonsoft.Json;
-using Newtonsoft.Json.Converters;
-
 
 namespace LumiTracker.Watcher
 {
@@ -74,25 +72,25 @@ namespace LumiTracker.Watcher
         }
         public event OnGenshinWindowFoundCallback? GenshinWindowFound;
         public event OnWindowWatcherStartCallback? WindowWatcherStart;
-        public event OnWindowWatcherExitCallback?  WindowWatcherExit;
-        public event OnGameStartedCallback?        GameStarted;
+        public event OnWindowWatcherExitCallback? WindowWatcherExit;
+        public event OnGameStartedCallback? GameStarted;
         public event OnMyActionCardPlayedCallback? MyActionCardPlayed;
         public event OnOpActionCardPlayedCallback? OpActionCardPlayed;
-        public event OnGameOverCallback?           GameOver;
-        public event OnRoundDetectedCallback?      RoundDetected;
+        public event OnGameOverCallback? GameOver;
+        public event OnRoundDetectedCallback? RoundDetected;
         public event OnMyCardsDiscardedCallback? MyCardsDiscarded;
         public event OnMyCardsCreateHandCallback? MyCardsCreateHand;
-        public event OnMyCardsDrawnCallback?       MyCardsDrawn;
-        public event OnMyCardsCreateDeckCallback?  MyCardsCreateDeck;
-        public event OnOpCardsCreateDeckCallback?  OpCardsCreateDeck;
-        public event OnUnsupportedRatioCallback?   UnsupportedRatio;
-        public event OnCaptureTestDoneCallback?    CaptureTestDone;
-        public event OnLogFPSCallback?             LogFPS;
-        public event OnMyCharactersCallback?       MyCharacters;
-        public event OnOpCharactersCallback?       OpCharacters;
-        public event OnActiveIndicesCallback?      ActiveIndices;
-        public event ExceptionHandlerCallback?     ExceptionHandler;
-        public event OnGameEventMessageCallback?   GameEventMessage;
+        public event OnMyCardsDrawnCallback? MyCardsDrawn;
+        public event OnMyCardsCreateDeckCallback? MyCardsCreateDeck;
+        public event OnOpCardsCreateDeckCallback? OpCardsCreateDeck;
+        public event OnUnsupportedRatioCallback? UnsupportedRatio;
+        public event OnCaptureTestDoneCallback? CaptureTestDone;
+        public event OnLogFPSCallback? LogFPS;
+        public event OnMyCharactersCallback? MyCharacters;
+        public event OnOpCharactersCallback? OpCharacters;
+        public event OnActiveIndicesCallback? ActiveIndices;
+        public event ExceptionHandlerCallback? ExceptionHandler;
+        public event OnGameEventMessageCallback? GameEventMessage;
 
         protected void InvokeGenshinWindowFound()
         {
@@ -208,25 +206,25 @@ namespace LumiTracker.Watcher
             other.TrackingIncompleteDetected += InvokeTrackingIncomplete;
             other.GenshinWindowFound += InvokeGenshinWindowFound;
             other.WindowWatcherStart += InvokeWindowWatcherStart;
-            other.WindowWatcherExit  += InvokeWindowWatcherExit;
-            other.GameStarted        += InvokeGameStarted;
+            other.WindowWatcherExit += InvokeWindowWatcherExit;
+            other.GameStarted += InvokeGameStarted;
             other.MyActionCardPlayed += InvokeMyActionCardPlayed;
             other.OpActionCardPlayed += InvokeOpActionCardPlayed;
-            other.GameOver           += InvokeGameOver;
-            other.RoundDetected      += InvokeRoundDetected;
-            other.MyCardsDrawn       += InvokeMyCardsDrawn;
+            other.GameOver += InvokeGameOver;
+            other.RoundDetected += InvokeRoundDetected;
+            other.MyCardsDrawn += InvokeMyCardsDrawn;
             other.MyCardsDiscarded += InvokeMyCardsDiscarded;
             other.MyCardsCreateHand += InvokeMyCardsCreateHand;
-            other.MyCardsCreateDeck  += InvokeMyCardsCreateDeck;
-            other.OpCardsCreateDeck  += InvokeOpCardsCreateDeck;
-            other.UnsupportedRatio   += InvokeUnsupportedRatio;
-            other.CaptureTestDone    += InvokeCaptureTestDone;
-            other.LogFPS             += InvokeLogFPS;
-            other.MyCharacters       += InvokeMyCharacters;
-            other.OpCharacters       += InvokeOpCharacters;
-            other.ActiveIndices      += InvokeActiveIndices;
-            other.ExceptionHandler   += InvokeException;
-            other.GameEventMessage   += InvokeGameEventMessage;
+            other.MyCardsCreateDeck += InvokeMyCardsCreateDeck;
+            other.OpCardsCreateDeck += InvokeOpCardsCreateDeck;
+            other.UnsupportedRatio += InvokeUnsupportedRatio;
+            other.CaptureTestDone += InvokeCaptureTestDone;
+            other.LogFPS += InvokeLogFPS;
+            other.MyCharacters += InvokeMyCharacters;
+            other.OpCharacters += InvokeOpCharacters;
+            other.ActiveIndices += InvokeActiveIndices;
+            other.ExceptionHandler += InvokeException;
+            other.GameEventMessage += InvokeGameEventMessage;
         }
 
         public void UnhookFrom(GameEventHook other)
@@ -236,25 +234,25 @@ namespace LumiTracker.Watcher
             other.TrackingIncompleteDetected -= InvokeTrackingIncomplete;
             other.GenshinWindowFound -= InvokeGenshinWindowFound;
             other.WindowWatcherStart -= InvokeWindowWatcherStart;
-            other.WindowWatcherExit  -= InvokeWindowWatcherExit;
-            other.GameStarted        -= InvokeGameStarted;
+            other.WindowWatcherExit -= InvokeWindowWatcherExit;
+            other.GameStarted -= InvokeGameStarted;
             other.MyActionCardPlayed -= InvokeMyActionCardPlayed;
             other.OpActionCardPlayed -= InvokeOpActionCardPlayed;
-            other.GameOver           -= InvokeGameOver;
-            other.RoundDetected      -= InvokeRoundDetected;
-            other.MyCardsDrawn       -= InvokeMyCardsDrawn;
+            other.GameOver -= InvokeGameOver;
+            other.RoundDetected -= InvokeRoundDetected;
+            other.MyCardsDrawn -= InvokeMyCardsDrawn;
             other.MyCardsDiscarded -= InvokeMyCardsDiscarded;
             other.MyCardsCreateHand -= InvokeMyCardsCreateHand;
-            other.MyCardsCreateDeck  -= InvokeMyCardsCreateDeck;
-            other.OpCardsCreateDeck  -= InvokeOpCardsCreateDeck;
-            other.UnsupportedRatio   -= InvokeUnsupportedRatio;
-            other.CaptureTestDone    -= InvokeCaptureTestDone;
-            other.LogFPS             -= InvokeLogFPS;
-            other.MyCharacters       -= InvokeMyCharacters;
-            other.OpCharacters       -= InvokeOpCharacters;
-            other.ActiveIndices      -= InvokeActiveIndices;
-            other.ExceptionHandler   -= InvokeException;
-            other.GameEventMessage   -= InvokeGameEventMessage;
+            other.MyCardsCreateDeck -= InvokeMyCardsCreateDeck;
+            other.OpCardsCreateDeck -= InvokeOpCardsCreateDeck;
+            other.UnsupportedRatio -= InvokeUnsupportedRatio;
+            other.CaptureTestDone -= InvokeCaptureTestDone;
+            other.LogFPS -= InvokeLogFPS;
+            other.MyCharacters -= InvokeMyCharacters;
+            other.OpCharacters -= InvokeOpCharacters;
+            other.ActiveIndices -= InvokeActiveIndices;
+            other.ExceptionHandler -= InvokeException;
+            other.GameEventMessage -= InvokeGameEventMessage;
         }
 
         public void ParseGameEventMessage(GameEventMessage message)
@@ -342,7 +340,6 @@ namespace LumiTracker.Watcher
             }
             else if (type == EGameEvent.LogFps)
             {
-                //Configuration.Logger.LogDebug("[GameEventHook] OnLogFPS");
                 float fps = message.Data["fps"].ToObject<float>()!;
                 InvokeLogFPS(fps);
             }

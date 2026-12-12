@@ -1,4 +1,4 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Config;
 using LumiTracker.Models;
 using LumiTracker.Services;
 using System.Globalization;
@@ -52,7 +52,7 @@ namespace LumiTracker.ViewModels.Pages
         private int _OBPort = 25251;
 
         [ObservableProperty]
-        private LocalizationTextItem _OBConnectStateText = new ();
+        private LocalizationTextItem _OBConnectStateText = new();
 
         [ObservableProperty]
         private Brush _OBConnectColor = Brushes.White;
@@ -166,9 +166,9 @@ namespace LumiTracker.ViewModels.Pages
             }
 
             CurrentClosingBehavior = Configuration.Get<EClosingBehavior>("closing_behavior");
-            CurrentTheme           = Configuration.Get<ApplicationTheme>("theme");
-            OBHost                 = Configuration.Get<string>("ob_host");
-            OBPort                 = Configuration.Get<int>("ob_port");
+            CurrentTheme = Configuration.Get<ApplicationTheme>("theme");
+            OBHost = Configuration.Get<string>("ob_host");
+            OBPort = Configuration.Get<int>("ob_port");
 
             _isInitialized = true;
         }
@@ -217,14 +217,12 @@ namespace LumiTracker.ViewModels.Pages
 
                     break;
 
-                // TODO: Follow system
-                //SystemThemeWatcher.Watch(this);
-
+                    // TODO: Follow system
             }
         }
 
         [ObservableProperty]
-        private UpdateContext _updateContext = new ();
+        private UpdateContext _updateContext = new();
 
         [RelayCommand]
         public async Task OnUpdateButtonClicked()
@@ -246,7 +244,6 @@ namespace LumiTracker.ViewModels.Pages
         partial void OnCheckSubscribeToBetaUpdatesChanged(bool oldValue, bool newValue)
         {
             Configuration.Set("subscribe_to_beta_updates", newValue);
-            Configuration.RemoveTemporal("releaseMeta");
         }
 
         [ObservableProperty]
@@ -255,7 +252,7 @@ namespace LumiTracker.ViewModels.Pages
         partial void OnRunAsAdminChanged(bool oldValue, bool newValue)
         {
             Configuration.Set("run_as_admin", newValue);
-            if (!IsRunningAsAdmin() && newValue) 
+            if (!IsRunningAsAdmin() && newValue)
             {
                 Application.Current.Dispatcher.Invoke(() =>
                 {

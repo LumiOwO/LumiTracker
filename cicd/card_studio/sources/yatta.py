@@ -10,7 +10,7 @@ from ..rules import (
     parse_yatta_cost,
     recommend_snapshot_top,
 )
-from ..yatta_mapping import COST_PROPS, ELEMENT_TAGS, MONSTER_TAGS, TYPE_TAGS
+from ..yatta_mapping import ELEMENT_TAGS, MONSTER_TAGS, TYPE_TAGS
 from .http_utils import fetch_json
 
 YATTA_API_BASE = "https://gi.yatta.moe/api/v2"

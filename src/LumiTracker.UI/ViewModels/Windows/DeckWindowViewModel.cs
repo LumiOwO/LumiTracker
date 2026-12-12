@@ -10,7 +10,6 @@ using System.Collections.ObjectModel;
 using System.Windows.Data;
 using System.Windows.Media;
 using System.Globalization;
-using Newtonsoft.Json.Linq;
 
 namespace LumiTracker.ViewModels.Windows
 {

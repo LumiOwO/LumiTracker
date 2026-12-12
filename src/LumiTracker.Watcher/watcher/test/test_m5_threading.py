@@ -1093,8 +1093,7 @@ class CaptureTests(unittest.TestCase):
             ctx = RuntimeContext(cfg=config.LoadConfig(overrides={"LOG_INTERVAL":1}), clock=clock,
                                  event_sink=lambda level, data: payloads.append(data), db=fake_database())
             manager = FrameManager(ctx=ctx)
-            state = SimpleNamespace(GetState=lambda: 0)
-            manager.state = state
+            manager.logic.state_name = "GameNotStarted"
             writer = ProtocolWriter(SID, RecordingStream())
             session = SessionController(manager, writer)
             pipeline = CapturePipeline(ControlledSource(), session)

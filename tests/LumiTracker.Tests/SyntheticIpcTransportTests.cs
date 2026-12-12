@@ -4,7 +4,6 @@ using Newtonsoft.Json.Linq;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -68,7 +67,10 @@ namespace LumiTracker.Tests
                         {
                             await mock.GetStream().WriteAsync(EnvelopeCodec.Encode(new()
                             {
-                                SessionId = session, Kind = "event", Seq = ++seq, TimestampMs = 1,
+                                SessionId = session,
+                                Kind = "event",
+                                Seq = ++seq,
+                                TimestampMs = 1,
                                 Payload = new JObject { ["type"] = "Round", ["round"] = i },
                             }), timeout.Token);
                         }
@@ -76,7 +78,11 @@ namespace LumiTracker.Tests
                     }
                     await mock.GetStream().WriteAsync(EnvelopeCodec.Encode(new()
                     {
-                        SessionId = session, Kind = "ack", Seq = ++seq, RequestId = command.RequestId, TimestampMs = 1,
+                        SessionId = session,
+                        Kind = "ack",
+                        Seq = ++seq,
+                        RequestId = command.RequestId,
+                        TimestampMs = 1,
                         Payload = JObject.FromObject(new AckPayload { Command = name, Stage = "completed", Ok = true, State = "paused", Mode = "replay" }),
                     }), timeout.Token);
                 }
@@ -90,7 +96,10 @@ namespace LumiTracker.Tests
                 long start = Stopwatch.GetTimestamp();
                 await host.GetStream().WriteAsync(EnvelopeCodec.Encode(new()
                 {
-                    SessionId = session, Kind = "command", RequestId = request, TimestampMs = 1,
+                    SessionId = session,
+                    Kind = "command",
+                    RequestId = request,
+                    TimestampMs = 1,
                     Payload = JObject.FromObject(new CommandPayload { Name = "status" }),
                 }), timeout.Token);
                 Assert.True(await responses.MoveNextAsync());
@@ -102,7 +111,10 @@ namespace LumiTracker.Tests
             long burstStart = Stopwatch.GetTimestamp();
             await host.GetStream().WriteAsync(EnvelopeCodec.Encode(new()
             {
-                SessionId = session, Kind = "command", RequestId = Guid.NewGuid().ToString("D"), TimestampMs = 1,
+                SessionId = session,
+                Kind = "command",
+                RequestId = Guid.NewGuid().ToString("D"),
+                TimestampMs = 1,
                 Payload = JObject.FromObject(new CommandPayload { Name = "burst" }),
             }), timeout.Token);
             for (int i = 0; i < 500; i++)

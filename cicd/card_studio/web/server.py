@@ -12,7 +12,6 @@ import threading
 import time
 import traceback
 import urllib.parse
-import uuid
 import webbrowser
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -51,7 +50,6 @@ from ..batch import (
     save_batch,
     save_json_atomic,
     set_workflow_flags,
-    utc_now_iso,
 )
 from ..credentials import (
     default_credentials_file,
@@ -284,11 +282,6 @@ class StudioContext:
         except BaseException:
             self._domain_locks.release(domain)
             raise
-
-    def start_exclusive_job(self, name, target):
-        """Start a dataset-exclusive job holding 'cards_write'."""
-        job_id, _ = self.start_domain_job("cards_write", name, target)
-        return job_id
 
     def log(self, message):
         if self.logger is not None:

@@ -1,8 +1,8 @@
 <UserControl x:Class="LumiTracker.Controls.WelcomeDialogContent"
             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
-            xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
             xmlns:helpers="clr-namespace:LumiTracker.Helpers"
             xmlns:ctrls="clr-namespace:LumiTracker.Controls"
             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
@@ -28,19 +28,19 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <TextBlock 
+        <TextBlock
             Grid.Row="0"
-            Margin="5,0,0,0" 
-            Text="{svs:Localization FreeDeclaration}" 
+            Margin="5,0,0,0"
+            Text="{svs:Localization FreeDeclaration}"
             FontSize="18"
             FontWeight="Bold"
             TextWrapping="Wrap"
             />
 
-        <TextBlock 
+        <TextBlock
             Grid.Row="1"
-            Margin="5,10,0,0" 
-            Text="{svs:Localization SafeDeclaration}" 
+            Margin="5,10,0,0"
+            Text="{svs:Localization SafeDeclaration}"
             FontSize="17"
             TextWrapping="Wrap"
             />
@@ -64,9 +64,9 @@
             BorderBrush="#33000000"
             HorizontalAlignment="Left"
             VerticalAlignment="Center"
-            Width="{Binding ActualWidth, 
+            Width="{Binding ActualWidth,
                 RelativeSource={RelativeSource AncestorType={x:Type ui:ContentDialog}},
-                Converter={StaticResource SizeWithRatioConverter}, 
+                Converter={StaticResource SizeWithRatioConverter},
                 ConverterParameter=0.4
                 }"
             Stretch="Uniform"
@@ -79,7 +79,7 @@
             Padding="0"
             Content="「おいセノ、旅人が泣いてるぞ」(@LEMP!KA)"
             NavigateUri="https://www.pixiv.net/artworks/105992583"
-            ToolTip="https://www.pixiv.net/artworks/105992583" 
+            ToolTip="https://www.pixiv.net/artworks/105992583"
             />
     </Grid>
 

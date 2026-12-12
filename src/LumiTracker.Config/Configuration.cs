@@ -1,4 +1,4 @@
-﻿global using IniSection = System.Collections.Generic.Dictionary<string, string>;
+global using IniSection = System.Collections.Generic.Dictionary<string, string>;
 global using IniSettings = System.Collections.Generic.Dictionary<string, System.Collections.Generic.Dictionary<string, string>>;
 
 using Newtonsoft.Json;

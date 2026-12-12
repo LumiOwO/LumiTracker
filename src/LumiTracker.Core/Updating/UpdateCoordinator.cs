@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using LumiTracker.Config;
 
 namespace LumiTracker.Core.Updating;

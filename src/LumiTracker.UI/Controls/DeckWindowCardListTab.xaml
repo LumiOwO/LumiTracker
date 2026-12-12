@@ -9,51 +9,48 @@
             xmlns:sys="clr-namespace:System;assembly=mscorlib"
             xmlns:ctrls="clr-namespace:LumiTracker.Controls"
             xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
-            xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
-            mc:Ignorable="d" 
+            xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+            mc:Ignorable="d"
             d:DesignHeight="450" d:DesignWidth="800">
 
     <UserControl.Resources>
-        <helpers:MultiBooleanAndConverter x:Key="MultiBooleanAndConverter" />
         <helpers:SizeWithRatioConverter x:Key="SizeWithRatioConverter" />
-        <helpers:SizeWithRatioVariableConverter x:Key="SizeWithRatioVariableConverter" />
         <helpers:BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
         <helpers:BooleanNotToVisibilityConverter x:Key="BooleanNotToVisibilityConverter" />
-        <helpers:MultiBooleanAndToVisibilityConverter x:Key="MultiBooleanAndToVisibilityConverter" />
         <helpers:HideNonPositiveIntValueConverter x:Key="HideNonPositiveIntValueConverter" />
         <helpers:HidePositiveIntValueConverter x:Key="HidePositiveIntValueConverter" />
         <helpers:ExpandableCardListMaxHeightConverter x:Key="ExpandableCardListMaxHeightConverter" />
 
         <sys:String x:Key="ItemHeightRatio">0.034</sys:String>
 
-        <SolidColorBrush 
+        <SolidColorBrush
             x:Key="MainContentBackground"
             Color="#ff282c34" />
 
         <DataTemplate x:Key="ActionCardViewTemplate" DataType="{x:Type models:ActionCardView}">
             <ctrls:ActionCardViewListItem
                 Value="{Binding Value, Mode=OneWay}"
-                ItemWidth="{Binding WindowWidth, 
+                ItemWidth="{Binding WindowWidth,
                         RelativeSource={RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}}
                         }"
-                ItemHeight="{Binding WindowHeight, 
+                ItemHeight="{Binding WindowHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}},
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter={StaticResource ItemHeightRatio}
                         }"
-                CostFontSize="{Binding WindowHeight, 
+                CostFontSize="{Binding WindowHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}},
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.016
                         }"
-                NameFontSize="{Binding WindowHeight, 
+                NameFontSize="{Binding WindowHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}},
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.016
                         }"
-                CountFontSize="{Binding WindowHeight, 
+                CountFontSize="{Binding WindowHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}},
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.018
                         }"
                 HideCount="False"
@@ -67,7 +64,7 @@
 
     </UserControl.Resources>
 
-    <Grid 
+    <Grid
         DataContext="{Binding RelativeSource={RelativeSource AncestorType=ctrls:DeckWindowCardListTab}}"
         Background="{StaticResource MainContentBackground}"
         >
@@ -76,8 +73,8 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <ItemsControl 
-            Grid.Row="0" 
+        <ItemsControl
+            Grid.Row="0"
             Visibility="{Binding ViewModel.GameStarted,
                 Converter={StaticResource BooleanToVisibilityConverter},
                 ConverterParameter=Hidden
@@ -95,22 +92,22 @@
                         AccentBrush="{Binding AccentBrush}"
                         IsExpanded="{Binding IsExpanded, Mode=TwoWay}"
                         IsExpandedChanged="OnIsExpandedChanged"
-                        HeaderFontSize="{Binding WindowHeight, 
+                        HeaderFontSize="{Binding WindowHeight,
                             RelativeSource={RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}},
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.018}"
                         />
-                
+
                     <ui:ListView
                         ScrollViewer.VerticalScrollBarVisibility="{Binding ScrollBarVisibility}"
                         ScrollViewer.HorizontalScrollBarVisibility="Hidden"
-                        MaxWidth="{Binding WindowWidth, 
+                        MaxWidth="{Binding WindowWidth,
                             RelativeSource={RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}}
                             }"
                         ItemsSource="{Binding View}"
                         ItemTemplate="{StaticResource ActionCardViewTemplate}"
                         SelectionChanged="DisableListViewSelection"
-                        Visibility="{Binding IsExpanded, 
+                        Visibility="{Binding IsExpanded,
                             Mode=OneWay,
                             Converter={StaticResource BooleanToVisibilityConverter},
                             ConverterParameter=Collapsed}"
@@ -118,16 +115,16 @@
                         <ui:ListView.MaxHeight>
                             <MultiBinding Converter="{StaticResource ExpandableCardListMaxHeightConverter}">
                                 <!-- ItemsControl -->
-                                <Binding 
-                                    Path="." 
+                                <Binding
+                                    Path="."
                                     RelativeSource="{RelativeSource AncestorType=ItemsControl}" />
                                 <!-- Item Index -->
-                                <Binding 
-                                    Path="(ItemsControl.AlternationIndex)" 
+                                <Binding
+                                    Path="(ItemsControl.AlternationIndex)"
                                     RelativeSource="{RelativeSource AncestorType=ContentPresenter}" />
                                 <!-- Header Height -->
-                                <Binding 
-                                    Path="ActualHeight" 
+                                <Binding
+                                    Path="ActualHeight"
                                     ElementName="ExpandableHeader" />
                                 <!-- Card Item Height -->
                                 <Binding
@@ -137,27 +134,27 @@
                                     ConverterParameter="{StaticResource ItemHeightRatio}"
                                     />
                                 <!-- Triggers -->
-                                <Binding 
-                                    Path="NumberToTouch"   
+                                <Binding
+                                    Path="NumberToTouch"
                                     RelativeSource="{RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}}" />
-                                <Binding 
+                                <Binding
                                     Path="ActualHeight"
                                     RelativeSource="{RelativeSource AncestorType=ItemsControl}" />
                             </MultiBinding>
                         </ui:ListView.MaxHeight>
-                        
+
                         <b:Interaction.Triggers>
                             <b:EventTrigger EventName="MouseEnter">
-                                <b:InvokeCommandAction 
-                                    Command="{Binding MouseEnterCommand, 
+                                <b:InvokeCommandAction
+                                    Command="{Binding MouseEnterCommand,
                                         RelativeSource={RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}}
                                         }"
                                     CommandParameter="{Binding .}"
                                 />
                             </b:EventTrigger>
                             <b:EventTrigger EventName="MouseLeave">
-                                <b:InvokeCommandAction 
-                                    Command="{Binding MouseLeaveCommand, 
+                                <b:InvokeCommandAction
+                                    Command="{Binding MouseLeaveCommand,
                                         RelativeSource={RelativeSource AncestorType={x:Type ctrls:DeckWindowCardListTab}}
                                         }"
                                     CommandParameter="{Binding .}"
@@ -180,18 +177,18 @@
                     Converter={StaticResource BooleanNotToVisibilityConverter},
                     ConverterParameter=Hidden
                     }"
-            FontSize="{Binding WindowHeight, 
-                    Converter={StaticResource SizeWithRatioConverter}, 
+            FontSize="{Binding WindowHeight,
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.015
                     }"
             >
-            <Run 
+            <Run
                 Foreground="DarkGray"
                 Text="{svs:Localization GameNotStarted}"
             />
         </TextBlock>
 
-        <Grid 
+        <Grid
             Grid.Row="1"
             Visibility="{Binding ViewModel.GameStarted,
                 Converter={StaticResource BooleanToVisibilityConverter},
@@ -208,22 +205,22 @@
                     Converter={StaticResource HideNonPositiveIntValueConverter},
                     ConverterParameter=Hidden
                     }"
-            FontSize="{Binding WindowHeight, 
-                    Converter={StaticResource SizeWithRatioConverter}, 
+            FontSize="{Binding WindowHeight,
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.015
                     }"
             >
-            <Run 
+            <Run
                 Foreground="White"
                 Text="{svs:Localization Round}"
                 />
-            <Run 
-                Foreground="#f9ca24" 
-                FontWeight="Bold" 
+            <Run
+                Foreground="#f9ca24"
+                FontWeight="Bold"
                 Text="{Binding ViewModel.Round}"
                 />
         </TextBlock>
-        
+
         <!-- Deck Name -->
         <TextBlock
             Margin="0, 5, 0, 5"
@@ -235,21 +232,21 @@
                     Converter={StaticResource HidePositiveIntValueConverter},
                     ConverterParameter=Hidden
                     }"
-            FontSize="{Binding WindowHeight, 
-                    Converter={StaticResource SizeWithRatioConverter}, 
+            FontSize="{Binding WindowHeight,
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.015
                     }"
-            MaxWidth="{Binding WindowWidth, 
-                    Converter={StaticResource SizeWithRatioConverter}, 
+            MaxWidth="{Binding WindowWidth,
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.9
                     }"
             >
-            <Run 
+            <Run
                 Foreground="White"
                 FontWeight="Light"
                 Text="{svs:Localization SetAsActiveSuccess_Message}"
             />
-            <Run 
+            <Run
                 Foreground="#f9ca24"
                 FontWeight="Bold"
             >

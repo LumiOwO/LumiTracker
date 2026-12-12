@@ -37,13 +37,13 @@
 
     </Window.Resources>
 
-    <ItemsControl 
-        x:Name="OverlayCanvas" 
+    <ItemsControl
+        x:Name="OverlayCanvas"
         IsHitTestVisible="False"
         Focusable="False"
         ItemsSource="{Binding ViewModel.Elements}"
         Background="Transparent">
-        
+
         <ItemsControl.ItemsPanel>
             <ItemsPanelTemplate>
                 <Canvas/>
@@ -60,7 +60,7 @@
                         Height="{Binding Position.Height}"
                         ClipToBounds="True">
 
-                <Image Source="{Binding ImageSource}" 
+                <Image Source="{Binding ImageSource}"
                         Stretch="UniformToFill"
                         Visibility="{Binding ViewModel.ImageSource,
                             Converter={StaticResource HideNullValueConverter},

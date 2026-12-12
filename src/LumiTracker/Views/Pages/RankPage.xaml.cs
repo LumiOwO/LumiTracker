@@ -1,4 +1,4 @@
-﻿using LumiTracker.ViewModels.Pages;
+using LumiTracker.ViewModels.Pages;
 using Wpf.Ui.Controls;
 
 

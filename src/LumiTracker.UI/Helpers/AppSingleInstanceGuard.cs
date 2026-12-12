@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using LumiTracker.Config;

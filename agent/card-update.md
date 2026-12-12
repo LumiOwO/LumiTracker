@@ -32,7 +32,7 @@ All deterministic steps (multi-source fetch, image checks, diffing, transactiona
    - **Hand-entering token triage**: newly fetched candidates default to `decision: "include"` with `decision_auto: true` (and any `pending` candidate is hard-blocked at `apply`). Verify **every** candidate (especially `decision_auto: true` or `pending`) against official parent skill, reaction, or global mechanic text (`description`, `parent_context`, announcement) — never skip triage just because `decision` is `"include"` and never guess from titles alone:
      - `include`: enters hand and is playable. Flag nonzero-cost OBC cards still on unverified `Same` element so the human sets the real elemental color. Consolidate identical-art playable sub-cards (e.g. `藏品`, `美露莘的声援`) under one canonical `tokens.csv` name.
      - `ignore_non_hand`: never enters hand (`GCG_TAG_VEHICLE` direct-equip skills like `咬咬鲨鱼`/`咔库库`, selection-only upgrades like `浮彩・xxx`, or duplicate aliases already in `actions.csv`).
-     - `defer_variant`: real hand-entering variant currently indistinguishable under grayscale ORB (e.g. elemental color variants of `呼噜噜秘藏瓶`).
+     - `defer_variant`: real hand-entering variant currently indistinguishable under the current card descriptor (e.g. elemental color variants of `呼噜噜秘藏瓶`).
    - **Character `_short` review**: inspect long/compound character names flagged in `anomalies` and note concise short-name suggestions if needed.
    - **Real anomalies only**: surface degraded sources, missing art, unbound Talents, or unverified element colors from `anomalies`; never pad alerts with routine workflow boilerplate.
 4. Write `review_hints.json` atomically via stdin:
@@ -84,7 +84,7 @@ Hard validator limits (`patch_context.py --write-hints` exits 1 without overwrit
 
 ## 4. Triage Persistence, Rollback & CLI Reference
 
-- **OBC triage persistence**: stored in `cards/metadata.json` under `obc_triage` (`ignored_non_hand` / `deferred_variants`; optional `reason` is reference-only and has no runtime effect). Renaming an included OBC candidate automatically silences its original `obc_content_id`. When upgrading recognition features in `watcher/feature.py`, re-check `obc_triage.deferred_variants` to promote newly distinguishable cards.
+- **OBC triage persistence**: stored in `cards/metadata.json` under `obc_triage` (`ignored_non_hand` / `deferred_variants`; optional `reason` is reference-only and has no runtime effect). Renaming an included OBC candidate automatically silences its original `obc_content_id`. When upgrading recognition features in `watcher/cv/recognition.py`, re-check `obc_triage.deferred_variants` to promote newly distinguishable cards.
 - **Pure-file rollback**: `python -B -m cicd.card_studio.cli rollback <ver> --json` restores `cards/` from `.rollback/` without Git (enforces LIFO across sibling batches targeting the same `cards/`; an unconsumed `.rollback/` blocks re-applying until rolled back). Rebuild DB afterward via `build-db --images`.
 
 | Subcommand (`python -B -m cicd.card_studio.cli ...`) | Purpose |
@@ -94,7 +94,7 @@ Hard validator limits (`patch_context.py --write-hints` exits 1 without overwrit
 | `decode <ver> <codes...> [--apply-to-batch] --json` | Decode share code(s), detect gaps & order conflicts |
 | `dry-run <ver> --json` / `apply <ver> --json` | Pre-flight validate or transactionally write `cards/` |
 | `run-local <ver> [--build] [--no-fast-verify] [--log-file <p>] --json` | One-shot resumable `dry-run`..`fast` + `encode-test` |
-| `build-db [--images] --json` | Rebuild `db.json`, `templates.npz`, enums, and runtime images |
+| `build-db [--images] [--font-path PATH] --json` | Rebuild `db.json`, `templates.npz`, enums, and optional runtime images. Offline font/SVG control templates (`DESCRIPTOR_VERSION = 3`) use `--font-path`, then `LUMITRACKER_FONT_PATH`, `cards/controls/font.local.json`, or a gitignored `cards/fonts/*.ttf` or `.otf` file. |
 | `encode-test <ver> [--key <0..255>] --json` | Generate test deck share code(s) for all new cards |
 | `rollback <ver> --json` | Pure-file restore of last `apply` snapshot |
 | `verify-workbook <xlsx> [--save-verified] --json` | Isolated 6-table byte-for-byte QQ Docs verification (optional clean local overwrite) |

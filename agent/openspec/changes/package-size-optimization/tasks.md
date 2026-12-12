@@ -5,7 +5,7 @@ Status: Completed and independently verified on `develop`.
 ## 0. OpenSpec Checkpoint
 - [x] Author `.openspec.yaml`, `proposal.md`, `design.md`, `tasks.md`, and `specs/package-size-optimization/spec.md` under `agent/openspec/changes/package-size-optimization/`.
 - [x] Maintainer approved plan, confirmed OpenCV 4.10.0 on official `setup.py` base flags, direct build in local `opencv-python` reusing `opencv` 4.10.0, tracking wheel in `cicd/wheels/`, deleting `python/natapp.zip`, and extreme Assets preset.
-- [x] Run Astra (`gpt-6-astra`, `ultra`, `--fast`, read-only) OpenSpec stability review, perform strict fact-based accept/reject triage rejecting over-engineering/over-defensiveness, and finalize OpenSpec docs.
+- [x] Run read-only OpenSpec stability review, perform strict fact-based accept/reject triage rejecting over-engineering/over-defensiveness, and finalize OpenSpec docs.
   - Accepted (#1): preflight internal descendant junctions (`python/Lib`) in `prune_staged_python()` before any deletion + unit test.
   - Accepted (#2): allow minimal packaging-only omission of the Windows FFmpeg DLL matcher in `opencv-python` tag `84` `setup.py` when `WITH_FFMPEG=OFF`.
   - Accepted (#3): premultiply BGR by alpha before `INTER_AREA` avatar downscale and unpremultiply before palette encoding + 256x256 edge-halo unit test.
@@ -45,7 +45,7 @@ Status: Completed and independently verified on `develop`.
 - [x] Run real video parity & timing check (`!test0.mp4` 4,754 frames: 23/23 identical events, CV mean `5.580 -> 4.749 ms` (`-14.9%`), p95 `8.991 -> 7.594 ms` (`-15.5%`), max FPS `179.2 -> 210.6 FPS`; idle-host Stage 1A `fast --benchmark --repeat 3` + `cicd/compare_runs.py` 162/162 PASS).
 - [x] Run isolated Release Publish + `cicd/packaging/package.py` under `agent/temp/package-size-smoke/` (leaving `develop/publish/` untouched) and verify exact sizes (`Package-Python` `83.65 -> 37.86 MB`, `Package-Assets` `36.95 -> 6.00 MB`, `Package-Patch` `10.23 -> 5.07 MB`, 3-Zip total `130.82 -> 48.94 MB` `-62.6%`, `.7z` `96.39 -> 31.49 MB` `-67.3%`, `Setup.exe` `98.75 -> 33.38 MB` `-66.2%`), published Main/OB `--smoke-resources`, and pruned staged `python.exe` imports.
 - [x] Update `agent/README.md` (remove `win32api` from setup import check, update `TargetFramework` doc note, sync wheel/size notes) and verify zero machine-local paths, zero personal identities, and clean `git diff --check`.
-- [x] Generate self-contained offline acceptance report `agent/temp/package-size-upgrade-report.html` (before/after size charts & breakdowns, test & WinRT matrix, CV benchmark & semantic parity, interactive 1x/1.3x/2x/3x avatar & simulated card-row snapshot visual comparison, and Astra review triage + Leader field catches).
+- [x] Generate self-contained offline acceptance report `agent/temp/package-size-upgrade-report.html` (before/after size charts & breakdowns, test & WinRT matrix, CV benchmark & semantic parity, interactive 1x/1.3x/2x/3x avatar & simulated card-row snapshot visual comparison, and review triage + Leader field catches).
 - [x] Commit all verified changes cleanly on `develop` following project commit conventions and report full results + visual comparison HTML path for maintainer review.
 
 ## Final Verification Evidence

@@ -29,11 +29,11 @@ Methodology: fresh subprocess per video, full native FPS (60 fps unskipped / 30 
 
 - **14/14 Real PC Videos Event Parity**: 11/14 exact event sequence match vs `v2.4`, plus 3/14 (`BV19bCgzLEbo_0_80`, `BV19bCgzLEbo_full`, `clip_up_pvp_1080p`) 100% identical event multiset where the new SVG `history_icon` ZNCC matcher accurately detects the true post-mulligan History button under Bilibili's watermark 4–10s earlier than legacy PHash (emitting the exact same 5-card `MyDrawn` before `Round 1` instead of waiting for `Round 1`). Observer mode flags match 14/14; `BV19bCgzLEbo_full` 1/1 tuning zero false positives; `2024-06-28_2k` 5/5 rapid tuning; `clip_spectator_1080p` 0 `[-1]*5` flushes.
 
-## 3. Two-Pass Staged Code Diff Review (`gpt-6.3-astra`, `high`, non-fast)
+## 3. Two-Pass Staged Code Diff Review
 
-- **Pass 1** (thread `01a26b75-6e46-7493-849c-8f5220b3dac3`): 12 findings (`R1-1..R1-12`).
+- **Pass 1**: 12 findings (`R1-1..R1-12`).
   - **Accepted (10)**: `R1-2` (removed buggy `< 0.68` L2 cap in zoom retry), `R1-4` (real `inline_controls` pairwise audit), `R1-5` (strict local `text_specs.json` & `icons/*.svg` requirement), `R1-6` (indistinguishable/tofu-box font rejection), `R1-7` (`digits_glyphs.copy()` in `test_pipeline.py`), `R1-8` (portable self-contained ASCII synthetic fixtures, no hardcoded drive paths, `test_database_builder.py` on bundled Python), `R1-9` (semantic `control_groups` identities in `audit_database` + `cosine_distance` in `viewer.html`), `R1-10` (dropped `annoy`/`.ann` from `agent/README.md` & `agent/card-update.md`), `R1-11` (consolidated `BannerControlSensor` lifecycle), `R1-12` (restored `numpy` fixtures in `test_packaging.py`).
   - **Rejected (2)**: `R1-1` (stateful post-disappearance crop buffer for non-gameplay 100 ms 10-card flashes = over-design), `R1-3` (deferred/truncated superset veto for synthetic occluded-slot fixture = over-defense).
-- **Pass 2A** (resumed thread `01a26b75-6e46-7493-849c-8f5220b3dac3`, P0-only) + **Pass 2B** (cold-start thread `01a26b87-a55f-7c51-8c37-c092291f2d2d`, full review): 8 findings (`R2A-1`, `R2B-1..R2B-7`).
+- **Pass 2A** (resumed, P0-only) + **Pass 2B** (cold-start, full review): 8 findings (`R2A-1`, `R2B-1..R2B-7`).
   - **Accepted (7)**: `R2A-1`/`R2B-1` (two-stage 5-candidate `scale=1.20` zoom retry preserving rank 3–5 enlarged cards + scaled-mask `@lru_cache`), `R2B-2` (non-starving floor `>= 1` fresh slot when `confirmed_count < 2`), `R2B-4` (added `numpy`/`opencv-python-headless` to tooling verification docs), `R2B-5` (within-group duplicate text deduplication + cross-group duplicate rejection), `R2B-6` (aligned `INLINE_NAMES` IDs `1=HISTORY, 2=MY_TURN, 3=OP_TURN, 4=TUNING_CHEVRON` across detector and audit), `R2B-7` (updated remaining active CLI/README/viewer ANN/Hamming wording).
   - **Rejected (1)**: `R2B-3` (same over-defense as `R1-3`).

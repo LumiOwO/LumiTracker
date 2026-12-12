@@ -147,9 +147,6 @@ def validate_handler(handler, width, height):
     crop = handler.crop_box
     require(crop.width > 0 and crop.height > 0 and crop.Inside(CropBox(0, 0, width, height)),
             "Card crop outside input pixels")
-    for region in handler.feature_crops:
-        require(region.width > 0 and region.height > 0 and region.Inside(CropBox(0, 0, crop.width, crop.height)),
-                "Feature crop too small or outside card")
 
 
 def observe_image(plan, manager, frame, observer, geometry_ready=False):
@@ -173,8 +170,7 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
         handler = feature.CharacterCardHandler(ctx=manager.ctx) if adapter == "character" else feature.ActionCardHandler(event, ctx=manager.ctx)
         handler.OnResize(feature.CropBox(*context.get("crop", [0, 0, width, height])))
         validate_handler(handler, width, height)
-        kwargs = {"threshold": 40, "check_next_dist": False} if context.get("call_context") == "center" else {}
-        identity, distance, distances = handler.Update(frame, manager.db, **kwargs)
+        identity, distance, distances = handler.Update(frame, manager.db)
         from watcher.enums import EActionCard
         namespace = "character" if adapter == "character" else "token" if identity >= EActionCard.NumSharables.value else "action"
         return {"identity": int(identity), "identity_name": enum_name_for(adapter, int(identity)),
@@ -195,7 +191,7 @@ def observe_image(plan, manager, frame, observer, geometry_ready=False):
             task.crop_box = feature.CropBox(0, 0, width, height)
         task.SetFrameBuffer(frame)
     if adapter == "card_played":
-        manager.turn = ETurn[context.get("turn", "Null")]
+        manager.logic.turn = ETurn[context.get("turn", "Null")]
         identity, distance = task.SenseCard()
         return {"identity": int(identity), "identity_name": enum_name_for("action", int(identity)),
                 "distance": float(distance), "present": identity >= 0}
@@ -508,7 +504,6 @@ class BackendSession:
         from watcher.engine.context import RuntimeContext
         from watcher.cv.regions import RegionTable
         from watcher.engine.frame_manager import FrameManager
-        from watcher.logic import EGameState
         case = plan["case"]
         result = {"id": plan["id"], "kind": case["kind"], "adapter": case["adapter"], "description": case["description"],
                   "status": "OBSERVED", "source_path": plan.get("source_path"), "profile": plan.get("profile"),
@@ -518,7 +513,7 @@ class BackendSession:
         media_clock = MediaClock(case.get("replay", {}).get("epoch", "2000-01-01T00:00:00"))
         sink, observer = LogSink(media_clock), Observer() if collect_overlays else None
         timings = {"decode": [], "conversion": [], "backend": []}
-        states = {s.name: [] for s in EGameState}
+        states = {name: [] for name in ("GameNotStarted", "StartingHand", "ActionPhase", "NatureAndWisdom")}
         try:
             config = LoadConfig()
             config.DEBUG, config.DEBUG_SAVE, config.debug_dir = True, False, ""
@@ -568,7 +563,7 @@ class BackendSession:
                             shape = frame.shape
                         if observer:
                             observer.Begin(index, timestamp, frame, origin, (original.shape[1], original.shape[0]))
-                        state = manager.state.GetState().name
+                        state = manager.logic.state_name
                         begin = time.perf_counter()
                         if source:
                             manager.OnFrameArrived(frame)
@@ -576,10 +571,10 @@ class BackendSession:
                             result["observation"] = observe_image(plan, manager, frame, observer)
                         elapsed = time.perf_counter() - begin
                         timings["backend"].append(elapsed)
-                        states[state].append(elapsed)
+                        states.setdefault(state, []).append(elapsed)
                         if observer:
                             observer.current["ms"] = round(elapsed * 1000, 3)
-                            observer.current.update(state=manager.state.GetState().name, turn=manager.turn.name, round=manager.round)
+                            observer.current.update(state=manager.logic.state_name, turn=manager.logic.turn.name, round=manager.logic.round)
                             observer.End()
                 finally:
                     if source:

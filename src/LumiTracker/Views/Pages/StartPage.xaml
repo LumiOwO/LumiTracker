@@ -44,9 +44,9 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <TextBlock 
-                Margin="0,0,20,2" 
-                Text="{svs:Localization ClientType}" 
+            <TextBlock
+                Margin="0,0,20,2"
+                Text="{svs:Localization ClientType}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -70,7 +70,7 @@
                 </ComboBox.ItemTemplate>
                 <b:Interaction.Triggers>
                     <b:EventTrigger EventName="SelectionChanged">
-                        <b:InvokeCommandAction 
+                        <b:InvokeCommandAction
                             Command="{Binding ViewModel.SelectedClientChangedCommand}"
                             />
                     </b:EventTrigger>
@@ -78,33 +78,33 @@
             </ComboBox>
 
 
-            <Ellipse 
-                Margin="18,0,0,0" 
-                Width="9" Height="9" 
-                Fill="{Binding ViewModel.GameWatcherStateBrush, Mode=OneWay}" 
-                HorizontalAlignment="Left" 
+            <Ellipse
+                Margin="18,0,0,0"
+                Width="9" Height="9"
+                Fill="{Binding ViewModel.GameWatcherStateBrush, Mode=OneWay}"
+                HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Grid.Row="0"
                 Grid.Column="2"
                 />
-            
+
             <TextBlock
                 Grid.Row="0"
                 Grid.Column="3"
                 x:Name="GameWatcherStateText"
                 Margin="8,0,0,0"
-                HorizontalAlignment="Left" 
+                HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Foreground="{Binding ViewModel.GameWatcherStateBrush, Mode=OneWay}"
                 Text="{Binding ViewModel.GameWatcherStateText.Text, Mode=OneWay}" />
 
-            <StackPanel 
+            <StackPanel
                 Grid.Row="1"
                 Grid.Column="1"
                 Grid.ColumnSpan="3"
                 Margin="0, 10, 0, 0"
                 Orientation="Horizontal">
-                <ui:SymbolIcon 
+                <ui:SymbolIcon
                     Foreground="Red"
                     FontWeight="Bold"
                     FontSize="20"
@@ -128,7 +128,7 @@
             </StackPanel>
         </Grid>
 
-        <Grid 
+        <Grid
             Margin="0, 15, 0, 0"
             VerticalAlignment="Center">
             <Grid.ColumnDefinitions>
@@ -145,9 +145,9 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <TextBlock 
-                Margin="0,0,20,2" 
-                Text="{svs:Localization CaptureType}" 
+            <TextBlock
+                Margin="0,0,20,2"
+                Text="{svs:Localization CaptureType}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -166,14 +166,14 @@
                 >
                 <b:Interaction.Triggers>
                     <b:EventTrigger EventName="SelectionChanged">
-                        <b:InvokeCommandAction 
+                        <b:InvokeCommandAction
                             Command="{Binding ViewModel.SelectedCaptureChangedCommand}"
                             />
                     </b:EventTrigger>
                 </b:Interaction.Triggers>
             </ComboBox>
 
-            <ui:Button 
+            <ui:Button
                 Grid.Row="0"
                 Grid.Column="2"
                 Margin="15, 0, 0, 0"
@@ -181,19 +181,19 @@
                 Padding="9,5,9,6"
                 Visibility="{Binding ViewModel.CaptureTestButtonVisibility, Mode=OneWay}"
                 Command="{Binding ViewModel.CaptureTestCommand, Mode=OneWay}">
-                <TextBlock 
+                <TextBlock
                     FontSize="14"
                     Text="{svs:Localization CaptureType_Test}" />
             </ui:Button>
 
-            <Ellipse 
+            <Ellipse
                 Grid.Row="0"
                 Grid.Column="3"
-                Margin="18,0,0,0" 
-                Width="9" Height="9" 
-                Fill="{Binding ViewModel.FPSBrush, Mode=OneWay}" 
+                Margin="18,0,0,0"
+                Width="9" Height="9"
+                Fill="{Binding ViewModel.FPSBrush, Mode=OneWay}"
                 Visibility="{Binding ViewModel.FPSVisibility, Mode=OneWay}"
-                HorizontalAlignment="Left" 
+                HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 />
 
@@ -202,7 +202,7 @@
                 Grid.Column="4"
                 x:Name="FPSText"
                 Margin="8,0,0,0"
-                HorizontalAlignment="Left" 
+                HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Visibility="{Binding ViewModel.FPSVisibility, Mode=OneWay}"
                 Foreground="{Binding ViewModel.FPSBrush, Mode=OneWay}"
@@ -237,9 +237,9 @@
                 Text="{Binding ViewModel.CloudGameHint_Web.Text, Mode=OneWay}" />
         </Grid>
 
-        <TextBlock 
-            Margin="0,20,0,0" 
-            Text="{svs:Localization DeckWindowTitle}" 
+        <TextBlock
+            Margin="0,20,0,0"
+            Text="{svs:Localization DeckWindowTitle}"
             FontSize="16"
             FontWeight="Bold"
             HorizontalAlignment="Left"
@@ -252,10 +252,10 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-    
-            <TextBlock 
-                Margin="0,0,0,2" 
-                Text="{svs:Localization DeckWindow_Location}" 
+
+            <TextBlock
+                Margin="0,0,0,2"
+                Text="{svs:Localization DeckWindow_Location}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -284,23 +284,23 @@
                 GroupName="InnerOrOuter"
                 IsChecked="{Binding ViewModel.ShowUIOutside, Mode=OneWay}" />
         </Grid>
-        
-        <Grid 
+
+        <Grid
             Visibility="{Binding ViewModel.ShowUIOutside, Mode=OneWay,
                 Converter={StaticResource BooleanNotToVisibilityConverter},
                 ConverterParameter=Collapsed
-                }" 
+                }"
             Margin="15,15,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="95" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-    
-            <TextBlock 
+
+            <TextBlock
                 Grid.Column="0"
-                Margin="0,0,10,0" 
+                Margin="0,0,10,0"
                 FontWeight="Bold"
-                Text="{svs:Localization Height}" 
+                Text="{svs:Localization Height}"
                 FontSize="15"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
@@ -324,36 +324,36 @@
 
     <!-- Options -->
     <StackPanel Grid.Row="0" VerticalAlignment="Bottom" Margin="0,0,0,25">
-        <TextBlock 
-            Margin="0,0,0,2" 
-            Text="{svs:Localization Instruction}" 
+        <TextBlock
+            Margin="0,0,0,2"
+            Text="{svs:Localization Instruction}"
             FontSize="20"
             FontWeight="Bold"
             HorizontalAlignment="Left"
             VerticalAlignment="Center"
             Grid.Column="0" />
 
-        <TextBlock 
-            Margin="17,10,0,2" 
-            Text="{svs:Localization Instruction1, StringFormat=•  {0}}" 
+        <TextBlock
+            Margin="17,10,0,2"
+            Text="{svs:Localization Instruction1, StringFormat=•  {0}}"
             FontSize="15"
             HorizontalAlignment="Left"
             VerticalAlignment="Center"
             TextWrapping="Wrap"
             Grid.Column="0" />
-        <TextBlock 
-            Margin="17,10,0,2" 
-            Text="{svs:Localization Instruction2, StringFormat=•  {0}}" 
+        <TextBlock
+            Margin="17,10,0,2"
+            Text="{svs:Localization Instruction2, StringFormat=•  {0}}"
             FontSize="15"
             HorizontalAlignment="Left"
             VerticalAlignment="Center"
             TextWrapping="Wrap"
             Grid.Column="0" />
-        <StackPanel 
-            Margin="17,10,0,2" 
+        <StackPanel
+            Margin="17,10,0,2"
             Orientation="Horizontal"
             Grid.Column="0">
-            <TextBlock 
+            <TextBlock
                 Text="{svs:Localization Instruction3, StringFormat=•  {0}}"
                 FontSize="15"
                 HorizontalAlignment="Left"
@@ -365,7 +365,7 @@
                 FontWeight="Bold"
                 Content="{svs:Localization Link}"
                 NavigateUri="https://uex8no0g44.feishu.cn/docx/SBXZdiKNvoXeSrxgfpccuIvVnAe#share-Qj7Pd1kp0oxMIuxSC6xche6hnOf"
-                ToolTip="https://uex8no0g44.feishu.cn/docx/SBXZdiKNvoXeSrxgfpccuIvVnAe#share-Qj7Pd1kp0oxMIuxSC6xche6hnOf" 
+                ToolTip="https://uex8no0g44.feishu.cn/docx/SBXZdiKNvoXeSrxgfpccuIvVnAe#share-Qj7Pd1kp0oxMIuxSC6xche6hnOf"
                 />
         </StackPanel>
 
@@ -383,12 +383,12 @@
             Padding="5"
             Content="{svs:Localization DocumentationLink}"
             NavigateUri="https://uex8no0g44.feishu.cn/docx/SBXZdiKNvoXeSrxgfpccuIvVnAe"
-            ToolTip="https://uex8no0g44.feishu.cn/docx/SBXZdiKNvoXeSrxgfpccuIvVnAe" 
+            ToolTip="https://uex8no0g44.feishu.cn/docx/SBXZdiKNvoXeSrxgfpccuIvVnAe"
             >
         </ui:HyperlinkButton>
 
 
-            
+
     </StackPanel>
 
     </Grid>

@@ -1,5 +1,4 @@
-﻿using LumiTracker.Helpers;
-using LumiTracker.Config;
+using LumiTracker.Helpers;
 using LumiTracker.ViewModels.Windows;
 using System.Windows.Interop;
 using System.Windows.Data;
@@ -46,7 +45,6 @@ namespace LumiTracker.Views.Windows
         }
         public void HideWindow()
         {
-            //Hide();
             OverlayCanvas.Visibility = Visibility.Hidden;
         }
 

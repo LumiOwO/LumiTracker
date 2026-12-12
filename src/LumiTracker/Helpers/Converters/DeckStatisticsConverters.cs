@@ -1,4 +1,4 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Config;
 using LumiTracker.Models;
 using LumiTracker.ViewModels.Pages;
 using System.Collections.ObjectModel;
@@ -85,32 +85,6 @@ namespace LumiTracker.Helpers
         }
     }
 
-    public class GetActiveDeckNameConverter : IMultiValueConverter
-    {
-        public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
-        {
-            string none = $"<{Lang.UnknownDeck}>";
-            if (values == null || values.Length != 3)
-                return none;
-            if (!(values[0] is ObservableCollection<DeckItem> deckItems))
-                return none;
-            if (!(values[1] is int index))
-                return none;
-            //if (!(values[2] is string __selectedDeckName)) // Only used for triggering
-            //    return none;
-            if (index < 0 || index >= deckItems.Count)
-                return none;
-
-            BuildStats stats = deckItems[index].Stats.SelectedBuildVersion;
-            return DeckUtils.GetActualDeckName(stats);
-        }
-
-        public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture)
-        {
-            throw new NotImplementedException();
-        }
-    }
-
     public class DeckNameFromBuildStatsConverter : IMultiValueConverter
     {
         public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture)
@@ -119,10 +93,6 @@ namespace LumiTracker.Helpers
             {
                 return $"";
             }
-            //if (!(values[1] is string __deckname)) // Only used for trigger
-            //{
-            //    return $"";
-            //}
             return DeckUtils.GetActualDeckName(stats);
         }
 
@@ -140,10 +110,6 @@ namespace LumiTracker.Helpers
             {
                 return $"<{Lang.UnknownDeck}>";
             }
-            //if (!(values[1] is string __deckname)) // Only used for trigger
-            //{
-            //    return $"<{Lang.UnknownDeck}>";
-            //}
             bool isSelected = false;
             if (parameter is string isSelectedStr && isSelectedStr == "1")
             {

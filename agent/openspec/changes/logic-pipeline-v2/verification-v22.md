@@ -33,7 +33,7 @@
 - **Zero-`cv2` JSONL `FrameObservation` tape replay**:
   - 100% exact event match with `'cv2' not in sys.modules` across `!test0` (`0.158s`), `!test1` (`0.062s`), `!test2` (`0.058s`), `BV19bCgzLEbo 0..80s` (`0.157s`), `clip_1610_replay` (`0.281s`), `clip_pc_720p` (`0.308s`), `clip_spectator_1080p` (`0.362s`).
 
-## Astra Review Triage Summary
+## Review Triage Summary
 - **OpenSpec Reviews (Pass 1 + Parallel Pass 2)**: All verified architectural & lifecycle refinements incorporated (granular `dirty_invalidate` / `clear_card_backs` / `clear_tuning_state`, `obs.resized` marker, `OpPlayed` cooldown exclusion, same-frame raw-turn exception, lazy historical `DiceCount` badge ring, explicit legacy test migration).
 - **Staged Code Reviews (Pass 1 + Parallel Pass 2)**:
   - **Accepted & Fixed (7 total)**: Pass 1 #1–#5 (probe deadline enforcement, History pending-vs-confirmed commit split, removing stale sensor `_best_snapshots`, `freeze_dice_entry_t` baseline anchor, idempotent `_Directive()` eliminating 2x departure probing), Pass 2 Track A P0 (excluding `snapshot_id=None` from `center_best_dists` + rollback bypass), Pass 2 Track B P1 #1 (resetting observer absence timer on single-frame recognition flicker).

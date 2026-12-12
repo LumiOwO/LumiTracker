@@ -8,7 +8,6 @@ using Microsoft.Extensions.Logging;
 using System.Windows.Media;
 using System.Windows.Data;
 using LumiTracker.Services;
-using System.Diagnostics;
 
 namespace LumiTracker.ViewModels.Pages
 {
@@ -37,7 +36,7 @@ namespace LumiTracker.ViewModels.Pages
         private EGameWatcherState _gameWatcherState = EGameWatcherState.Invalid;
 
         [ObservableProperty]
-        private LocalizationTextItem _gameWatcherStateText = new ();
+        private LocalizationTextItem _gameWatcherStateText = new();
 
         [ObservableProperty]
         private Brush _gameWatcherStateBrush = Brushes.DarkGray;
@@ -67,7 +66,7 @@ namespace LumiTracker.ViewModels.Pages
         private Visibility _captureTestButtonVisibility = Visibility.Collapsed;
 
         [ObservableProperty]
-        private LocalizationTextItem _cloudGameHint = new ();
+        private LocalizationTextItem _cloudGameHint = new();
 
         [ObservableProperty]
         private LocalizationTextItem _cloudGameHint_Web = new();
@@ -175,7 +174,7 @@ namespace LumiTracker.ViewModels.Pages
         public StartViewModel(IDeckWindow deckWindow, GameWatcher gameWatcher, StyledContentDialogService contentDialogService, IGameEventSource events)
         {
             this.events = events;
-            _deckWindow  = (deckWindow as DeckWindow)!;
+            _deckWindow = (deckWindow as DeckWindow)!;
             _gameWatcher = gameWatcher;
             _contentDialogService = contentDialogService;
         }
@@ -192,7 +191,7 @@ namespace LumiTracker.ViewModels.Pages
             for (EClientType i = 0; i < EClientType.NumClientTypes; i++)
             {
                 var textItem = new LocalizationTextItem();
-                var binding  = LocalizationExtension.Create(i);
+                var binding = LocalizationExtension.Create(i);
                 BindingOperations.SetBinding(textItem, LocalizationTextItem.TextProperty, binding);
                 ClientTypes[(int)i] = textItem;
             }
@@ -213,7 +212,7 @@ namespace LumiTracker.ViewModels.Pages
             // Start game watcher
             _gameWatcher.GenshinWindowFound += OnGenshinWindowFound;
             _gameWatcher.WindowWatcherStart += OnWindowWatcherStart;
-            _gameWatcher.WindowWatcherExit  += OnWindowWatcherExit;
+            _gameWatcher.WindowWatcherExit += OnWindowWatcherExit;
             events.EventReceived += OnEventReceived;
 
             _gameWatcher.Start(activeClientType, (ECaptureType)SelectedCaptureIndex);

@@ -22,10 +22,9 @@ import numpy as np
 from watcher.engine.clock import VirtualClock
 from watcher.engine.context import RuntimeContext
 from watcher.engine.frame_manager import FrameManager
-from watcher.enums import EClientType, EGameEvent, EGamePhase, ERegionType, ERatioType, ETurn
+from watcher.enums import EClientType, ERegionType, ERatioType, ETurn
 from watcher.cv.feature import CropBox
 from watcher.cv.regions import AuxiliaryRegion
-from watcher.logic import StepContext, EGameState
 from watcher.logic.stream_filter import CARD_FLOW_PROFILE, CARD_PLAYED_PROFILE, StreamFilter
 from watcher.logic.trackers.card_flow import CardFlowLogic, DeckBurst
 from watcher.logic import StepContext, FrameObservation, SensorDirective, DepartureProbeObs
@@ -41,17 +40,17 @@ class LogicPipelineV2Tests(unittest.TestCase):
                                   event_sink=lambda level, payload: self.events.append(payload))
         self.fm = FrameManager(ctx=self.ctx)
         self.fm.Resize(640, 360)
-        self.fm.game_started = True
+        self.fm.logic.game_started = True
         self.frame = np.full((360, 640, 4), 120, np.uint8)
         self.frame[:, :, 3] = 255
-        self.fm.turn = ETurn.My
+        self.fm.logic.turn = ETurn.My
 
 
     def At(self, now):
         self.ctx.clock.AdvanceTo(now)
         self.fm.logic.clock.Update(FrameObservation(now))
-        self.fm.logic.my_card_back_ready = bool(self.fm.my_card_back.size)
-        self.fm.logic.op_card_back_ready = bool(self.fm.op_card_back.size)
+        self.fm.logic.my_card_back_ready = bool(self.fm.sensors.card_backs.my_card_back.size)
+        self.fm.logic.op_card_back_ready = bool(self.fm.sensors.card_backs.op_card_back.size)
 
 
     def FlowTick(self, flow):
@@ -59,7 +58,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         t = self.ctx.clock.PerfCounter()
         self.fm.logic.state_name = "ActionPhase"
         directive = self.fm.logic._Directive(SensorDirective())
-        obs = FrameObservation(t, board_dimmed=self.fm.board_guard.is_dimmed)
+        obs = FrameObservation(t, board_dimmed=self.fm.sensors.board_guard.is_dimmed)
         sensor.Sense(sensor.frame_buffer, t, directive, obs)
         self.fm.sensors.departure.Sense(sensor.frame_buffer, t, directive, obs)
         flow.Observe(obs)
@@ -74,11 +73,11 @@ class LogicPipelineV2Tests(unittest.TestCase):
         if info.snapshot_id is None:
             info.snapshot_id = id(info)
         pipeline.center.snapshots[info.snapshot_id] = (info.slot_boxes[0], info.slot_thumbs[0] if getattr(info, "slot_thumbs", None) else np.zeros((36, 24), np.uint8))
-        from watcher.logic import StepContext, DepartureDirective
+        from watcher.logic import DepartureDirective
         directive = SensorDirective(departure_probes=[DepartureDirective(info.snapshot_id,
             need_glide=bool(getattr(info, "slot_thumbs", None)), need_flip=True)])
         obs = FrameObservation(t, center_count=flow.signaled_num_cards,
-                               board_dimmed=self.fm.board_guard.is_dimmed)
+                               board_dimmed=self.fm.sensors.board_guard.is_dimmed)
         pipeline.departure.Sense(self.frame, t, directive, obs)
         if info is not flow._active_info and info not in flow.signal_queue:
             flow.signal_queue.append(info)
@@ -90,7 +89,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         t = self.ctx.clock.PerfCounter()
         directive = SensorDirective(state_name=self.fm.logic.state_name,
             card_back_pre_game=self.fm.logic.state_name == "GameNotStarted",
-            card_back_allow_calibrate=self.fm.round >= 1 or self.fm.turn != ETurn.Null,
+            card_back_allow_calibrate=self.fm.logic.round >= 1 or self.fm.logic.turn != ETurn.Null,
             history_sampling=history, history_capture_armed=history)
         obs = FrameObservation(t)
         task.Sense(self.frame, t, directive, obs)
@@ -126,7 +125,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestBoardGridIgnoresAlphaCalibratesAndResets(self):
-        guard = self.fm.board_guard
+        guard = self.fm.sensors.board_guard
         self.frame[:, :, :3] = 60
         guard.Tick(self.frame)
         self.assertFalse(guard.is_calibrated)
@@ -166,7 +165,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
     def TestCardBackCalibrationRunsBeforeHistorySkip(self):
         task = self.fm.sensors.card_back
-        self.fm.round = 3
+        self.fm.logic.round = 3
         rng = np.random.RandomState(4)
         self.frame[:, :, :3] = rng.randint(0, 256, self.frame[:, :, :3].shape, dtype=np.uint8)
         task.SetFrameBuffer(self.frame)
@@ -174,8 +173,8 @@ class LogicPipelineV2Tests(unittest.TestCase):
             for t in (0, .1, .26):
                 self.At(t)
                 self.BackTick(task)
-        self.assertGreater(self.fm.my_card_back.size, 0)
-        self.assertGreater(self.fm.op_card_back.size, 0)
+        self.assertGreater(self.fm.sensors.card_backs.my_card_back.size, 0)
+        self.assertGreater(self.fm.sensors.card_backs.op_card_back.size, 0)
         self.fm.logic.state_name = "ActionPhase"
         self.At(self.ctx.clock.PerfCounter())
         self.assertFalse(self.fm.logic._Directive(SensorDirective()).need_card_back)
@@ -185,7 +184,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         sensor.SetFrameBuffer(self.frame)
-        self.fm.board_guard.is_dimmed = True
+        self.fm.sensors.board_guard.is_dimmed = True
         task.filter.Filter(1)
         task._best_slots[1] = (0, None)
         with patch.object(sensor, "DetectCenterCards") as detect:
@@ -292,7 +291,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         task = self.fm.logic.trackers["CardFlow"]
         sensor = self.fm.sensors.center
         sensor.SetFrameBuffer(self.frame)
-        self.fm.my_card_back = np.ones((20, 20), np.uint8)
+        self.fm.sensors.card_backs.my_card_back = np.ones((20, 20), np.uint8)
         box = CropBox(280, 120, 350, 240)
         boxes = [box]
         with patch.object(sensor, "DetectCenterCards", side_effect=lambda read_costs=True: (boxes, [-1] * len(boxes))), patch.object(
@@ -335,7 +334,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         info.t_disappear = 2.4
         info.observed_turn = ETurn.My
         info.probe_frames = 3
-        self.fm.my_card_back = np.ones((20, 20), np.uint8)
+        self.fm.sensors.card_backs.my_card_back = np.ones((20, 20), np.uint8)
         return info
 
 
@@ -385,7 +384,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
             info = self.Info()
             info.probe_frames, info.observed_turn = frames, turn
             if not backs:
-                self.fm.my_card_back = np.zeros(0)
+                self.fm.sensors.card_backs.my_card_back = np.zeros(0)
             before = len([e for e in self.events if e.get("type") == "MyDiscard"])
             self.Dump(task, info, 3.4)
             self.assertEqual(len([e for e in self.events if e.get("type") == "MyDiscard"]), before)
@@ -401,10 +400,10 @@ class LogicPipelineV2Tests(unittest.TestCase):
         info.slot_boxes = [CropBox(280, 120, 350, 240)]
         rng = np.random.RandomState(42)
         info.slot_thumbs = [rng.randint(0, 256, (36, 24), dtype=np.uint8)]
-        self.fm.my_card_back = rng.randint(0, 256, (20, 20), dtype=np.uint8)
-        self.fm.op_card_back = rng.randint(0, 256, (20, 20), dtype=np.uint8)
+        self.fm.sensors.card_backs.my_card_back = rng.randint(0, 256, (20, 20), dtype=np.uint8)
+        self.fm.sensors.card_backs.op_card_back = rng.randint(0, 256, (20, 20), dtype=np.uint8)
         task.signal_queue.append(info)
-        self.fm.board_guard.is_dimmed = True
+        self.fm.sensors.board_guard.is_dimmed = True
         for t in (2.4, 2.5, 2.9):
             self.At(t)
             self.FlowTick(task)
@@ -419,7 +418,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         sensor = self.fm.sensors.center
         task.need_deck = False
         sensor.SetFrameBuffer(self.frame)
-        self.fm.my_card_back = np.ones((20, 20), np.uint8)
+        self.fm.sensors.card_backs.my_card_back = np.ones((20, 20), np.uint8)
         boxes = [CropBox(280, 120, 350, 240)]
         with patch.object(sensor, "DetectCenterCards", side_effect=lambda read_costs=True: (boxes, [-1] * len(boxes))), patch.object(
                 sensor, "_RecognizeCenterSlots", side_effect=lambda *args, **kwargs: ([SimpleNamespace(quality=None) for _ in boxes], [(1, 10, {}) for _ in boxes])), patch.object(
@@ -440,13 +439,13 @@ class LogicPipelineV2Tests(unittest.TestCase):
             self.assertEqual(info.probe_frames, 2)
             self.assertIs(task._active_info, info)
             self.assertFalse(task.signal_queue)
-            self.fm.board_guard.is_dimmed = True
+            self.fm.sensors.board_guard.is_dimmed = True
             for t in (2.44, 2.60, 2.80):
                 self.At(t)
                 self.FlowTick(task)
             self.assertIs(task._active_info, info)
             dump.assert_not_called()
-            self.fm.board_guard.is_dimmed = False
+            self.fm.sensors.board_guard.is_dimmed = False
             self.At(2.90)
             self.FlowTick(task)
             dump.assert_called_once_with(info)
@@ -465,7 +464,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 sensor = self.fm.sensors.center
                 task.need_deck = False
                 sensor.SetFrameBuffer(self.frame)
-                self.fm.my_card_back = np.ones((20, 20), np.uint8)
+                self.fm.sensors.card_backs.my_card_back = np.ones((20, 20), np.uint8)
                 box = CropBox(280, 120, 350, 240)
                 boxes = [box]
                 with patch.object(sensor, "DetectCenterCards", side_effect=lambda read_costs=True: (boxes, [-1] * len(boxes))), patch.object(
@@ -479,11 +478,11 @@ class LogicPipelineV2Tests(unittest.TestCase):
                     info = task._active_info
                     self.assertIsNotNone(info)
                     self.assertIsNone(info.t_disappear)
-                    self.fm.board_guard.is_dimmed = True
+                    self.fm.sensors.board_guard.is_dimmed = True
                     self.At(2.20)
                     self.FlowTick(task)
                     self.assertTrue(info.occluded)
-                    self.fm.board_guard.is_dimmed = False
+                    self.fm.sensors.board_guard.is_dimmed = False
                     if reacquire:
                         self.At(2.24)
                         self.FlowTick(task)
@@ -510,7 +509,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 info.probe_frames = 0
                 info.slot_boxes = [CropBox(280, 120, 350, 240)]
                 info.slot_thumbs = [np.zeros((36, 24), np.uint8)]
-                self.fm.board_guard.is_dimmed = False
+                self.fm.sensors.board_guard.is_dimmed = False
                 with patch.object(self.fm.sensors.card_backs, "PrepareFlipTemplates"), patch(
                         "watcher.sensors.cards.cv2.matchTemplate", return_value=np.full((1, 1), glide, np.float32)):
                     for t in (2.4, 2.5):
@@ -519,7 +518,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.assertEqual(info.probe_frames, 2)
                 self.assertFalse(info.occluded)
                 self.assertAlmostEqual(info.max_down_glide, glide)
-                self.fm.board_guard.is_dimmed = True
+                self.fm.sensors.board_guard.is_dimmed = True
                 for t in (2.6, 2.85, 2.9):
                     self.At(t + offset)
                     self.Probe(info)
@@ -539,7 +538,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.Dump(task, info, 3.4)
         self.assertFalse(any(e.get("type") == "MyCreateDeck" for e in self.events))
         info = self.Info()
-        self.fm.turn = ETurn.Op
+        self.fm.logic.turn = ETurn.Op
         self.Dump(task, info, 3.4)
         self.assertEqual(self.events[-1]["type"], "MyDiscard")
 
@@ -571,16 +570,16 @@ class LogicPipelineV2Tests(unittest.TestCase):
         box = CropBox(200, 100, 260, 180)
         gray = rng.randint(0, 256, (40, 30), dtype=np.uint8)
         color = rng.randint(0, 256, (40, 30, 3), dtype=np.uint8)
-        self.fm.my_card_back = gray
-        self.fm.op_card_back = gray.copy()
+        self.fm.sensors.card_backs.my_card_back = gray
+        self.fm.sensors.card_backs.op_card_back = gray.copy()
         sensor.SetFrameBuffer(self.frame)
         for my_bgr, op_bgr in ((False, False), (True, False), (False, True), (True, True)):
             with self.subTest(my_bgr=my_bgr, op_bgr=op_bgr):
-                self.fm.my_card_back_bgr = color.copy() if my_bgr else np.zeros(0)
-                self.fm.op_card_back_bgr = color.copy() if op_bgr else np.zeros(0)
+                self.fm.sensors.card_backs.my_card_back_bgr = color.copy() if my_bgr else np.zeros(0)
+                self.fm.sensors.card_backs.op_card_back_bgr = color.copy() if op_bgr else np.zeros(0)
                 task.PrepareFlipTemplates(box)
-                self.assertEqual(task._flip_ids, (id(gray), id(self.fm.op_card_back),
-                    id(self.fm.my_card_back_bgr), id(self.fm.op_card_back_bgr), my_bgr, op_bgr, 60, 80))
+                self.assertEqual(task._flip_ids, (id(gray), id(self.fm.sensors.card_backs.op_card_back),
+                    id(self.fm.sensors.card_backs.my_card_back_bgr), id(self.fm.sensors.card_backs.op_card_back_bgr), my_bgr, op_bgr, 60, 80))
                 self.assertFalse(task.backs_distinguishable)
                 cache = task._flip_cache
                 task.PrepareFlipTemplates(box)
@@ -602,23 +601,23 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.assertEqual(len(calls), 12 if my_bgr == op_bgr else 24)
                 self.assertEqual(len({id(p) for p in calls}), 1 if my_bgr == op_bgr else 2)
                 self.assertAlmostEqual(info.max_my_flip, .7)
-        self.fm.op_card_back_bgr = 255 - color
+        self.fm.sensors.card_backs.op_card_back_bgr = 255 - color
         task.PrepareFlipTemplates(box)
         self.assertTrue(task.backs_distinguishable)
         cache = task._flip_cache
-        self.fm.my_card_back = gray.copy()
+        self.fm.sensors.card_backs.my_card_back = gray.copy()
         task.PrepareFlipTemplates(box)
         self.assertIsNot(task._flip_cache, cache)
-        self.fm.my_card_back_bgr = np.zeros(0)
+        self.fm.sensors.card_backs.my_card_back_bgr = np.zeros(0)
         task.PrepareFlipTemplates(box)
         self.assertFalse(task.backs_distinguishable)
-        self.fm.op_card_back = 255 - gray
+        self.fm.sensors.card_backs.op_card_back = 255 - gray
         task.PrepareFlipTemplates(box)
         self.assertTrue(task.backs_distinguishable)
-        self.fm.op_card_back_bgr = np.zeros(0)
+        self.fm.sensors.card_backs.op_card_back_bgr = np.zeros(0)
         task.PrepareFlipTemplates(CropBox(200, 100, 280, 200))
         self.assertEqual(task._flip_ids[-2:], (80, 100))
-        self.fm.op_card_back = np.zeros(0)
+        self.fm.sensors.card_backs.op_card_back = np.zeros(0)
         task.PrepareFlipTemplates(box)
         self.assertFalse(task.backs_distinguishable)
         self.assertNotIn("op", task._flip_cache)
@@ -630,12 +629,12 @@ class LogicPipelineV2Tests(unittest.TestCase):
         box = CropBox(200, 100, 320, 260)
         color = np.random.RandomState(28).randint(0, 256, (80, 60, 3), dtype=np.uint8)
         sensor.SetFrameBuffer(self.frame)
-        self.fm.my_card_back_bgr = color
-        self.fm.my_card_back = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
+        self.fm.sensors.card_backs.my_card_back_bgr = color
+        self.fm.sensors.card_backs.my_card_back = cv2.cvtColor(color, cv2.COLOR_BGR2GRAY)
         for distinguishable in (False, True):
             with self.subTest(distinguishable=distinguishable):
-                self.fm.op_card_back_bgr = 255 - color if distinguishable else color.copy()
-                self.fm.op_card_back = cv2.cvtColor(self.fm.op_card_back_bgr, cv2.COLOR_BGR2GRAY)
+                self.fm.sensors.card_backs.op_card_back_bgr = 255 - color if distinguishable else color.copy()
+                self.fm.sensors.card_backs.op_card_back = cv2.cvtColor(self.fm.sensors.card_backs.op_card_back_bgr, cv2.COLOR_BGR2GRAY)
                 task.PrepareFlipTemplates(box)
                 self.assertEqual(task._flip_patch_size, (32, 43))
                 self.assertEqual(task.backs_distinguishable, distinguishable)
@@ -680,26 +679,26 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.BackTick(task)
         for side in ("my", "op"):
             box = getattr(task, side + "_card_back_box")
-            stored = getattr(self.fm, side + "_card_back_bgr")
+            stored = getattr(self.fm.sensors.card_backs, side + "_card_back_bgr")
             np.testing.assert_array_equal(stored, self.frame[box.top:box.bottom, box.left:box.right, :3])
             self.assertFalse(np.shares_memory(stored, self.frame))
         self.fm.Resize(1280, 720)
-        self.assertEqual(self.fm.my_card_back_bgr.shape[:2], self.fm.my_card_back.shape)
-        self.assertEqual(self.fm.op_card_back_bgr.shape[:2], self.fm.op_card_back.shape)
+        self.assertEqual(self.fm.sensors.card_backs.my_card_back_bgr.shape[:2], self.fm.sensors.card_backs.my_card_back.shape)
+        self.assertEqual(self.fm.sensors.card_backs.op_card_back_bgr.shape[:2], self.fm.sensors.card_backs.op_card_back.shape)
         self.fm.client_type = EClientType.WeMeet.name
         self.fm.Resize(800, 500)
         def find_content(frame):
-            self.fm.content_box = (0, 0, 640, 360)
-        with patch.object(self.fm, "FindContentBox", side_effect=find_content):
+            self.fm.cropper.content_box = (0, 0, 640, 360)
+        with patch.object(self.fm.cropper, "FindContentBox", side_effect=find_content):
             self.fm.OnFrameArrived(self.frame)
-        self.assertEqual(self.fm.my_card_back_bgr.shape[:2], (task.my_card_back_box.height, task.my_card_back_box.width))
-        self.assertEqual(self.fm.op_card_back_bgr.shape[:2], self.fm.op_card_back.shape)
+        self.assertEqual(self.fm.sensors.card_backs.my_card_back_bgr.shape[:2], (task.my_card_back_box.height, task.my_card_back_box.width))
+        self.assertEqual(self.fm.sensors.card_backs.op_card_back_bgr.shape[:2], self.fm.sensors.card_backs.op_card_back.shape)
         self.fm.logic.mid_match_join = True
         self.fm.StartNewGame()
         self.assertFalse(self.fm.logic.mid_match_join)
         for side in ("my", "op"):
-            self.assertEqual(getattr(self.fm, side + "_card_back").size, 0)
-            self.assertEqual(getattr(self.fm, side + "_card_back_bgr").size, 0)
+            self.assertEqual(getattr(self.fm.sensors.card_backs, side + "_card_back").size, 0)
+            self.assertEqual(getattr(self.fm.sensors.card_backs, side + "_card_back_bgr").size, 0)
 
 
     def TestPregameHistoryRequiresActiveTexturedUndimmedBoard(self):
@@ -712,8 +711,8 @@ class LogicPipelineV2Tests(unittest.TestCase):
             with self.subTest(dimmed=dimmed, active=active, textured=textured, op_textured=op_textured):
                 self.fm.StartNewGame()
                 task.Reset()
-                self.fm.round = int(active)
-                self.fm.board_guard.is_dimmed = dimmed
+                self.fm.logic.round = int(active)
+                self.fm.sensors.board_guard.is_dimmed = dimmed
                 self.frame[:, :, :3] = 120
                 for side, enabled in (("my", textured), ("op", op_textured)):
                     b = getattr(task, side + "_card_back_box")
@@ -724,10 +723,10 @@ class LogicPipelineV2Tests(unittest.TestCase):
                     self.ctx.clock.AdvanceTo(self.ctx.clock.PerfCounter() + 0.06)
                     self.BackTick(task, history=True)
                 accepted = not dimmed and active and textured
-                self.assertEqual(bool(self.fm.my_card_back.size), accepted)
-                self.assertEqual(bool(self.fm.my_card_back_bgr.size), accepted)
-                self.assertEqual(bool(self.fm.op_card_back.size), not dimmed and active and op_textured)
-                self.assertEqual(bool(self.fm.op_card_back_bgr.size), not dimmed and active and op_textured)
+                self.assertEqual(bool(self.fm.sensors.card_backs.my_card_back.size), accepted)
+                self.assertEqual(bool(self.fm.sensors.card_backs.my_card_back_bgr.size), accepted)
+                self.assertEqual(bool(self.fm.sensors.card_backs.op_card_back.size), not dimmed and active and op_textured)
+                self.assertEqual(bool(self.fm.sensors.card_backs.op_card_back_bgr.size), not dimmed and active and op_textured)
 
 
     def TestTeleportThresholdSplitsUnknownAndEstablishedBursts(self):
@@ -835,7 +834,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestRecoveryPollTenHzAndEveryPendingEvidenceBypassesGate(self):
-        self.fm.state = EGameState.GameNotStarted
+        self.fm.logic.state_name = "GameNotStarted"
         pipeline = self.fm.sensors
         d = SensorDirective(need_observer_bar=False)
         polled = []
@@ -864,19 +863,19 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def SeedRecoveryEvidence(self):
-        self.fm.round, self.fm.turn, self.fm.first_turn = 4, ETurn.Op, ETurn.My
+        self.fm.logic.round, self.fm.logic.turn, self.fm.logic.first_turn = 4, ETurn.Op, ETurn.My
         self.fm.logic.mid_match_join = True
         for side in ("my", "op"):
-            setattr(self.fm, side + "_card_back", np.ones((8, 8), np.uint8))
-            setattr(self.fm, side + "_card_back_bgr", np.ones((8, 8, 3), np.uint8))
+            setattr(self.fm.sensors.card_backs, side + "_card_back", np.ones((8, 8), np.uint8))
+            setattr(self.fm.sensors.card_backs, side + "_card_back_bgr", np.ones((8, 8, 3), np.uint8))
 
 
     def AssertNoRecoveryEvidence(self):
-        self.assertEqual((self.fm.round, self.fm.turn, self.fm.first_turn), (0, ETurn.Null, ETurn.Null))
+        self.assertEqual((self.fm.logic.round, self.fm.logic.turn, self.fm.logic.first_turn), (0, ETurn.Null, ETurn.Null))
         self.assertFalse(self.fm.logic.mid_match_join)
         for side in ("my", "op"):
-            self.assertEqual(getattr(self.fm, side + "_card_back").size, 0)
-            self.assertEqual(getattr(self.fm, side + "_card_back_bgr").size, 0)
+            self.assertEqual(getattr(self.fm.sensors.card_backs, side + "_card_back").size, 0)
+            self.assertEqual(getattr(self.fm.sensors.card_backs, side + "_card_back_bgr").size, 0)
 
 
     def TestRecoveryCooldownAndRollbackDiscardStaleEvidence(self):
@@ -913,50 +912,49 @@ class LogicPipelineV2Tests(unittest.TestCase):
         for round_number, turn, back, expected in ((0, ETurn.My, False, False), (0, ETurn.Null, True, False),
                 (0, ETurn.My, True, True), (4, ETurn.Null, False, True)):
             self.fm.StartNewGame()
-            self.fm.state = EGameState.GameNotStarted
-            self.fm.game_started = False
+            self.fm.logic.state_name = "GameNotStarted"
+            self.fm.logic.game_started = False
             self.fm.logic._prev_t = None
             if back:
-                self.fm.my_card_back = np.ones((8, 8), np.uint8)
-                self.fm.my_card_back_bgr = np.ones((8, 8, 3), np.uint8)
-            snapshot = self.fm.my_card_back, self.fm.my_card_back_bgr
+                self.fm.sensors.card_backs.my_card_back = np.ones((8, 8), np.uint8)
+                self.fm.sensors.card_backs.my_card_back_bgr = np.ones((8, 8, 3), np.uint8)
+            snapshot = self.fm.sensors.card_backs.my_card_back, self.fm.sensors.card_backs.my_card_back_bgr
             self.events.clear()
             for t in (0, .1, .2, .3):
                 events, _ = self.fm.logic.Step(FrameObservation(t, round_num=round_number or -1,
                     turn_raw=turn.name, turn_dist=0, my_card_back_ready=back))
                 self.fm.EmitEvents(events)
-            self.assertEqual(self.fm.state.GetState(), EGameState.ActionPhase if expected else EGameState.GameNotStarted)
+            self.assertEqual(self.fm.logic.state_name, "ActionPhase" if expected else "GameNotStarted")
             if not expected:
                 continue
             events = [e for e in self.events if e.get("type") in ("GameStart", "Round")]
             self.assertEqual([e["type"] for e in events], ["GameStart", "Round"] if round_number else ["GameStart"])
             self.assertTrue(events[0]["mid_match"])
-            self.assertTrue(self.fm.game_started)
-            self.assertTrue(self.fm.mid_match_join)
-            self.assertEqual(self.fm.round, round_number)
-            self.assertEqual(self.fm.turn, turn)
-            self.assertIs(self.fm.my_card_back, snapshot[0])
-            self.assertIs(self.fm.my_card_back_bgr, snapshot[1])
+            self.assertTrue(self.fm.logic.game_started)
+            self.assertTrue(self.fm.logic.mid_match_join)
+            self.assertEqual(self.fm.logic.round, round_number)
+            self.assertEqual(self.fm.logic.turn, turn)
+            self.assertIs(self.fm.sensors.card_backs.my_card_back, snapshot[0])
+            self.assertIs(self.fm.sensors.card_backs.my_card_back_bgr, snapshot[1])
             for new_turn in (ETurn.My, ETurn.Op, ETurn.My):
                 self.fm.SetTurn(new_turn)
-                self.assertEqual(self.fm.first_turn, ETurn.Null)
+                self.assertEqual(self.fm.logic.first_turn, ETurn.Null)
         self.fm.StartNewGame()
         self.fm.SetTurn(ETurn.Op)
-        self.assertEqual(self.fm.first_turn, ETurn.Op)
+        self.assertEqual(self.fm.logic.first_turn, ETurn.Op)
 
 
     def TestSimultaneousVsRoundSuppressesPregameRoundAndNormalStartResetsIt(self):
         task = self.fm.sensors.round_turn
         task.SetFrameBuffer(self.frame)
-        self.fm.game_started = False
-        from watcher.logic import StepContext, FrameObservation
+        self.fm.logic.game_started = False
         observation = FrameObservation(0, game_start=True, game_start_dist=0, round_num=3)
         with patch.object(self.fm.sensors, "Sense", return_value=observation), patch.object(
                 self.fm.logic.game_start_filter, "Filter", return_value=True):
             self.fm.OnFrameArrived(self.frame)
         self.assertEqual([e["type"] for e in self.events if e.get("type") in ("GameStart", "Round")], ["GameStart"])
-        self.assertEqual(self.fm.state.GetState(), EGameState.StartingHand)
-        self.assertEqual(self.fm.round, 0)
+        self.assertEqual(self.fm.logic.state_name, "StartingHand")
+        self.assertEqual(self.fm.logic.round, 0)
         self.assertFalse(self.fm.logic.mid_match_join)
         with patch.object(task, "CanSkip", return_value=False), patch.object(task, "DetectCurrentRound", return_value=1), patch.object(
                 self.fm.logic.round_filter, "Filter", return_value=1):
@@ -989,7 +987,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
     def Tuning(self):
         task = self.fm.sensors.tuning
         task.SetFrameBuffer(self.frame)
-        self.fm.board_guard.normal_board_ema = 120
+        self.fm.sensors.board_guard.normal_board_ema = 120
         self.fm.logic.trackers["Played"].my_played.card_id_signal = -1
         task._DiceLab = lambda: np.full((96, 16, 3), 40, np.float32)
         return task
@@ -1004,8 +1002,8 @@ class LogicPipelineV2Tests(unittest.TestCase):
             task.Reset("rollback")
         engine._prev_t = t
         d = engine._Directive(SensorDirective())
-        obs = FrameObservation(t, board_calibrated=self.fm.board_guard.is_calibrated,
-                               board_dimmed=self.fm.board_guard.is_dimmed)
+        obs = FrameObservation(t, board_calibrated=self.fm.sensors.board_guard.is_calibrated,
+                               board_dimmed=self.fm.sensors.board_guard.is_dimmed)
         task.Sense(self.frame, t, d, obs)
         result = SensorDirective()
         engine.trackers["Tuning"].Step(StepContext(engine, obs, engine.turn, result,
@@ -1043,7 +1041,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.TuningTick(task)
         self.assertEqual(len(task.tuning_ring), len(previous) + 1)
         task.Reset()
-        self.fm.board_guard.Reset()
+        self.fm.sensors.board_guard.Reset()
         self.TuningTick(task)
         self.assertEqual(len(task.tuning_ring), 0)
 
@@ -1057,9 +1055,9 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 task.pre_dice_lab = baseline
                 self.fm.logic.trackers["Tuning"].pending_confirm = (1.0, .5, float("-inf"))
                 if invalidation == "play": self.fm.logic.trackers["Played"].my_played.card_id_signal = 1
-                if invalidation == "turn": self.fm.turn = ETurn.Op
-                if invalidation == "redim": self.fm.board_guard.is_dimmed = True
-                if invalidation == "uncalibrated": self.fm.board_guard.Reset()
+                if invalidation == "turn": self.fm.logic.turn = ETurn.Op
+                if invalidation == "redim": self.fm.sensors.board_guard.is_dimmed = True
+                if invalidation == "uncalibrated": self.fm.sensors.board_guard.Reset()
                 if invalidation == "unchanged": task._DiceLab = lambda: baseline
                 self.At(1.2)
                 self.TuningTick(task)
@@ -1077,7 +1075,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
         task = self.Tuning()
         preview = (.1, np.zeros((144, 96, 3), np.uint8), np.zeros((96, 16, 3), np.float32), np.zeros((20, 20), np.uint8))
         task.tuning_ring.append(preview)
-        self.fm.board_guard.is_dimmed = True
+        self.fm.sensors.board_guard.is_dimmed = True
         with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=1.0), patch.object(
                 task, "_ResolvePreview", return_value=2), patch("watcher.engine.frame_manager.CardName", return_value="card"):
             self.At(.5)
@@ -1092,7 +1090,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
             self.TuningTick(task)
             continuing_dim_state = self.fm.logic.trackers["Tuning"].in_tuning
             self.assertIs(task.tuning_ring[0], preview)
-            self.fm.board_guard.is_dimmed = False
+            self.fm.sensors.board_guard.is_dimmed = False
             for t in (.8, 1.06):
                 self.At(t)
                 self.TuningTick(task)
@@ -1101,7 +1099,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
             self.assertFalse(continuing_dim_state)
             self.assertIsNone(self.fm.logic.trackers["Tuning"].pending_confirm)
             self.assertFalse(self.fm.logic.trackers["Tuning"]._play_invalidated_dim)
-            self.fm.board_guard.is_dimmed = True
+            self.fm.sensors.board_guard.is_dimmed = True
             self.At(1.2)
             self.TuningTick(task)
             self.assertTrue(self.fm.logic.trackers["Tuning"].in_tuning)
@@ -1159,14 +1157,14 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.assertEqual(task._preview_valid_after, 1)
         self.assertEqual(task._last_sample_t, 1)
         self.fm.logic.trackers["Played"].my_played.card_id_signal = -1
-        self.fm.board_guard.is_dimmed = True
+        self.fm.sensors.board_guard.is_dimmed = True
         with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=1.0):
             self.At(1.08)
             self.TuningTick(task)
         self.assertTrue(self.fm.logic.trackers["Tuning"].in_tuning)
         self.assertIsNone(task.pre_dice_lab)
         self.assertEqual(self.fm.logic.trackers["Tuning"]._entry_valid_after, 1)
-        self.fm.board_guard.is_dimmed = False
+        self.fm.sensors.board_guard.is_dimmed = False
         for t in (1.15, 1.41):
             self.At(t)
             self.TuningTick(task)
@@ -1190,14 +1188,14 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 boundary = (1, np.full((2, 2, 3), 2, np.uint8), dice, np.zeros((20, 20), np.uint8))
                 new = (1.2, np.full((2, 2, 3), max(0, post_play_card), np.uint8), dice + 10, np.zeros((20, 20), np.uint8))
                 task.tuning_ring.extend((boundary, new))
-                self.fm.board_guard.is_dimmed = True
+                self.fm.sensors.board_guard.is_dimmed = True
                 with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=1.0):
                     self.At(1.5)
                     self.TuningTick(task)
                 self.assertIs(task.pre_dice_lab, new[2])
                 self.assertEqual(self.fm.logic.trackers["Tuning"]._entry_valid_after, 1)
                 self.assertIs(task.frozen_previews[0], old)
-                self.fm.board_guard.is_dimmed = False
+                self.fm.sensors.board_guard.is_dimmed = False
                 self.At(1.6)
                 self.TuningTick(task)
                 self.assertEqual(len(self.fm.logic.trackers["Tuning"].pending_confirm), 3)
@@ -1233,8 +1231,8 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 task.pre_dice_lab = None if invalidation == "null" else task._DiceLab()
                 if invalidation == "play": engine.trackers["Played"].my_played.card_id_signal = 1
                 if invalidation == "turn": engine.turn = ETurn.Op
-                if invalidation == "redim": self.fm.board_guard.is_dimmed = True
-                if invalidation == "uncalibrated": self.fm.board_guard.Reset()
+                if invalidation == "redim": self.fm.sensors.board_guard.is_dimmed = True
+                if invalidation == "uncalibrated": self.fm.sensors.board_guard.Reset()
                 if invalidation == "future_exit": engine._prev_t = 2
                 with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=0):
                     self.At(1.3)
@@ -1340,22 +1338,22 @@ class LogicPipelineV2Tests(unittest.TestCase):
         current_dice = dice_before
         task._DiceLab = lambda: current_dice
         task.tuning_ring.append((0.1, np.zeros((144, 96, 3), np.uint8), dice_before, np.zeros((20, 20), np.uint8)))
-        self.fm.board_guard.is_dimmed = True
+        self.fm.sensors.board_guard.is_dimmed = True
         with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=1.0), patch.object(
                 task, "_ResolvePreview", return_value=2), patch("watcher.engine.frame_manager.CardName", return_value="card"):
             self.At(0.4)
             self.TuningTick(task)
-            self.fm.board_guard.is_dimmed = False
+            self.fm.sensors.board_guard.is_dimmed = False
             current_dice = dice_after
             self.At(0.5)
             self.TuningTick(task)
             self.At(0.76)
             self.TuningTick(task)
             # Immediately re-enter tuning and cancel without changing dice again.
-            self.fm.board_guard.is_dimmed = True
+            self.fm.sensors.board_guard.is_dimmed = True
             self.At(0.77)
             self.TuningTick(task)
-            self.fm.board_guard.is_dimmed = False
+            self.fm.sensors.board_guard.is_dimmed = False
             self.At(0.80)
             self.TuningTick(task)
             self.At(1.06)
@@ -1366,23 +1364,23 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestBrightPregameScreenDoesNotLockMidMatchBoardGuard(self):
-        self.fm.game_started = False
-        self.fm.state = EGameState.GameNotStarted
-        self.fm._directive = self.fm.logic._Directive(SensorDirective())
+        self.fm.logic.game_started = False
+        self.fm.logic.state_name = "GameNotStarted"
+        self.fm.logic.CurrentDirective()
         bright = np.full((360, 640, 4), 220, np.uint8)
         bright[:, :, 3] = 255
         self.At(0.0)
         self.fm.OnFrameArrived(bright)
-        self.assertFalse(self.fm.board_guard.is_calibrated)
-        self.assertFalse(self.fm.board_guard.is_dimmed)
+        self.assertFalse(self.fm.sensors.board_guard.is_calibrated)
+        self.assertFalse(self.fm.sensors.board_guard.is_dimmed)
         # Normal board (120) must not look dimmed once game enters ActionPhase.
-        self.fm.game_started = True
-        self.fm.state = EGameState.ActionPhase
-        self.fm._directive = self.fm.logic._Directive(SensorDirective())
+        self.fm.logic.game_started = True
+        self.fm.logic.state_name = "ActionPhase"
+        self.fm.logic.CurrentDirective()
         self.At(0.2)
         self.fm.OnFrameArrived(self.frame)
-        self.assertTrue(self.fm.board_guard.is_calibrated)
-        self.assertFalse(self.fm.board_guard.is_dimmed)
+        self.assertTrue(self.fm.sensors.board_guard.is_calibrated)
+        self.assertFalse(self.fm.sensors.board_guard.is_dimmed)
 
 
     def TestNatureAndWisdomClockRollbackRebasesWatchdog(self):
@@ -1480,18 +1478,18 @@ class SensorPipelineV22Tests(unittest.TestCase):
                              event_sink=lambda level, payload: events.append(payload))
         manager = FrameManager(ctx=ctx, observer_mode=mode)
         manager.Resize(640, 360)
-        manager.game_started = True
-        manager.state = EGameState.ActionPhase
-        manager.turn = ETurn.My
+        manager.logic.game_started = True
+        manager.logic.state_name = "ActionPhase"
+        manager.logic.turn = ETurn.My
         frame = np.full((360, 640, 4), 120, np.uint8)
         frame[:, :, 3] = 255
         return manager, frame, events
 
     def TestHistoryCaptureRejectsDimFlatAndMovingAcrossStates(self):
-        for state in (EGameState.GameNotStarted, EGameState.StartingHand, EGameState.ActionPhase):
+        for state in ("GameNotStarted", "StartingHand", "ActionPhase"):
             manager, frame, _ = self.Manager()
-            manager.state = state
-            manager.round = 1
+            manager.logic.state_name = state
+            manager.logic.round = 1
             task = manager.sensors.card_back
             task.SetFrameBuffer(frame)
             texture = np.random.RandomState(8)
@@ -1503,15 +1501,14 @@ class SensorPipelineV22Tests(unittest.TestCase):
                         if tick != 6:
                             frame[box.top:box.bottom, box.left:box.right, :3] = (120 if tick == 0 else
                                 texture.randint(0, 256, (box.height, box.width, 3)))
-                    manager.board_guard.is_dimmed = tick == 1
-                    directive = SensorDirective(state_name=state.name, card_back_pre_game=state == EGameState.GameNotStarted,
+                    manager.sensors.board_guard.is_dimmed = tick == 1
+                    directive = SensorDirective(state_name=state, card_back_pre_game=state == "GameNotStarted",
                         card_back_allow_calibrate=True, history_sampling=True, history_capture_armed=True)
                     task.Sense(frame, tick * .1, directive, FrameObservation(tick * .1))
-                    self.assertEqual(bool(manager.my_card_back.size), tick == 6)
-                self.assertTrue(manager.op_card_back.size)
+                    self.assertEqual(bool(manager.sensors.card_backs.my_card_back.size), tick == 6)
+                self.assertTrue(manager.sensors.card_backs.op_card_back.size)
 
     def TestSensorSamplesOnlyOneCharacterSlotAndLeavesOtherFiltersUntouched(self):
-        from watcher.logic import StepContext, SensorDirective, FrameObservation
         manager, frame, _ = self.Manager()
         manager.ctx.db.recognizer = None
         chars = manager.sensors.characters
@@ -1568,7 +1565,6 @@ class SensorPipelineV22Tests(unittest.TestCase):
         self.assertTrue(all(sample[1] is None and sample[3].ndim == 2 for sample in manager.sensors.tuning.observer_ring))
 
     def TestSensorProbesFirstDisappearanceAndHonorsGlideDirective(self):
-        from watcher.logic import StepContext, FrameObservation
         manager, frame, _ = self.Manager()
         flow = manager.sensors.center
         engine = manager.logic
@@ -1579,9 +1575,9 @@ class SensorPipelineV22Tests(unittest.TestCase):
         box = flow._layout_boxes[1][0]
         manager.sensors.center.snapshots[7] = (box, np.zeros((36, 24), np.uint8))
         requested = []
-        def probe(info):
-            requested.append(info.need_glide)
-            info.max_my_flip = .7
+        def probe(snapshot_id, box, thumb, need_flip, need_glide):
+            requested.append(need_glide)
+            return DepartureProbeObs(.7, 0, 0)
         for name in ("need_game_start", "need_game_over", "need_turn", "need_round", "need_deck",
                      "need_my_played", "need_op_played", "need_card_back", "need_observer_bar", "need_tuning_ring"):
             setattr(directive, name, False)
@@ -1597,7 +1593,6 @@ class SensorPipelineV22Tests(unittest.TestCase):
         self.assertEqual(requested, [True, False])
 
     def TestSameFrameTurnSensingAndIneligibleSideSkipping(self):
-        from watcher.logic import StepContext, SensorDirective
         manager, frame, _ = self.Manager()
         r = manager.sensors
         d = SensorDirective(state_name="ActionPhase", need_game_start=False, need_round=False,
@@ -1612,33 +1607,30 @@ class SensorPipelineV22Tests(unittest.TestCase):
         op.assert_not_called()
         self.assertEqual(manager.logic.trackers["Played"].my_played.filter._records, {})
 
-    def TestResizeAndFacadeForwardBothDirections(self):
-        from watcher.logic import StepContext, FrameObservation, SensorDirective
+    def TestResizeAndDirectiveSynchronization(self):
         manager, frame, _ = self.Manager()
-        manager.round = 4
-        self.assertEqual(manager.logic.round, 4)
-        manager.logic.round = 7
-        self.assertEqual(manager.round, 7)
-        manager.logic.mid_match_join = True
-        self.assertTrue(manager.logic.mid_match_join)
+        manager.logic.round = 4
+        self.assertTrue(manager.logic.CurrentDirective().card_back_allow_calibrate)
         manager.logic.state_name = "StartingHand"
-        self.assertEqual(manager.state.GetState(), EGameState.StartingHand)
+        self.assertEqual(manager.logic.CurrentDirective().state_name, "StartingHand")
         back = np.ones((12, 8), np.uint8)
         manager.sensors.card_backs.my_card_back = back
-        self.assertIs(manager.my_card_back, back)
+        self.assertIs(manager.sensors.card_backs.my_card_back, back)
         manager.logic.trackers["CardFlow"].signal_queue.append(object())
         manager.logic.trackers["Tuning"].pending_confirm = (0, 0, 0)
         manager.Resize(640, 360)
+        self.assertEqual(manager.logic.directive.state_name, manager.logic.state_name)
+        self.assertIs(manager.logic.CurrentDirective(), manager.logic.directive)
         self.assertFalse(manager.logic.trackers["CardFlow"].signal_queue)
         self.assertIsNone(manager.logic.trackers["Tuning"].pending_confirm)
         d = SensorDirective(need_game_start=False, need_round=False, need_turn=False,
                             need_card_back=False, need_observer_bar=False)
         self.assertTrue(manager.sensors.Sense(frame, 0, None, d).resized)
         self.assertFalse(manager.sensors.Sense(frame, .1, None, d).resized)
-        stored = manager.my_card_back
+        stored = manager.sensors.card_backs.my_card_back
         d.dirty_invalidate = True
         manager.sensors.Sense(frame, .2, None, d)
-        self.assertIs(manager.my_card_back, stored)
+        self.assertIs(manager.sensors.card_backs.my_card_back, stored)
 
     def TestPreviewStrictEpochAndSlowDragWindow(self):
         manager, _, _ = self.Manager()
@@ -1652,12 +1644,11 @@ class SensorPipelineV22Tests(unittest.TestCase):
             self.assertEqual(manager.sensors.ResolveTuningPreview(.49, 2.31), -1)
 
     def TestPass1FixesHistoryUnconfirmedStaleThumbDeferredFreezeAndSingleProbe(self):
-        from watcher.logic import StepContext, SensorDirective
         # 1) Single History hit + miss must NOT commit backs in StartingHand.
         manager, frame, _ = self.Manager()
-        manager.state = EGameState.StartingHand
-        manager.round = 0
-        manager.turn = ETurn.Null
+        manager.logic.state_name = "StartingHand"
+        manager.logic.round = 0
+        manager.logic.turn = ETurn.Null
         rng = np.random.RandomState(42)
         cb = manager.sensors.card_back
         for side in ("my", "op"):
@@ -1669,8 +1660,8 @@ class SensorPipelineV22Tests(unittest.TestCase):
             manager.OnFrameArrived(frame)
             manager.ctx.clock.AdvanceTo(0.06)
             manager.OnFrameArrived(frame)
-        self.assertEqual(manager.my_card_back.size, 0)
-        self.assertEqual(manager.state.GetState(), EGameState.StartingHand)
+        self.assertEqual(manager.sensors.card_backs.my_card_back.size, 0)
+        self.assertEqual(manager.logic.state_name, "StartingHand")
 
         # 2) Deferred baseline freeze must use entry_t (1.04), rejecting sample at 0.90 (> 1.04 - 0.15 = 0.89).
         manager2, frame2, _ = self.Manager(mode="self")
@@ -1707,16 +1698,16 @@ class SensorPipelineV22Tests(unittest.TestCase):
         info.t_disappear = 0.1
         info.snapshot_id = 9
         manager4.logic.trackers["CardFlow"].signal_queue.append(info)
-        manager4._directive = manager4.logic._Directive(SensorDirective())
-        with patch.object(manager4.sensors.departure, "_ProbeDeparture") as probe_mock:
+        manager4.logic.CurrentDirective()
+        with patch.object(manager4.sensors.departure, "_ProbeDeparture", return_value=DepartureProbeObs(0, 0, 0)) as probe_mock:
             manager4.ctx.clock.AdvanceTo(0.2)
             manager4.OnFrameArrived(frame4)
         self.assertEqual(probe_mock.call_count, 1)
 
     def TestRollbackMintFreshSnapshotAndSchedulesDepartureProbes(self):
         manager, frame, _ = self.Manager()
-        manager.my_card_back = np.ones((20, 12), np.uint8)
-        manager.op_card_back = np.ones((20, 12), np.uint8)
+        manager.sensors.card_backs.my_card_back = np.ones((20, 12), np.uint8)
+        manager.sensors.card_backs.op_card_back = np.ones((20, 12), np.uint8)
         box = CropBox(200, 100, 260, 190)
         handler = SimpleNamespace(quality=None)
         # Confirm card 4 at distance 1 over t=0.00, 0.05, 0.10.
@@ -1733,7 +1724,7 @@ class SensorPipelineV22Tests(unittest.TestCase):
                 manager.OnFrameArrived(frame)
         self.assertIsNotNone(manager.logic.trackers["CardFlow"]._active_info)
         self.assertIsNotNone(manager.logic.trackers["CardFlow"]._active_info.snapshot_id)
-        self.assertEqual(len(manager._directive.departure_probes), 1)
+        self.assertEqual(len(manager.logic.directive.departure_probes), 1)
 
 
 def load_tests(loader, tests, pattern):

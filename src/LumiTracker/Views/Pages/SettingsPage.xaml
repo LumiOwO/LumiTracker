@@ -40,24 +40,24 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock 
+            <TextBlock
                 Grid.Column="0"
-                Margin="0,0,0,2" 
-                Text="{svs:Localization Update}" 
+                Margin="0,0,0,2"
+                Text="{svs:Localization Update}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 />
 
-            <ui:Button 
+            <ui:Button
                 Grid.Column="1"
                 Command="{Binding ViewModel.UpdateButtonClickedCommand, Mode=OneWay}"
                 Content="{svs:Localization UpdatePrompt_CheckForUpdate}" />
 
             <ui:ProgressRing
-                Grid.Column="2" 
-                Margin="15,0,0,2" 
+                Grid.Column="2"
+                Margin="15,0,0,2"
                 Height="15"
                 Width="15"
                 VerticalAlignment="Stretch"
@@ -66,19 +66,19 @@
                 />
 
             <ui:SymbolIcon
-                Grid.Column="2" 
-                Margin="15,0,0,2" 
+                Grid.Column="2"
+                Margin="15,0,0,2"
                 FontWeight="Bold"
                 Visibility="{Binding ViewModel.UpdateContext.PromptShowIcon, Mode=OneWay}"
                 Symbol="{Binding ViewModel.UpdateContext.PromptIcon, Mode=OneWay}"
                 Foreground="{Binding ViewModel.UpdateContext.PromptColor, Mode=OneWay}"
                 />
 
-            <TextBlock 
-                Grid.Column="3" 
-                Margin="5,0,0,2" 
+            <TextBlock
+                Grid.Column="3"
+                Margin="5,0,0,2"
                 FontWeight="Bold"
-                Text="{Binding ViewModel.UpdateContext.PromptText.Text, Mode=OneWay}" 
+                Text="{Binding ViewModel.UpdateContext.PromptText.Text, Mode=OneWay}"
                 Foreground="{Binding ViewModel.UpdateContext.PromptColor, Mode=OneWay}"
                 FontSize="15"
                 HorizontalAlignment="Left"
@@ -129,7 +129,7 @@
                 ToolTip="https://github.com/LumiOwO/LumiTracker/releases" />
 
         </Grid>
-        
+
         <Grid Margin="10,10,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="130" />
@@ -168,9 +168,9 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock 
-                Margin="0,0,0,2" 
-                Text="{svs:Localization Language}" 
+            <TextBlock
+                Margin="0,0,0,2"
+                Text="{svs:Localization Language}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -190,7 +190,7 @@
                 </ComboBox.ItemTemplate>
                 <b:Interaction.Triggers>
                     <b:EventTrigger EventName="SelectionChanged">
-                        <b:InvokeCommandAction 
+                        <b:InvokeCommandAction
                         Command="{Binding ViewModel.ChangeLanguageCommand}"
                         />
                     </b:EventTrigger>
@@ -205,9 +205,9 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock 
-                Margin="0,0,0,2" 
-                Text="{svs:Localization ClosingBehavior}" 
+            <TextBlock
+                Margin="0,0,0,2"
+                Text="{svs:Localization ClosingBehavior}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -241,10 +241,10 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            
-            <TextBlock 
-                Margin="0,0,0,2" 
-                Text="{svs:Localization Theme}" 
+
+            <TextBlock
+                Margin="0,0,0,2"
+                Text="{svs:Localization Theme}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -285,16 +285,16 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock 
-                Margin="0,0,0,2" 
-                Text="{svs:Localization OB_SettingsText}" 
+            <TextBlock
+                Margin="0,0,0,2"
+                Text="{svs:Localization OB_SettingsText}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 Grid.Column="0" />
 
-            <ui:Button 
+            <ui:Button
                 Grid.Column="1"
                 Command="{Binding ViewModel.ConnectToOBServerCommand, Mode=OneWay}"
                 CommandParameter="{x:Static vm:EOBConnectState.Connecting}"
@@ -302,8 +302,8 @@
                 Content="{svs:Localization OB_ConnectBtnText}" />
 
             <ui:ProgressRing
-                Grid.Column="2" 
-                Margin="15,0,0,0" 
+                Grid.Column="2"
+                Margin="15,0,0,0"
                 Height="15"
                 Width="15"
                 VerticalAlignment="Stretch"
@@ -312,19 +312,19 @@
                 />
 
             <ui:SymbolIcon
-                Grid.Column="2" 
-                Margin="15,0,0,0" 
+                Grid.Column="2"
+                Margin="15,0,0,0"
                 FontWeight="Bold"
                 Visibility="{Binding ViewModel.OBConnectShowIcon, Mode=OneWay}"
                 Symbol="{Binding ViewModel.OBConnectIcon, Mode=OneWay}"
                 Foreground="{Binding ViewModel.OBConnectColor, Mode=OneWay}"
                 />
 
-            <TextBlock 
-                Grid.Column="3" 
-                Margin="5,0,0,0" 
+            <TextBlock
+                Grid.Column="3"
+                Margin="5,0,0,0"
                 FontWeight="Bold"
-                Text="{Binding ViewModel.OBConnectStateText.Text, Mode=OneWay}" 
+                Text="{Binding ViewModel.OBConnectStateText.Text, Mode=OneWay}"
                 Foreground="{Binding ViewModel.OBConnectColor, Mode=OneWay}"
                 FontSize="15"
                 HorizontalAlignment="Left"
@@ -343,11 +343,11 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
 
-            <TextBlock 
+            <TextBlock
                 Grid.Row="0"
                 Grid.Column="1"
-                Margin="0,1,0,0" 
-                Text="{svs:Localization OB_Host}" 
+                Margin="0,1,0,0"
+                Text="{svs:Localization OB_Host}"
                 FontSize="15"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
@@ -356,20 +356,20 @@
             <ui:TextBox
                 Grid.Row="0"
                 Grid.Column="2"
-                Margin="18,0,0,0" 
+                Margin="18,0,0,0"
                 FontSize="15"
                 Width="300"
                 TextWrapping="WrapWithOverflow"
                 d:Text="127.0.0.1"
                 Text="{Binding ViewModel.OBHost, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                 />
-        
 
-            <TextBlock 
+
+            <TextBlock
                 Grid.Row="1"
                 Grid.Column="1"
-                Margin="0,16,0,0" 
-                Text="{svs:Localization OB_Port}" 
+                Margin="0,16,0,0"
+                Text="{svs:Localization OB_Port}"
                 FontSize="15"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
@@ -378,7 +378,7 @@
             <ui:NumberBox
                 Grid.Row="1"
                 Grid.Column="2"
-                Margin="18,15,0,0" 
+                Margin="18,15,0,0"
                 FontSize="15"
                 Width="300"
                 TextWrapping="WrapWithOverflow"

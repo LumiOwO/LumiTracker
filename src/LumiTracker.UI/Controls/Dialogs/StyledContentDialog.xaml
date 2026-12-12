@@ -1,8 +1,8 @@
 ﻿<UserControl x:Class="LumiTracker.Controls.StyledContentDialog"
             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
-            xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
+            xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+            xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
             xmlns:helpers="clr-namespace:LumiTracker.Helpers"
             xmlns:ctrls="clr-namespace:LumiTracker.Controls"
             xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
@@ -10,7 +10,6 @@
             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
             mc:Ignorable="d">
     <UserControl.Resources>
-        <helpers:SizeWithRatioConverter x:Key="SizeWithRatioConverter" />
 
         <Style TargetType="ui:Button"
                BasedOn="{StaticResource {x:Type ui:Button}}">
@@ -39,7 +38,7 @@
                     Text="{Binding Title, Mode=OneWay}"
                     />
 
-                <ui:Button 
+                <ui:Button
                     Grid.Column="1"
                     HorizontalAlignment="Right"
                     Appearance="Secondary"
@@ -47,7 +46,7 @@
                     Command="{Binding CloseContentDialogCommand, Mode=OneWay}"
                     >
                     <ui:Button.Icon>
-                        <ui:SymbolIcon 
+                        <ui:SymbolIcon
                             Margin="0,0,0,0"
                             Symbol="Dismiss24"/>
                     </ui:Button.Icon>
@@ -55,5 +54,5 @@
             </Grid>
         </ui:ContentDialog.Title>
     </ui:ContentDialog>
-        
+
 </UserControl>

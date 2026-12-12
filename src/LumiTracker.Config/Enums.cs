@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 
 namespace LumiTracker.Config
 {
@@ -73,13 +73,13 @@ namespace LumiTracker.Config
 
     public enum ECostType : int
     {
-        Cryo    = EElementType.Cryo,
-        Hydro   = EElementType.Hydro,
-        Pyro    = EElementType.Pyro,
+        Cryo = EElementType.Cryo,
+        Hydro = EElementType.Hydro,
+        Pyro = EElementType.Pyro,
         Electro = EElementType.Electro,
-        Anemo   = EElementType.Anemo,
-        Geo     = EElementType.Geo,
-        Dendro  = EElementType.Dendro,
+        Anemo = EElementType.Anemo,
+        Geo = EElementType.Geo,
+        Dendro = EElementType.Dendro,
         Same,
         Any,
         CryoAttack,
@@ -117,7 +117,7 @@ namespace LumiTracker.Config
         OpCreateHand,
 
         GameEventFirst = GameStart,
-        GameEventLast  = OpCreateHand,
+        GameEventLast = OpCreateHand,
 
         // events for client
         UnsupportedRatio,
@@ -144,7 +144,7 @@ namespace LumiTracker.Config
         Phase,
         Round,
         Center,
-        /// <summary> 
+        /// <summary>
         /// (margin to digit center, margin to card top, card width, card height)
         /// </summary>
         FlowAnchor,
@@ -163,7 +163,7 @@ namespace LumiTracker.Config
         /// <summary>
         /// (VS margin, in-game margin, active character height offset, equipment margin)
         /// </summary>
-        CharMargin,    
+        CharMargin,
 
         NumRegionTypes
     }
@@ -186,12 +186,12 @@ namespace LumiTracker.Config
             return clientType switch
             {
                 EClientType.YuanShen => ["YuanShen.exe"],
-                EClientType.Global   => ["GenshinImpact.exe"],
-                EClientType.CloudPC  => ["Genshin Impact Cloud Game.exe"],
+                EClientType.Global => ["GenshinImpact.exe"],
+                EClientType.CloudPC => ["Genshin Impact Cloud Game.exe"],
                 EClientType.CloudWeb => ["chrome.exe", "firefox.exe", "msedge.exe"],
                 // Extra types, not displayed in the app
-                EClientType.Video    => ["PotPlayerMini64.exe", "Honeyview.exe"],
-                EClientType.WeMeet   => ["wemeetapp.exe"],
+                EClientType.Video => ["PotPlayerMini64.exe", "Honeyview.exe"],
+                EClientType.WeMeet => ["wemeetapp.exe"],
                 _ => ["YuanShen.exe"] // the default case
             };
         }
@@ -246,8 +246,8 @@ namespace LumiTracker.Config
             return lang switch
             {
                 ELanguage.zh_HANS => "简体中文",
-                ELanguage.en_US   => "English",
-                ELanguage.ja_JP   => "日本語",
+                ELanguage.en_US => "English",
+                ELanguage.ja_JP => "日本語",
                 _ => Lang.FollowSystem,
             };
         }

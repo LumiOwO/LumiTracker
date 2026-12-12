@@ -16,7 +16,7 @@ namespace LumiTracker.Watcher
         public float? LogInterval { get; set; }
 
         // Should be assigned by FindProcessWindow()
-        public IntPtr hwnd { get; set; }  = IntPtr.Zero;
+        public IntPtr hwnd { get; set; } = IntPtr.Zero;
         public string title { get; set; } = "";
     }
 
@@ -66,7 +66,7 @@ namespace LumiTracker.Watcher
         public void FindProcessWindow(CaptureInfo info, string processName)
         {
             // Reset window info
-            info.hwnd  = IntPtr.Zero;
+            info.hwnd = IntPtr.Zero;
             info.title = "";
 
             //////////////////////////
@@ -81,7 +81,6 @@ namespace LumiTracker.Watcher
                 Configuration.Logger.LogDebug($"No process found with name: {processName}");
                 return;
             }
-            //Configuration.Logger.LogDebug($"Found {pids.Count} processes with name: {processName}");
 
             //////////////////////////
             // Find hwnd by process id
@@ -109,7 +108,7 @@ namespace LumiTracker.Watcher
 
         private List<IntPtr> GetWindowHandlesByPids(HashSet<uint> processIds)
         {
-            const int MinClientWidth  = 200;
+            const int MinClientWidth = 200;
             const int MinClientHeight = 100;
 
             long largestArea = 0;
@@ -124,7 +123,7 @@ namespace LumiTracker.Watcher
 
                 var rect = new RECT();
                 GetClientRect(hwnd, out rect);
-                int width  = rect.Right - rect.Left;
+                int width = rect.Right - rect.Left;
                 int height = rect.Bottom - rect.Top;
                 if (width < MinClientWidth || height < MinClientHeight) return true;
 
@@ -132,10 +131,9 @@ namespace LumiTracker.Watcher
                 // Check if it's the largest
                 if (area > largestArea)
                 {
-                    largestArea  = area;
+                    largestArea = area;
                     largestIndex = windowHandles.Count;
                 }
-                //Configuration.Logger.LogDebug($"{area}, {hwnd}");
 
                 windowHandles.Add(hwnd);
                 return true; // Continue enumerating
@@ -157,7 +155,7 @@ namespace LumiTracker.Watcher
         {
             if (IsWindow(hwnd))
             {
-                info.hwnd  = hwnd;
+                info.hwnd = hwnd;
                 info.title = GetWindowText(hwnd);
             }
         }
@@ -173,18 +171,18 @@ namespace LumiTracker.Watcher
 
         private SpinLock cancelLock = new SpinLock();
         private bool _ShouldCancel = false;
-        private bool ShouldCancel 
-        { 
-            get 
+        private bool ShouldCancel
+        {
+            get
             {
                 using var guard = new SpinLockGuard(ref cancelLock);
-                return _ShouldCancel; 
-            } 
-            set 
+                return _ShouldCancel;
+            }
+            set
             {
                 using var guard = new SpinLockGuard(ref cancelLock);
                 _ShouldCancel = value;
-            } 
+            }
         }
 
         private Task? _processWatcherTask;
@@ -363,10 +361,10 @@ namespace LumiTracker.Watcher
             Debug.Assert(message != null);
             try
             {
-                string  message_level = message["level"]!.ToString();
-                var     message_data  = message["data"]!;
+                string message_level = message["level"]!.ToString();
+                var message_data = message["data"]!;
 
-                bool forceIndent   = (message_level != "DEBUG" && message_level != "INFO");
+                bool forceIndent = (message_level != "DEBUG" && message_level != "INFO");
                 string message_str = $"{LogHelper.AnsiMagenta}@{LogHelper.AnsiEnd} ";
                 message_str += LogHelper.JsonToConsoleStr(message_data, forceIndent);
 
@@ -423,8 +421,8 @@ namespace LumiTracker.Watcher
             return true;
         }
 
-        private long?  _last_fps_time = null;
-        private double _fps_sum       = 0;
+        private long? _last_fps_time = null;
+        private double _fps_sum = 0;
         private int _fps_count = 0;
 
         private void OnLogFPS(float fps)
@@ -436,8 +434,8 @@ namespace LumiTracker.Watcher
             _fps_sum += fps;
             _fps_count++;
 
-            long last_fps_time    = (long)_last_fps_time;
-            long cur_fps_time     = Stopwatch.GetTimestamp();
+            long last_fps_time = (long)_last_fps_time;
+            long cur_fps_time = Stopwatch.GetTimestamp();
             double elapsedSeconds = (cur_fps_time - last_fps_time) / (double)Stopwatch.Frequency;
 
             if (elapsedSeconds >= logInterval)
@@ -446,20 +444,9 @@ namespace LumiTracker.Watcher
                 Configuration.Logger.LogInformation(message_str);
 
                 _last_fps_time = cur_fps_time;
-                _fps_sum       = 0;
+                _fps_sum = 0;
                 _fps_count = 0;
             }
         }
     }
-
-    // Main method to start the process watcher
-    public static class Program
-    {
-        public static void Main(string[] args)
-        {
-            var processWatcher = new ProcessWatcher();
-            processWatcher.Start( new CaptureInfo { ClientType = EClientType.YuanShen, CaptureType = ECaptureType.BitBlt } );
-        }
-    }
-
 }

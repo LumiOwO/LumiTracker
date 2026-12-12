@@ -2,7 +2,7 @@
 
 from watcher.config import cfg as default_cfg
 from watcher.enums import EGameEvent, ETurn
-from .base import EGameState, ObservationClock, StepContext
+from .base import ObservationClock, StepContext
 from .stream_filter import StreamFilter, DEFAULT_PROFILE, TURN_PROFILE, ROUND_PROFILE
 from .observation import EmittedEvent, SensorDirective, FrameObservation
 from watcher.logic.trackers import characters, starting_hand, played, card_flow, tuning
@@ -22,12 +22,13 @@ class GameStateMachine:
         self.game_start_filter = StreamFilter(False, ctx=self, **DEFAULT_PROFILE)
         self.game_started, self._active_substate = False, None
         self.trackers, self.substates = {}, {}
-        self.StartNewGame()
+        self.directive = SensorDirective()
+        self.StartNewGame(directive=self.directive)
         for tracker_type in (characters.CharactersTracker, starting_hand.StartingHandTracker,
                              played.PlayedCardsTracker, card_flow.CardFlowTracker, tuning.TuningTracker):
             self.RegisterTracker(tracker_type(self))
         self.RegisterSubstate(NatureWisdomSubstate(self))
-        self.directive = self._Directive(SensorDirective())
+        self._Directive(self.directive)
 
     def EmitEvent(self, event, **payload):
         self._events.append(EmittedEvent(event.name if hasattr(event, "name") else event, payload))
@@ -48,12 +49,15 @@ class GameStateMachine:
     def _ResetSlots(self, scope, directive=None):
         for slot in (*self.trackers.values(), *self.substates.values()): slot.Reset(scope, directive)
 
-    def Resize(self, directive=None): self._ResetSlots("resize", directive)
+    def Resize(self, directive=None):
+        self._ResetSlots("resize", directive)
+        if directive is None:
+            self._Directive(self.directive)
 
     def EnterSubstate(self, name):
         substate = self.substates[name]
         self._EnterSubstate(substate, StepContext(self, FrameObservation(self.clock.t), self.turn, self.directive))
-        self.directive = self._Directive(self.directive)
+        self._Directive(self.directive)
 
     def _EnterSubstate(self, substate, ctx):
         old = self.state_name
@@ -82,13 +86,17 @@ class GameStateMachine:
                 tracker.Step(ctx)
 
     def SetTurn(self, turn):
+        self._SetTurn(turn)
+        self.CurrentDirective()
+
+    def _SetTurn(self, turn):
         if turn == ETurn.Null or turn == self.turn: return
         self.turn, self.turn_changed_at = turn, self.clock.t
         self.turn_epoch += 1
         if self.first_turn == ETurn.Null and not self.mid_match_join: self.first_turn = turn
 
     def StartNewGame(self, clear_backs=True, directive=None):
-        self._ExitSubstate(getattr(self, "directive", None) if directive is None else directive,
+        self._ExitSubstate(self.directive if directive is None else directive,
                            forced=True, log_transition=False)
         self.game_start_time, self.turn_changed_at = self.clock.Now(), self.clock.t
         self.turn_epoch += 1
@@ -100,6 +108,8 @@ class GameStateMachine:
         self.is_observer, self._observer_hits = self.observer_mode == "observer", 0
         self._ResetMatch(clear_backs)
         self._ResetSlots("match")
+        if directive is None:
+            self._Directive(SensorDirective())
 
     def _Transition(self, name, directive, fresh=False, old=None):
         old = self.state_name if old is None else old
@@ -160,7 +170,7 @@ class GameStateMachine:
                 directive.clear_tuning_state = True
         raw_turn = ETurn[obs.turn_raw]
         if self.state_name != "GameNotStarted" or obs.t >= self._ignore_mid_match_until:
-            self.SetTurn(self.turn_filter.Filter(raw_turn, obs.turn_dist))
+            self._SetTurn(self.turn_filter.Filter(raw_turn, obs.turn_dist))
             signal = self.round_filter.Filter(obs.round_num, 0)
             if signal >= 0 and signal != self.round:
                 self.round = signal
@@ -204,8 +214,18 @@ class GameStateMachine:
                     break
         return self._events, self._Directive(directive)
 
+    def _DirectiveSignature(self):
+        return (self.state_name, self.round, self.turn, self.is_observer, self.my_card_back_ready,
+                self.op_card_back_ready, self.reset_epoch, self.game_started)
+
+    def CurrentDirective(self):
+        if self.directive is not None and self._directive_sig == self._DirectiveSignature():
+            return self.directive
+        return self._Directive(self.directive or SensorDirective())
+
     def _Directive(self, d):
         self.directive = d
+        self._directive_sig = self._DirectiveSignature()
         d.ResetContinuous()
         d.reset_epoch, d.state_name = self.reset_epoch, self.state_name
         active = d.need_game_over = self.state_name != "GameNotStarted"

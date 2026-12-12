@@ -75,12 +75,6 @@ namespace LumiTracker.Core.Protocol
             }
         }
 
-        public Task SendMessageAsync(GameEventMessage message)
-        {
-            Enqueue(message);
-            return Task.CompletedTask;
-        }
-
         private async Task WriteAsync()
         {
             try
@@ -168,7 +162,7 @@ namespace LumiTracker.Core.Protocol
             }
         }
 
-        public void Close(bool fromCheckTask = false)
+        public void Close()
         {
             if (Interlocked.Exchange(ref closed, 1) != 0)
             {

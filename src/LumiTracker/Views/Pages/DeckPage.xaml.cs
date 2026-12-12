@@ -1,4 +1,4 @@
-﻿using LumiTracker.ViewModels.Pages;
+using LumiTracker.ViewModels.Pages;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -33,9 +33,9 @@ namespace LumiTracker.Views.Pages
             Resources["TabViewSelectedItemBorderBrush"] = (SolidColorBrush)Resources["DeckPageBorderBrush"];
             Resources["TabViewForeground"] = new SolidColorBrush(Color.FromArgb(150, 100, 100, 100)); // Not selected header
 
-            ComboBoxThicknessBlink   = (Storyboard)FindResource("ComboBoxThicknessBlink");
+            ComboBoxThicknessBlink = (Storyboard)FindResource("ComboBoxThicknessBlink");
             ComboBoxBorderColorBlink = (Storyboard)FindResource("ComboBoxBorderColorBlink");
-            Storyboard.SetTarget(ComboBoxThicknessBlink,   BuildVersionSelectionComboBoxBlink);
+            Storyboard.SetTarget(ComboBoxThicknessBlink, BuildVersionSelectionComboBoxBlink);
             Storyboard.SetTarget(ComboBoxBorderColorBlink, BuildVersionSelectionComboBoxBlink);
 
             Inited = true;
@@ -88,7 +88,7 @@ namespace LumiTracker.Views.Pages
             if (IsBuildVersionSelectedByCode) return;
 
             // InitializeComponent() will trigger this
-            if (!Inited) 
+            if (!Inited)
             {
                 // DeckViewModel will be inited when startup, so ViewModel has already loaded when this triggered
                 OnSelectedCurrentVersionIndexChanged(ViewModel.SelectedDeckItem);

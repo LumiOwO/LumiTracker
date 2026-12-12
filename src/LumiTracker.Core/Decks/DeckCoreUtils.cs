@@ -228,7 +228,7 @@ namespace LumiTracker.Core.Decks
             {
                 EActionCard.CountdownToTheShow2 => (float)EActionCard.CountdownToTheShow3 + 0.1f,
                 EActionCard.CountdownToTheShow1 => (float)EActionCard.CountdownToTheShow3 + 0.2f,
-                EActionCard.TheShowBegins       => (float)EActionCard.CountdownToTheShow3 + 0.3f,
+                EActionCard.TheShowBegins => (float)EActionCard.CountdownToTheShow3 + 0.3f,
                 _ => (float)id,
             };
         }

@@ -1,14 +1,11 @@
 """Instance isolation, config overlays, observers and synthetic capture."""
 
 import copy
-import io
 import json
 import os
 import sys
-import tempfile
 import threading
 import unittest
-from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -25,14 +22,13 @@ from watcher.db import CardDatabase
 from watcher.enums import ERegionType, ERatioType, EActionCard
 from watcher.cv.feature import ActionCardHandler, CardHandler, CropBox
 from watcher.engine.frame_manager import FrameManager
-from watcher.capture.base import CaptureBase
 from watcher.capture.synthetic import SyntheticFrameSource
 from watcher.protocol.session import SessionController
 from watcher.protocol.mailer import ProtocolWriter
 from watcher.sensors.base import VisualSensor
 from watcher.logic.stream_filter import StreamFilter
 from pipeline.backend import BackendSession, MediaClock, Observer
-from pipeline.test_pipeline import fake_database, fixture_case, FakeCapture, workspace
+from pipeline.test_pipeline import fake_database, fixture_case, workspace
 from test_protocol import FakeManager, RecordingStream, SID, command
 
 
@@ -132,15 +128,15 @@ class RuntimeTests(unittest.TestCase):
         self.assertIsNot(first.db, second.db)
         self.assertIsNot(first.logic, second.logic)
         self.assertNotEqual(first.sensors.game_start.crop_box.left, second.sensors.game_start.crop_box.left)
-        self.assertTrue(first.game_started)
-        self.assertFalse(second.game_started)
-        self.assertNotEqual(first.game_start_time.year, second.game_start_time.year)
+        self.assertTrue(first.logic.game_started)
+        self.assertFalse(second.logic.game_started)
+        self.assertNotEqual(first.logic.game_start_time.year, second.logic.game_start_time.year)
         for actual, expected in zip(engines, references):
             self.assertEqual(actual[1], expected[1])
             self.assertEqual(actual[0].db.calls, expected[0].db.calls)
-        first.starting_hand.append(42)
+        first.logic.starting_hand.append(42)
         first.ctx.regions.ResetOverrides()
-        self.assertEqual(second.starting_hand, [])
+        self.assertEqual(second.logic.starting_hand, [])
         self.assertEqual(second.ctx.regions[ERatioType.E16_9][ERegionType.GameStart], [.4, .4, .1, .1])
         self.assertEqual(regions._REGIONS, defaults)
 
@@ -201,7 +197,7 @@ class RuntimeTests(unittest.TestCase):
 
     def TestWemeetContentResizeUsesEffectiveRatio(self):
         manager = FrameManager(client_type="WeMeet", db=fake_database())
-        manager.FindContentBox = lambda frame: setattr(manager, "content_box", (40, 20, 680, 380))
+        manager.cropper.FindContentBox = lambda frame: setattr(manager.cropper, "content_box", (40, 20, 680, 380))
         manager.Resize(720, 400)
         with patch.object(manager.sensors, "OnResize", wraps=manager.sensors.OnResize) as resize:
             manager.OnFrameArrived(np.zeros((400, 720, 4), np.uint8))

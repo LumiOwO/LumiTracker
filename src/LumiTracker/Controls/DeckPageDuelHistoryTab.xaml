@@ -11,27 +11,19 @@
             xmlns:sys="clr-namespace:System;assembly=mscorlib"
             xmlns:mainCtrls="clr-namespace:LumiTracker.Controls"
     xmlns:ctrls="clr-namespace:LumiTracker.Controls;assembly=LumiTracker.UI"
-            xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
-            mc:Ignorable="d" 
+            xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+            mc:Ignorable="d"
             ui:Design.Foreground="{DynamicResource TextFillColorPrimaryBrush}"
             d:DesignHeight="450" d:DesignWidth="800">
 
     <UserControl.Resources>
-        <helpers:MultiBooleanAndConverter x:Key="MultiBooleanAndConverter" />
         <helpers:SizeWithRatioConverter x:Key="SizeWithRatioConverter" />
-        <helpers:SizeWithRatioVariableConverter x:Key="SizeWithRatioVariableConverter" />
-        <helpers:BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
-        <helpers:BooleanNotToVisibilityConverter x:Key="BooleanNotToVisibilityConverter" />
-        <helpers:MultiBooleanAndToVisibilityConverter x:Key="MultiBooleanAndToVisibilityConverter" />
-        <mainHelpers:GetActiveDeckNameConverter x:Key="GetActiveDeckNameConverter" />
-        <helpers:HideNonPositiveIntValueConverter x:Key="HideNonPositiveIntValueConverter" />
-        <helpers:HidePositiveIntValueConverter x:Key="HidePositiveIntValueConverter" />
         <mainHelpers:IsGoodWinRateConverter x:Key="IsGoodWinRateConverter" />
         <helpers:TrueFalseCondSwitchConverter x:Key="TrueFalseCondSwitchConverter" />
         <mainHelpers:KeyToVisibilityConverter x:Key="KeyToVisibilityConverter" />
         <mainHelpers:RecordsBeforeImportVisibilityConverter x:Key="RecordsBeforeImportVisibilityConverter" />
-        
-        
+
+
         <SolidColorBrush x:Key="WinBrush" Color="#ffb900" />
         <SolidColorBrush x:Key="LoseBrush" Color="#0078d4" />
         <SolidColorBrush x:Key="GameCountsBrush" Color="#ff8c00" />
@@ -72,7 +64,7 @@
                     Text="{svs:Localization Stats_WinRate}"
                     FontWeight="Bold"
                     HorizontalAlignment="Center"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.028
@@ -83,7 +75,7 @@
                     Grid.Column="1"
                     Text="{Binding WinRate, StringFormat={}{0:P1}}"
                     HorizontalAlignment="Center"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.028
@@ -103,7 +95,7 @@
                     Text="{svs:Localization Stats_Games}"
                     FontWeight="Bold"
                     HorizontalAlignment="Center"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.028
@@ -115,7 +107,7 @@
                     Text="{Binding Totals}"
                     Foreground="{StaticResource GameCountsBrush}"
                     HorizontalAlignment="Center"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.028
@@ -127,7 +119,7 @@
                     Text="{svs:Localization Stats_AvgRounds}"
                     FontWeight="Bold"
                     HorizontalAlignment="Center"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.028
@@ -139,7 +131,7 @@
                     Text="{Binding AvgRounds, StringFormat={}{0:F1}}"
                     Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                     HorizontalAlignment="Center"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.028
@@ -151,24 +143,24 @@
                     Text="{svs:Localization Stats_AvgDuration}"
                     FontWeight="Bold"
                     HorizontalAlignment="Center"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.028
                         }"
                     />
-                <StackPanel 
+                <StackPanel
                     Grid.Row="3"
                     Grid.Column="1"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Top"
                     Orientation="Horizontal"
                     >
-                    <ui:SymbolIcon 
+                    <ui:SymbolIcon
                         Symbol="Clock24"
                         Margin="0,0,2,0"
                         Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                        FontSize="{Binding Path=TabControlHeight, 
+                        FontSize="{Binding Path=TabControlHeight,
                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                             Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.024
@@ -176,7 +168,7 @@
                         />
                     <TextBlock
                         Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                        FontSize="{Binding Path=TabControlHeight, 
+                        FontSize="{Binding Path=TabControlHeight,
                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                             Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.028
@@ -201,24 +193,24 @@
                         VerticalAlignment="Center"
                         Padding="6,2,7,2"
                         Margin="5,0,0,5"
-                        Command="{Binding SettingsButtonClickCommand, Mode=OneWay, 
+                        Command="{Binding SettingsButtonClickCommand, Mode=OneWay,
                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                             }"
                         >
                         <ui:Button.Icon>
                             <ui:SymbolIcon Symbol="Settings24">
                                 <ui:SymbolIcon.LayoutTransform>
-                                    <ScaleTransform 
+                                    <ScaleTransform
                                         ScaleX="{Binding TabControlHeight,
                                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
-                                            Converter={StaticResource SizeWithRatioConverter}, 
+                                            Converter={StaticResource SizeWithRatioConverter},
                                             ConverterParameter=0.002
-                                            }" 
+                                            }"
                                         ScaleY="{Binding TabControlHeight,
                                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
-                                            Converter={StaticResource SizeWithRatioConverter}, 
+                                            Converter={StaticResource SizeWithRatioConverter},
                                             ConverterParameter=0.002
-                                            }" 
+                                            }"
                                         />
                                 </ui:SymbolIcon.LayoutTransform>
                             </ui:SymbolIcon>
@@ -227,7 +219,7 @@
                             Text="{svs:Localization Settings}"
                             Padding="0"
                             Margin="-3,0,0,1"
-                            FontSize="{Binding Path=TabControlHeight, 
+                            FontSize="{Binding Path=TabControlHeight,
                                 RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                                 Converter={StaticResource SizeWithRatioConverter},
                                 ConverterParameter=0.028
@@ -237,7 +229,7 @@
 
                     <ui:Flyout
                         Grid.Row="0"
-                        IsOpen="{Binding SettingsPanelOpen, Mode=TwoWay, 
+                        IsOpen="{Binding SettingsPanelOpen, Mode=TwoWay,
                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                             }"
                         Placement="Bottom"
@@ -251,13 +243,13 @@
                             <CheckBox
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Center"
-                                IsChecked="{Binding IncludeAllBuildVersions, Mode=TwoWay, 
+                                IsChecked="{Binding IncludeAllBuildVersions, Mode=TwoWay,
                                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                                     }"
                                 Margin="0,5,0,0"
                                 >
-                                <TextBlock 
-                                    FontSize="{Binding Path=TabControlHeight, 
+                                <TextBlock
+                                    FontSize="{Binding Path=TabControlHeight,
                                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                                         Converter={StaticResource SizeWithRatioConverter},
                                         ConverterParameter=0.028
@@ -268,13 +260,13 @@
                             <CheckBox
                                 HorizontalAlignment="Left"
                                 VerticalAlignment="Center"
-                                IsChecked="{Binding HideRecordsBeforeImport, Mode=TwoWay, 
+                                IsChecked="{Binding HideRecordsBeforeImport, Mode=TwoWay,
                                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                                         }"
                                 Margin="0,5,0,0"
                                 >
-                                <TextBlock 
-                                    FontSize="{Binding Path=TabControlHeight, 
+                                <TextBlock
+                                    FontSize="{Binding Path=TabControlHeight,
                                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                                         Converter={StaticResource SizeWithRatioConverter},
                                         ConverterParameter=0.028
@@ -285,7 +277,7 @@
                         </StackPanel>
                     </ui:Flyout>
                 </Grid>
-    
+
             </Grid>
         </DataTemplate>
 
@@ -298,7 +290,7 @@
                 >
             <Grid
                 IsHitTestVisible="True"
-                Height="{Binding Path=TabControlHeight, 
+                Height="{Binding Path=TabControlHeight,
                     Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.075,
                     RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
@@ -314,17 +306,17 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                
+
                 <TextBlock
                     Grid.Column="0"
                     VerticalAlignment="Center"
                     HorizontalAlignment="Center"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.025,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                         }"
-                    Text="{Binding WinRate, StringFormat={}{0:P1}}" 
+                    Text="{Binding WinRate, StringFormat={}{0:P1}}"
                 >
                     <TextBlock.Foreground>
                         <MultiBinding Converter="{StaticResource TrueFalseCondSwitchConverter}">
@@ -334,62 +326,62 @@
                         </MultiBinding>
                     </TextBlock.Foreground>
                 </TextBlock>
-                <TextBlock 
+                <TextBlock
                     Grid.Column="1"
                     VerticalAlignment="Center"
                     HorizontalAlignment="Center"
                     Foreground="{StaticResource GameCountsBrush}"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.025,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                         }"
                     Text="{Binding Totals}" />
-                <TextBlock 
+                <TextBlock
                     Grid.Column="2"
                     VerticalAlignment="Center"
                     HorizontalAlignment="Center"
                     Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.025,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                         }"
                     Text="{Binding AvgRounds, StringFormat={}{0:F1}}" />
-                <StackPanel 
+                <StackPanel
                     Grid.Column="3"
                     VerticalAlignment="Center"
                     HorizontalAlignment="Center"
                     Orientation="Horizontal"
                     >
-                    <ui:SymbolIcon 
+                    <ui:SymbolIcon
                         Symbol="Clock24"
                         Margin="0,0,1,0"
                         Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                        FontSize="{Binding Path=TabControlHeight, 
+                        FontSize="{Binding Path=TabControlHeight,
                             Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.025,
                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                             }"
                     >
                         <ui:SymbolIcon.LayoutTransform>
-                            <ScaleTransform 
+                            <ScaleTransform
                                 ScaleX="{Binding TabControlHeight,
-                                    Converter={StaticResource SizeWithRatioConverter}, 
+                                    Converter={StaticResource SizeWithRatioConverter},
                                     RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                                     ConverterParameter=0.0012
-                                    }" 
+                                    }"
                                 ScaleY="{Binding TabControlHeight,
-                                    Converter={StaticResource SizeWithRatioConverter}, 
+                                    Converter={StaticResource SizeWithRatioConverter},
                                     RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                                     ConverterParameter=0.0012
-                                    }" 
+                                    }"
                                 />
                         </ui:SymbolIcon.LayoutTransform>
                     </ui:SymbolIcon>
                     <TextBlock
                         Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                        FontSize="{Binding Path=TabControlHeight, 
+                        FontSize="{Binding Path=TabControlHeight,
                             Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.025,
                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
@@ -408,7 +400,7 @@
                     Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                     Margin="5,0,3,0"
                     FontWeight="Bold"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.028,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
@@ -423,7 +415,7 @@
                     ImageOuterMargin="1"
                     ImageInnerMargin="2"
                     CharacterIds="{Binding OpCharacters}"
-                    Visibility="{Binding Key, Mode=OneWay, 
+                    Visibility="{Binding Key, Mode=OneWay,
                         Converter={StaticResource KeyToVisibilityConverter},
                         ConverterParameter=False
                         }"
@@ -434,12 +426,12 @@
                     VerticalAlignment="Center"
                     HorizontalAlignment="Center"
                     Text="{svs:Localization Stats_OtherMatchups}"
-                    Visibility="{Binding Key, Mode=OneWay, 
+                    Visibility="{Binding Key, Mode=OneWay,
                         Converter={StaticResource KeyToVisibilityConverter},
                         ConverterParameter=True
                         }"
                     Foreground="White"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.033,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
@@ -457,18 +449,18 @@
                 Padding="10,0,0,2"
                 >
             <Border.Visibility>
-                <MultiBinding 
+                <MultiBinding
                     Converter="{StaticResource RecordsBeforeImportVisibilityConverter}"
                     ConverterParameter="Collapsed">
                     <Binding Path="Expired" />
-                    <Binding Path="HideRecordsBeforeImport" 
+                    <Binding Path="HideRecordsBeforeImport"
                         RelativeSource="{RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}"/>
                 </MultiBinding>
             </Border.Visibility>
-                
+
             <Grid
                 IsHitTestVisible="True"
-                Height="{Binding Path=TabControlHeight, 
+                Height="{Binding Path=TabControlHeight,
                     Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.14,
                     RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
@@ -483,14 +475,14 @@
                     <ColumnDefinition Width="Auto"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                
+
                 <!-- Win/Lose info -->
-                <TextBlock 
+                <TextBlock
                     Grid.Column="0"
                     VerticalAlignment="Center"
                     HorizontalAlignment="Center"
                     FontWeight="Bold"
-                    FontSize="{Binding Path=TabControlHeight, 
+                    FontSize="{Binding Path=TabControlHeight,
                         Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.053,
                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
@@ -525,43 +517,43 @@
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    
-                    <StackPanel 
+
+                    <StackPanel
                         Grid.Row="0"
                         VerticalAlignment="Center"
                         HorizontalAlignment="Center"
                         Orientation="Horizontal"
                         >
-                        <ui:SymbolIcon 
+                        <ui:SymbolIcon
                             Symbol="Clock24"
                             Margin="0,0,2,0"
                             VerticalAlignment="Center"
                             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                            FontSize="{Binding Path=TabControlHeight, 
+                            FontSize="{Binding Path=TabControlHeight,
                                 Converter={StaticResource SizeWithRatioConverter},
                                 ConverterParameter=0.026,
                                 RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                                 }"
                             >
                             <ui:SymbolIcon.LayoutTransform>
-                                <ScaleTransform 
+                                <ScaleTransform
                                     ScaleX="{Binding TabControlHeight,
-                                        Converter={StaticResource SizeWithRatioConverter}, 
+                                        Converter={StaticResource SizeWithRatioConverter},
                                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                                         ConverterParameter=0.0013
-                                        }" 
+                                        }"
                                     ScaleY="{Binding TabControlHeight,
-                                        Converter={StaticResource SizeWithRatioConverter}, 
+                                        Converter={StaticResource SizeWithRatioConverter},
                                         RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}},
                                         ConverterParameter=0.0013
-                                        }" 
+                                        }"
                                     />
                             </ui:SymbolIcon.LayoutTransform>
                         </ui:SymbolIcon>
                         <TextBlock
                             Foreground="{DynamicResource TextFillColorPrimaryBrush}"
                             FontWeight="Bold"
-                            FontSize="{Binding Path=TabControlHeight, 
+                            FontSize="{Binding Path=TabControlHeight,
                                 Converter={StaticResource SizeWithRatioConverter},
                                 ConverterParameter=0.026,
                                 RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
@@ -577,7 +569,7 @@
                         HorizontalAlignment="Center"
                         Margin="0,2"
                         Foreground="{DynamicResource TextFillColorPrimaryBrush}"
-                        FontSize="{Binding Path=TabControlHeight, 
+                        FontSize="{Binding Path=TabControlHeight,
                             Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.026,
                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
@@ -586,18 +578,18 @@
                         <Run Text="{svs:Localization Round}"/>
                         <Run Text="{Binding Rounds}"/>
                     </TextBlock>
-                    <TextBlock 
+                    <TextBlock
                         Grid.Row="2"
                         VerticalAlignment="Center"
                         HorizontalAlignment="Center"
                         Foreground="{StaticResource DateTimeBrush}"
-                        FontSize="{Binding Path=TabControlHeight, 
+                        FontSize="{Binding Path=TabControlHeight,
                             Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.024,
                             RelativeSource={RelativeSource AncestorType={x:Type mainCtrls:DeckPageDuelHistoryTab}}
                             }"
-                        Text="{Binding EndTime, 
-                            StringFormat={}{0:yyyy/MM/dd HH:mm}}" 
+                        Text="{Binding EndTime,
+                            StringFormat={}{0:yyyy/MM/dd HH:mm}}"
                         />
                 </Grid>
 
@@ -611,7 +603,7 @@
                     VerticalAlignment="Stretch"
                     CharacterIds="{Binding OpCharacters}"
                     />
-                
+
                 <!-- Delete Button -->
                 <ui:Button
                     Grid.Column="3"

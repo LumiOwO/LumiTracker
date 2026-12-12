@@ -1,6 +1,8 @@
 # Backend optimization roadmap
 
-Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, M6 `m6-ergonomics-polish`, Milestone A `backend-triple-buffer` (`d34c283`), Milestone B `backend-message-streamline` (`dd00524`), the `CaptureBase` & single-lock steady-state cleanup (`4743926`), `backend-runtime-unification` (`8a5ed21`), the WGC native wheel rewrite + direct 3-slot D3D11 staging + main-thread `logic` binding (`b4edf81`), `package-size-optimization` (`6f1ec8a`), `card-update-pipeline-studio` (`265e720`), and `stage3-sync-release-hardening` (`8bb2d06`, covering packaging protocol invariants, staged smoke probes, Updater slow-network/forward-layout hardening, and isolated real-package regression) are implemented and verified on frozen recognition logic. The remaining active engineering tracks are Updater compatibility closure (optional `Package-Python` omission + final edge-case hardening) and Backend Stages 2-5 (Python recognition logic/algorithm optimization). Human video ground-truth review and clean idle-host full-corpus benchmark review remain optional calibration gates before Stage 3-5 tuning.
+Status: Completed through v2.5, including `updater-closure` (`994491a`), `backend-cv-optimization`, and `logic-pipeline-v2` Phases 1–10. See [completed and deferred work](#active--deferred-engineering-tracks) for the current architecture. Earlier stages and measurements below describe their original baselines.
+
+Status: Stage 1A test pipeline/corpus/viewer, M1-M4 `code-structure-refactor` (including Stage 2a transport and decoupling), M5 `backend-threading-config`, M6 `m6-ergonomics-polish`, Milestone A `backend-triple-buffer` (`d34c283`), Milestone B `backend-message-streamline` (`dd00524`), the `CaptureBase` & single-lock steady-state cleanup (`4743926`), `backend-runtime-unification` (`8a5ed21`), the WGC native wheel rewrite + direct 3-slot D3D11 staging + main-thread `logic` binding (`b4edf81`), `package-size-optimization` (`6f1ec8a`), `card-update-pipeline-studio` (`265e720`), and `stage3-sync-release-hardening` (`8bb2d06`, covering packaging protocol invariants, staged smoke probes, Updater slow-network/forward-layout hardening, and isolated real-package regression) are implemented and verified on frozen recognition logic.
 
 ## Goal
 
@@ -8,7 +10,7 @@ Improve recognition of brief card appearances and visually similar cards while p
 
 ## Stages and acceptance
 
-Execute infrastructure and transport hardening on top of **current, unchanged recognition logic** first so behavioral parity can be verified cleanly before modifying recognition behavior or adding features.
+The team verified transport and infrastructure parity on frozen recognition logic before changing recognition behavior.
 
 | Order | Change | Goal | Exit evidence |
 | --- | --- | --- | --- |
@@ -18,7 +20,7 @@ Execute infrastructure and transport hardening on top of **current, unchanged re
 | 3 | Localization | Reduce crop and pixel-shift errors | Better alignment and downstream recognition across held-out layouts within the runtime budget (preserving C# `RegionUtils` compatibility) |
 | 4 | Recognition | Distinguish similar cards without accepting backgrounds | Better identity/event results (validated on current-version Transfiguration & circular talent captures), maintained short-burst recall, and acceptable latency |
 | 5 | Event aggregation and update maintenance | Handle brief evidence and future card additions reliably | Time/quality-aware aggregation, turn-transition buffering, VS-window decoupling, sequence/duplicate/peak-load checks, and automated update regression reports |
-| 1B *(optional)* | Cached URL video preparation (deferred add-on) | Acquire remote URL video intervals through a validated cache when local recordings are insufficient | Cache-first offline replay, source/clip timestamp validation, and mocked acquisition checks |
+| 1B *(optional)* | Cached URL video preparation | Acquire remote URL video intervals through a validated cache when local recordings are insufficient | Cache-first offline replay, source/clip timestamp validation, and mocked acquisition checks |
 
 Runtime cost and negative/background cases are acceptance dimensions at every stage. Heavy local features, learned models, a wholesale Python `asyncio` rewrite, and an MCP wrapper are optional later research, not dependencies of this roadmap.
 
@@ -59,7 +61,7 @@ Stage 1A establishes test infrastructure; it does not require the current algori
 
 ## Constraints
 
-- Preserve recognition logic, thresholds, default regions, database contents, event contracts and legacy debugging scripts during Stage 1A. Small inner Python testability seams are allowed: `watcher/clock.py`, `SetLogListener`, `ApplyOverride`/`ResetOverrides`, `FrameManager(db=None)` and guarded database debug output/optional fixtures. These seams also support the implemented Stage 2a messaging tests.
+- Preserve recognition logic, thresholds, default regions, database contents, event contracts and legacy debugging scripts during Stage 1A. Small inner Python testability seams are allowed: `watcher/engine/clock.py`, `SetLogListener`, `ApplyOverride`/`ResetOverrides`, `FrameManager(db=None)` and guarded database debug output/optional fixtures. These seams also support the implemented Stage 2a messaging tests.
 - Track pipeline code, executable contract validation, templates, and examples under `src/LumiTracker.Watcher/watcher/test/` in the LumiTracker repository. Keep real cases/configuration out of that repository. Prefer `cards/testcases/` for private packs: version portable text metadata in the independent `cards` repository, ignore new test media and machine-local overrides via the single root `cards/.gitignore`, and keep generated runs under `agent/temp/`. No fixed case filenames or machine paths in the runner.
 - Keep case management independent from code changes. Adding or removing private cases must not require editing Python.
 - Script all deterministic pipeline rules. Agent judgement is not a runtime dependency or an acceptance oracle.
@@ -69,7 +71,7 @@ Stage 1A establishes test infrastructure; it does not require the current algori
 
 Local exploration demonstrated video-to-Python-event replay without editing production code. Historical VS geometry comes from commit `732d250`; the final corpus uses pre-5.2 geometry for seven recordings and current geometry for `!test3.mp4`. Therefore, layout is fixture metadata, not a global rollback. Repeated replay produced identical event timestamps and state transitions. These findings establish feasibility, not approved event ground truth.
 
-The original audit identified early Round 1 skipping `CardBack` capture in `states/starting_hand.py`, unfiltered tracked cards in OB, blocking dialogs on the stderr reader thread, `InitialDeck` send-order races, and static user-data paths. M1-M4 addressed the C#/OB transport, tracking, and configuration issues; the Python recognition defects remain deferred to Stage 2. Existing full recordings are historical 2024 captures containing no Transfiguration cards; collecting 2-3 short current-version clips is a prerequisite before Stage 4 calibration.
+The original audit identified early Round 1 skipping `CardBack` capture during starting-hand detection, unfiltered tracked cards in OB, blocking dialogs on the stderr reader thread, `InitialDeck` send-order races, and static user-data paths. M1-M4 addressed the C#/OB transport, tracking, and configuration issues. Stage 2 addressed Python recognition defects. The original 2024 recordings lacked Transfiguration examples.
 
 The exploratory scripts and reports under `agent/temp/` are not permanent dependencies of the runner. Stage 1A must remain usable when those files are removed.
 
@@ -79,7 +81,7 @@ The exploratory scripts and reports under `agent/temp/` are not permanent depend
 Execution is in-process by default, reusing a cached `Database` with fresh case state;
 `--jobs N` adds a persistent process pool. Packs (`schema_version: 1`) use grouped `cases/*.json` with
 optional defaults, inline `expect`/`perf_budget`, shift-proof enum-name identities (`EActionCard`,
-`ECharacterCard`, `ECtrlType`), optional reviewed `expected/*.json` video timelines, CLI
+`ECharacterCard`, semantic `control_groups` names), optional reviewed `expected/*.json` video timelines, CLI
 `apply-review`, and honest `xfail`/`XPASS` handling. Canonical card IDs remain append-only without
 content-digest bindings. Dynamic `source_art_check` scans relevant source assets in memory:
 the local audit matched 737/737 source assets, and the 162-case fast suite (149 PASS, 8 XFAIL,
@@ -98,10 +100,7 @@ only clean text manifests are tracked in the private corpus.
 
 ## Completed in M2: database runtime / offline-update decoupling
 
-M2 separated read-only `.ann` / `db.json` loading into `watcher/db/runtime.py` and offline
-generation/export into `agent/scripts/build_database.py`. `watcher/database.py` remains the
-documented `python -m watcher.database` CLI shim. Runtime loading APIs, generated data formats,
-and recognition behavior are preserved; database-builder tests cover the isolated offline path.
+M2 separated read-only runtime loading in `watcher/db/runtime.py` from offline generation. The builder later moved to `cicd/card_studio/build_database.py`, with `python -m watcher.database` retained as a forwarding command. By v2.5 the legacy `.ann` files were retired in favor of `db.json` and `templates.npz` (`DESCRIPTOR_VERSION = 3`).
 
 ## Completed in Milestones A & B: capture and messaging
 
@@ -144,7 +143,7 @@ Commit `b4edf81` (paired with rebuilt release `windows-capture 1.2.0` abi3 wheel
 - **LumiTracker `WindowsCapture` & `BackendThreadHost` (`b4edf81`):**
   - Switches `WindowsCapture` to `direct_slot=True` 3-slot persistent staging with cached read-only `ndarray` views (achieving parity with `BitBlt`: 0 steady-state buffer allocations, 0 `np.copyto`, 1 mailbox lock per capture), early `frame.close()` before `Pace()` and rejected crops, `external_stop_supported = True`, and removal of the unreachable legacy `Frame.crop()` fallback.
   - Adds `BackendThreadHost.MAIN_ROLE = "logic"`, `BindMainThread()`, and re-entrant `ScopedThreadName` deduplication so `BackendRuntime.Run()` binds the entry thread once for its entire lifetime.
-- **Resolved PotPlayer 2K Investigation & Release x64 `v1.3.14` vs `b4edf81` Measured Benchmarks** (RTX 3060 Laptop, `2560x1440 @ 144Hz`, `!test0.mp4` 1080p 60 FPS, Release x64 builds with `DEBUG=true`):
+- **Resolved PotPlayer 2K Investigation & Release x64 `v1.3.14` vs `b4edf81` Measured Benchmarks** (2560x1440 Windows host, `!test0.mp4` 1080p 60 FPS, Release x64 builds with `DEBUG=true`):
   - **Offline `!test0.mp4` (4,753 frames):** single-threaded CV parity `116.04 -> 116.60 FPS` (21/21 identical events); 4-thread `VideoFileCapture(fast_forward)` reaches **`154.92 FPS` (+33.5%)** with 21/21 identical events.
   - **Live `BitBlt` (PotPlayer Built-in D3D11 renderer, `!test0.mp4`):**
     - 50 FPS cap (`2560x1440`): capture+copy p50 `7.91 -> 2.94 ms` (**2.69x faster**), `tracemalloc` heap peak `28.13 -> 0.42 MB` (**-98.5%**), full-frame memory bandwidth halved (`1,475 -> 737 MB/s`), max GIL gap `5.68 -> 0.48 ms`.
@@ -165,16 +164,17 @@ remain unchanged. Human review and maintainer acceptance remain separate gates.
 
 ## Active & Deferred Engineering Tracks
 
-1. **Backend Stages 2-5 (CV Logic, Localization, Recognition & Aggregation — Primary Active Track):**
-   - **Stage 2 (Deterministic Correctness Fixes):** Fix `StartingHand` skipping `CardBack` in early Round 1, `OpCharacters` completion-order event drop, sticky `is_strict`, WeMeet `OnResize` missing `ratio_type`, and `CardFlow` weak votes.
-   - **Stage 3 (Localization):** Reduce crop and pixel-shift errors across held-out layouts within budget (preserving C# `RegionUtils` compatibility).
-   - **Stage 4 (Recognition):** Distinguish visually similar cards without accepting backgrounds (current-version Transfiguration cards, circular talents, and re-evaluating `cards/metadata.json` `obc_triage.deferred_variants` such as color variants of `呼噜噜秘藏瓶`).
-   - **Stage 5 (Event Aggregation & In-Game Decoupling):** Time/quality-aware multi-frame aggregation, turn-transition buffering, VS-window decoupling (`tasks/characters.py` `CharInGame`), duplicate/sequence checks, and automated update regression reports.
-   - **Stage 1A Corpus Maintenance (Supporting Calibration):** Prune redundant full recordings in private `cards/testcases/` in favor of short targeted clips (keeping 1-2 representative matches), collect 2-3 current-version clips (Transfiguration & circular talents), and run `--benchmark --repeat 3` on an idle host when calibrating Stages 3-5.
-2. **Updater Stability & Forward Compatibility (Mostly Completed in `8bb2d06` — Final Closure Track):**
+1. **`backend-cv-optimization` and `logic-pipeline-v2` (v2.0–v2.5, Phases 1–10) — COMPLETED**
+   - A three-stage Lab card descriptor replaced ORB/PHash/Annoy. The v3 template database includes offline control templates built from one font and 100% scale SVGs.
+   - Detection supplies observations to pixel-free logic. Seven subpackages form an acyclic dependency graph (`cv/`, `db/`, `sensors/`, `logic/`, `engine/`, `capture/`, `protocol/`). The slot-based `GameStateMachine` coordinates `trackers/` and `substates/`.
+   - Capture defaults to 60 FPS. Capture and logic each report 1% Low FPS. After peak shedding and Layer 2 frame budgeting, [all five core videos](changes/logic-pipeline-v2/verification-v25.md) recorded both 1% Low and maximum frame times below `min(v1.3.14, 16.67 ms)` for the corresponding metric.
+   - Tracking covers `MyHand`, `MyDiscard`, `MyTuned`, and observer tuning. Repository cleanup standardizes C# style and CRLF via `.clang-format`, `.editorconfig`, and `.gitattributes`. The repository-wide formatting pass follows documentation sync.
+   - Maintain the 180-case pack (162 fast cases and 18 videos) with targeted clips and reviewed timelines. Repeat benchmarks on an idle host for calibration.
+2. **`updater-closure` (`994491a`) — COMPLETED**
    - **Completed & verified in `8bb2d06`:** producer-side protocol invariants and dynamic staged smoke probes in `cicd/packaging/package.py`; `UpdateService._client.Timeout = Timeout.InfiniteTimeSpan` + 30 s per-read stall failover; forward-compatible `ReleaseInstaller.ValidateLayout` / `ValidateInstalledLayout` (top-level `*.exe` check without hardcoded `LumiTrackerOB.exe` / `Utils.bat` / `python/`); xUnit transport & lifecycle tests; and isolated real-package regression (`.7z`, Inno `Setup.exe`, `v1.3.14 -> new version`, `Patch1 -> Patch2`, `.update.lock` contention, mirror failover, checksum rejection, and rollback via real `VersionSelector.exe`).
-   - **Remaining code closure:** make `Package-Python` (and optionally `Assets`) genuinely optional during upgrade planning/staging in `UpdateCoordinator.cs` (`InstallAsync`) and `ReleaseInstaller.cs` (`StageAsync`) when a future release omits `Package-Python-*.txt` metadata, audit any remaining Updater edge cases / recovery paths, and ensure the first post-refactor release bumps `Directory.Build.props` `VersionNumber` to a distinct `InfoName` (e.g., `1.4.0`).
-3. **Future Native C# Hosting (`CSharpEmbedded` / `CSharpDetached` — Far-Future, On Hold):**
-   - `EBackend` reserves both enum entries (currently routing to `PythonBackend` with zero overhead). Explore WinRT WGC, `BitBlt`, `OpenCvSharp4`, and SIMD/`BitOperations.PopCount` 100-bit Hamming search only after Python Stages 2-5 recognition algorithms stabilize; retire Annoy and the ~87 MB `Package-Python` runtime only after 171-case Stage 1A parity verification.
+   - Upgrades support optional `Package-Python` and `Assets`, atomic rollback, and protection against concurrent INI changes. Packaging now probes a staged Python runtime through `FrameManager` construction and rejects font files and legacy ANN indexes.
+   - The first post-refactor release must bump `VersionNumber` in `Directory.Build.props` for a distinct `InfoName`.
+3. **Optional native C# hosting — On hold**
+   - Annoy has already been retired. `CSharpEmbedded` and `CSharpDetached` remain reserved for future hosting. Replacing the Python runtime would require fresh parity checks.
 4. **Wire Protocol v2 Schema Refinements (Deprioritized / Not Planned):**
    - Previously considered items (`LogFps` numeric float, dedicated typed `event_type` schema, retiring `PythonBackend`'s 15-line legacy `{"level","data"}` compatibility wrapper, and `dropped_frames` telemetry) offer negligible runtime or user value relative to cross-language churn. Keep the v1 wire contract frozen unless a future major IPC expansion or native C# hosting justifies breaking changes.

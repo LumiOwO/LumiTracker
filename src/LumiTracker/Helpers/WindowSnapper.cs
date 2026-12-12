@@ -1,4 +1,4 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -62,12 +62,12 @@ namespace LumiTracker.Helpers
                 get { return Right - Left; }
             }
 
-            public static bool operator!=(Rect r1, Rect r2)
+            public static bool operator !=(Rect r1, Rect r2)
             {
                 return !(r1 == r2);
             }
 
-            public static bool operator==(Rect r1, Rect r2)
+            public static bool operator ==(Rect r1, Rect r2)
             {
                 return r1.Left == r2.Left && r1.Right == r2.Right && r1.Top == r2.Top && r1.Bottom == r2.Bottom;
             }
@@ -114,29 +114,29 @@ namespace LumiTracker.Helpers
         private static extern bool IsIconic(IntPtr hWnd);
 
         private DispatcherTimer _timer;
-        private Rect            _lastBounds;    // This is not client bounds and contains margin size
-        private IntPtr          _lastForeground;
-        private DeckWindow?     _src_window;
-        private IntPtr          _src_hwnd;
-        private IntPtr          _canvas_hwnd;
-        private IntPtr          _dst_hwnd;
-        private bool            _bOutside;
-        private bool            _isFirstTick;
-        private float           _dpiscale;
+        private Rect _lastBounds;    // This is not client bounds and contains margin size
+        private IntPtr _lastForeground;
+        private DeckWindow? _src_window;
+        private IntPtr _src_hwnd;
+        private IntPtr _canvas_hwnd;
+        private IntPtr _dst_hwnd;
+        private bool _bOutside;
+        private bool _isFirstTick;
+        private float _dpiscale;
 
         public event OnGenshinWindowResizedCallback? GenshinWindowResized;
 
         public WindowSnapper(DeckWindow? window, IntPtr hwnd, bool bOutside)
         {
-            _lastBounds     = new Rect();
+            _lastBounds = new Rect();
             _lastForeground = 0;
-            _src_window     = window;
-            _src_hwnd       = window != null ? new WindowInteropHelper(window).Handle : IntPtr.Zero;
-            _canvas_hwnd    = window != null ? new WindowInteropHelper(window.CanvasWindow).Handle : IntPtr.Zero;
-            _dst_hwnd       = hwnd;
-            _bOutside       = bOutside;
-            _isFirstTick    = true;
-            _dpiscale       = 1.0f;  
+            _src_window = window;
+            _src_hwnd = window != null ? new WindowInteropHelper(window).Handle : IntPtr.Zero;
+            _canvas_hwnd = window != null ? new WindowInteropHelper(window.CanvasWindow).Handle : IntPtr.Zero;
+            _dst_hwnd = hwnd;
+            _bOutside = bOutside;
+            _isFirstTick = true;
+            _dpiscale = 1.0f;
 
             _timer = new DispatcherTimer();
             _timer.Interval = TimeSpan.FromMilliseconds(100);
@@ -215,9 +215,6 @@ namespace LumiTracker.Helpers
                 _lastBounds = bounds;
                 _dpiscale = scale;
             }
-            //Configuration.Logger.LogDebug($"bounds: {bounds.Width}, {bounds.Height}");
-            //Configuration.Logger.LogDebug($"_lastBounds: {_lastBounds.Width}, {_lastBounds.Height}");
-            //Configuration.Logger.LogDebug($"_src_window.Height: {_src_window.Height}");
 
             var foregroundHwnd = GetForegroundWindow();
             if (_lastForeground != foregroundHwnd)
@@ -248,24 +245,24 @@ namespace LumiTracker.Helpers
                 var deck = _src_window;
                 if (_bOutside)
                 {
-                    deck.Width  = dpiScaleInv * clientRect.Width * WidthRatio;
+                    deck.Width = dpiScaleInv * clientRect.Width * WidthRatio;
                     deck.Height = dpiScaleInv * clientRect.Height;
-                    deck.Left   = dpiScaleInv * (clientLeftTop.x + clientRect.Width);
-                    deck.Top    = dpiScaleInv * clientLeftTop.y;
+                    deck.Left = dpiScaleInv * (clientLeftTop.x + clientRect.Width);
+                    deck.Top = dpiScaleInv * clientLeftTop.y;
                 }
                 else
                 {
-                    deck.Width  = dpiScaleInv * clientRect.Width * WidthRatio;
+                    deck.Width = dpiScaleInv * clientRect.Width * WidthRatio;
                     deck.Height = dpiScaleInv * clientRect.Height;
-                    deck.Left   = dpiScaleInv * clientLeftTop.x;
-                    deck.Top    = dpiScaleInv * clientLeftTop.y;
+                    deck.Left = dpiScaleInv * clientLeftTop.x;
+                    deck.Top = dpiScaleInv * clientLeftTop.y;
                 }
 
                 var canv = _src_window.CanvasWindow;
-                canv.Width  = dpiScaleInv * clientRect.Width;
+                canv.Width = dpiScaleInv * clientRect.Width;
                 canv.Height = dpiScaleInv * clientRect.Height;
-                canv.Left   = dpiScaleInv * clientLeftTop.x;
-                canv.Top    = dpiScaleInv * clientLeftTop.y;
+                canv.Left = dpiScaleInv * clientLeftTop.x;
+                canv.Top = dpiScaleInv * clientLeftTop.y;
             }
 
             return clientRect;

@@ -1,4 +1,3 @@
-﻿using LumiTracker.Controls;
 using LumiTracker.Models;
 using System.Globalization;
 using System.Windows.Controls;

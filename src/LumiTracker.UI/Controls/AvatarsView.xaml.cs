@@ -1,11 +1,11 @@
-﻿using System.Windows.Controls;
+using System.Windows.Controls;
 
 namespace LumiTracker.Controls
 {
     public partial class AvatarsView : UserControl
     {
         public static readonly DependencyProperty CharacterIdsProperty = DependencyProperty.Register(
-            "CharacterIds", typeof(IList<int>), typeof(AvatarsView), new PropertyMetadata(new List<int> { -1, -1, -1 } ));
+            "CharacterIds", typeof(IList<int>), typeof(AvatarsView), new PropertyMetadata(new List<int> { -1, -1, -1 }));
 
         public IList<int> CharacterIds
         {

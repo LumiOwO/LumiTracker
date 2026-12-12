@@ -30,7 +30,7 @@ from watcher.config import LoadConfig
 from watcher.enums import EActionCardType, ECostType, EElementType, ELanguage
 from watcher.cv.recognition import descriptor_metadata, extract_l1, extract_l2, safe_mask
 from watcher.cv.feature import CropBox
-from watcher.cv.image_io import LoadImage, SaveImage
+from watcher.cv.image_io import LoadImage
 from watcher.cv.text import ExtractDigitGlyph, ExtractControlStrip, ValidateControlTemplates, normalize
 
 
@@ -63,7 +63,7 @@ def build_controls(cards_dir, font_path=None):
     except ModuleNotFoundError:
         # The bundled capture interpreter omits Pillow. Use the Studio tooling interpreter.
         import subprocess
-        python = shutil.which("python")
+        python = os.environ.get("LUMITRACKER_TOOLING_PYTHON") or shutil.which("python")
         if not python or Path(python).samefile(sys.executable):
             raise RuntimeError("Database generation requires tooling Python with Pillow on PATH")
         command = (
@@ -342,18 +342,6 @@ class DatabaseBuilder:
 
     def CheckWrite(self, path):
         return check_write(path, self.allow_shared_write)
-
-    def SaveImage(self, image, path, remove_alpha=False):
-        SaveImage(image, self.CheckWrite(path), remove_alpha)
-
-    def Close(self):
-        pass
-
-    def __getitem__(self, key):
-        return self.data[key]
-
-    def __setitem__(self, key, value):
-        self.data[key] = value
 
     def _UpdateControls(self, ctx: DatabaseUpdateContext):
         arrays, metadata = build_controls(self.cfg.cards_dir, self.font_path)
@@ -717,10 +705,7 @@ def main(argv=None):
     ctx = DatabaseUpdateContext()
     ctx.save_image_assets = args.images or args.legacy_image == "image"
     builder = DatabaseBuilder(args.cards_dir, args.assets_dir, args.repo_root, args.allow_shared_write, args.font_path)
-    try:
-        builder._Update(ctx)
-    finally:
-        builder.Close()
+    builder._Update(ctx)
     print("Database Updated.")
 
 

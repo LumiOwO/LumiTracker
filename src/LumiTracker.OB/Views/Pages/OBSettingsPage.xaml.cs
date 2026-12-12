@@ -1,4 +1,4 @@
-﻿using LumiTracker.OB.ViewModels.Pages;
+using LumiTracker.OB.ViewModels.Pages;
 using Wpf.Ui.Controls;
 
 namespace LumiTracker.OB.Views.Pages

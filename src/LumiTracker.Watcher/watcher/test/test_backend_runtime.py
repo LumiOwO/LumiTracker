@@ -1262,8 +1262,7 @@ class ProductionBudgetTests(unittest.TestCase):
                                                            Now=lambda: datetime(2020, 1, 1)),
                                      event_sink=writer, db=fake_database())
                 manager = FrameManager(ctx=ctx)
-                state = SimpleNamespace(GetState=lambda: 0)
-                manager.state = state
+                manager.logic.state_name = "GameNotStarted"
                 source = BitBlt(ctx=ctx) if native else WindowsCapture(False, ctx=ctx)
                 source.GetClientRect = lambda: ((0, 0, 64, 36), (0, 0))
                 original, old_bitmap = None, None

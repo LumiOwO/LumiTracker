@@ -1,6 +1,6 @@
 ## Context
 
-LumiTracker is an AI-assisted project using Gen-AI agents for spec-driven development. It is structured as a multi-language project (C# WPF frontend, Python CV backend, C++ launcher). To prevent AI agents from creating files in arbitrary paths and polluting the repository, explicit rules are necessary. 
+LumiTracker is an AI-assisted project using Gen-AI agents for spec-driven development. It is structured as a multi-language project (C# WPF frontend, Python CV backend, C++ launcher). To prevent AI agents from creating files in arbitrary paths and polluting the repository, explicit rules are necessary.
 
 ## Goals / Non-Goals
 
@@ -16,7 +16,7 @@ LumiTracker is an AI-assisted project using Gen-AI agents for spec-driven develo
 ## Decisions
 
 - **Agent Constraints location**: Stored as OpenSpec project rules. The agent must acknowledge that it cannot write specs to `.opencode/` or root `/openspec`, but explicitly to `./agent/openspec`.
-- **Temp file location**: Designated `./agent/temp/` as the scratchpad to keep root directory clean. 
+- **Temp file location**: Designated `./agent/temp/` as the scratchpad to keep root directory clean.
 - **Coding Specifications**: The C# code uses C# 12/.NET 8.0, PascalCase for classes/methods/enums (prefixed with `E`), and `camelCase`/`_camelCase` for fields. Python code uses `snake_case` mostly but classes are `PascalCase`. The design choice here is to encode these directly into a summary prompt or spec that the agent reads.
 
 ## Risks / Trade-offs

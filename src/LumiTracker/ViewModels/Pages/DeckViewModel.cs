@@ -3,22 +3,18 @@ using LumiTracker.Models;
 using LumiTracker.Services;
 using LumiTracker.Core.Abstractions;
 using LumiTracker.Core.Decks;
-using System.Diagnostics;
 using System.Windows.Input;
 using System.Windows.Data;
 using System.ComponentModel;
 using System.Collections.ObjectModel;
 using Wpf.Ui;
 using Wpf.Ui.Controls;
-using Newtonsoft.Json;
-using Newtonsoft.Json.Linq;
 using Microsoft.Extensions.Logging;
 
 namespace LumiTracker.ViewModels.Pages
 {
     enum EControlButtonType : int
     {
-        //SetAsActiveDeck,
         EditDeckName,
         ReimportDeck,
         ShareDeck,
@@ -52,10 +48,10 @@ namespace LumiTracker.ViewModels.Pages
             var binding = LocalizationExtension.Create(textKey);
             BindingOperations.SetBinding(TextItem, LocalizationTextItem.TextProperty, binding);
 
-            Icon         = icon;
+            Icon = icon;
             ClickCommand = command;
-            Appearance   = appearance;
-            IsEnabled    = isEnabled;
+            Appearance = appearance;
+            IsEnabled = isEnabled;
         }
     }
 
@@ -76,7 +72,7 @@ namespace LumiTracker.ViewModels.Pages
         [ObservableProperty]
         private BuildStats _current;
 
-        public BuildStats SelectedBuildVersion => 
+        public BuildStats SelectedBuildVersion =>
             AllBuildStats[Math.Clamp(Info.CurrentVersionIndex ?? 0, 0, AllBuildStats.Count - 1)];
 
         public DeckStatistics(DeckInfo info, DeckPresentationStore store)
@@ -95,7 +91,7 @@ namespace LumiTracker.ViewModels.Pages
                     _allBuildStats.Add(stats);
                 }
             }
-            _total   = store.Create(null);
+            _total = store.Create(null);
             _current = _allBuildStats[0];
         }
 
@@ -172,28 +168,6 @@ namespace LumiTracker.ViewModels.Pages
             }
         }
 
-        public async Task AddRecord(DuelRecord record)
-        {
-            var stats = SelectedBuildVersion;
-            await AsyncLoadAt(AllBuildStats.IndexOf(stats));
-            await repository.SaveRecordAsync(new DeckBuildData { Guid = stats.Guid, ShareCode = stats.Edit.ShareCode },
-                DeckPresentationMapper.ToData(record));
-            AddPersistedRecord(stats, record);
-        }
-
-        public void AddPersistedRecord(BuildStats stats, DuelRecord record)
-        {
-            record.Expired = record.EndTime <= stats.Edit.CreatedAt;
-            if (stats.IsLoaded)
-            {
-                stats.AddRecord(record);
-            }
-            if (Total.IsLoaded)
-            {
-                Total.AddRecord(record);
-            }
-        }
-
         public async Task RemoveRecord(DuelRecord record)
         {
             var stats = SelectedBuildVersion;
@@ -220,38 +194,6 @@ namespace LumiTracker.ViewModels.Pages
                 UpdateCurrent(Info.IncludeAllBuildVersions, Info.CurrentVersionIndex);
             }
         }
-
-        public int FindMatchedBuildVersionIndex(int cid0, int cid1, int cid2)
-        {
-            string sortedKey = DeckUtils.CharacterIdsToKey(cid0, cid1, cid2, ignoreOrder: true);
-            string originKey = DeckUtils.CharacterIdsToKey(cid0, cid1, cid2, ignoreOrder: false);
-            return FindMatchedBuildVersionIndex(sortedKey, originKey);
-        }
-
-        public int FindMatchedBuildVersionIndex(string sortedKey, string originKey)
-        {
-            if (sortedKey == DeckUtils.UnknownCharactersKey || originKey == DeckUtils.UnknownCharactersKey) return -1;
-
-            // Check selected build first
-            string selected_sortedKey = DeckUtils.CharacterIdsToKey(SelectedBuildVersion.CharacterIds, ignoreOrder: true);
-            if (sortedKey != selected_sortedKey) return -1;
-            string selected_originKey = DeckUtils.CharacterIdsToKey(SelectedBuildVersion.CharacterIds, ignoreOrder: false);
-            if (originKey == selected_originKey) return Info.CurrentVersionIndex ?? 0;
-
-            // Check other builds, latest version first
-            for (int i = AllBuildStats.Count - 1; i >= 0; i--)
-            {
-                BuildStats stats = AllBuildStats[i];
-                if (stats == SelectedBuildVersion) continue;
-
-                if (originKey == DeckUtils.CharacterIdsToKey(stats.CharacterIds, ignoreOrder: false))
-                {
-                    return i;
-                }
-            }
-
-            return -1;
-        }
     }
 
     public partial class DeckItem : ObservableObject
@@ -267,7 +209,7 @@ namespace LumiTracker.ViewModels.Pages
 
         public DeckItem(DeckInfo deckInfo, DeckPresentationStore store)
         {
-            _info  = deckInfo;
+            _info = deckInfo;
             _stats = new DeckStatistics(deckInfo, store);
         }
 
@@ -328,47 +270,40 @@ namespace LumiTracker.ViewModels.Pages
 
             /////////////////////////
             // Init buttons
-            //Buttons[(int)EControlButtonType.SetAsActiveDeck] = new ControlButton(
-            //    textKey    : "SetAsActiveDeck",
-            //    icon       : SymbolRegular.Checkmark24,
-            //    command    : SetAsActiveDeckClickedCommand,
-            //    appearance : ControlAppearance.Caution,
-            //    isEnabled  : false
-            //);
             Buttons[(int)EControlButtonType.EditDeckName] = new ControlButton(
-                textKey    : "EditDeckName",
-                icon       : SymbolRegular.Pen24,
-                command    : EditDeckNameClickedCommand,
-                appearance : ControlAppearance.Secondary,
-                isEnabled  : false
+                textKey: "EditDeckName",
+                icon: SymbolRegular.Pen24,
+                command: EditDeckNameClickedCommand,
+                appearance: ControlAppearance.Secondary,
+                isEnabled: false
             );
             Buttons[(int)EControlButtonType.ReimportDeck] = new ControlButton(
-                textKey    : "ReimportDeck",
-                icon       : SymbolRegular.ArrowSync24,
-                command    : ReimportDeckClickedCommand,
-                appearance : ControlAppearance.Secondary,
-                isEnabled  : false
+                textKey: "ReimportDeck",
+                icon: SymbolRegular.ArrowSync24,
+                command: ReimportDeckClickedCommand,
+                appearance: ControlAppearance.Secondary,
+                isEnabled: false
             );
             Buttons[(int)EControlButtonType.ShareDeck] = new ControlButton(
-                textKey    : "ShareDeck",
-                icon       : SymbolRegular.Share24,
-                command    : ShareDeckClickedCommand,
-                appearance : ControlAppearance.Secondary,
-                isEnabled  : false
+                textKey: "ShareDeck",
+                icon: SymbolRegular.Share24,
+                command: ShareDeckClickedCommand,
+                appearance: ControlAppearance.Secondary,
+                isEnabled: false
             );
             Buttons[(int)EControlButtonType.AddNewDeck] = new ControlButton(
-                textKey    : "AddNewDeck",
-                icon       : SymbolRegular.AddCircle24,
-                command    : AddNewDeckClickedCommand,
-                appearance : ControlAppearance.Info,
-                isEnabled  : true
+                textKey: "AddNewDeck",
+                icon: SymbolRegular.AddCircle24,
+                command: AddNewDeckClickedCommand,
+                appearance: ControlAppearance.Info,
+                isEnabled: true
             );
             Buttons[(int)EControlButtonType.DeleteDeck] = new ControlButton(
-                textKey    : "DeleteDeck",
-                icon       : SymbolRegular.Delete24,
-                command    : DeleteDeckClickedCommand,
-                appearance : ControlAppearance.Danger,
-                isEnabled  : true
+                textKey: "DeleteDeck",
+                icon: SymbolRegular.Delete24,
+                command: DeleteDeckClickedCommand,
+                appearance: ControlAppearance.Danger,
+                isEnabled: true
             );
 
             LoadDeckInformations();
@@ -396,20 +331,6 @@ namespace LumiTracker.ViewModels.Pages
                 DeckItems[newValue].IsActive = true;
                 DeckItems[newValue].LoadCurrent();
             }
-        }
-
-        public void AddRecordToActiveDeck(DuelRecord record)
-        {
-            if (ActiveDeckIndex < 0 || ActiveDeckIndex >= DeckItems.Count)
-            {
-                Configuration.Logger.LogError($"[AddRecordToActiveDeck] Invalid ActiveDeckIndex {ActiveDeckIndex}");
-                return;
-            }
-
-            Application.Current.Dispatcher.InvokeAsync(async () =>
-            {
-                await DeckItems[ActiveDeckIndex].Stats.AddRecord(record);
-            });
         }
 
         private void Select(int index)
@@ -626,7 +547,7 @@ namespace LumiTracker.ViewModels.Pages
         {
             var info = new DeckInfo()
             {
-                LastModified  = DateTime.Now,
+                LastModified = DateTime.Now,
                 Edit = {
                     ShareCode = sharecode,
                     CreatedAt = DateTime.Now,
@@ -668,7 +589,7 @@ namespace LumiTracker.ViewModels.Pages
                     {
                         item.Info.EditVersions![i - 1].ShareCode = sharecode;
                     }
-                    
+
                     DisableAutoSaveWhenDeckInfoChanged = false;
                     SaveDeckInformations();
                     return;
@@ -677,10 +598,10 @@ namespace LumiTracker.ViewModels.Pages
 
             // Add new build version
             DisableAutoSaveWhenDeckInfoChanged = true;
-            BuildEdit edit = new BuildEdit(item.Info) 
-            { 
-                ShareCode = sharecode, 
-                Name      = item.Stats.SelectedBuildVersion.Edit.Name,
+            BuildEdit edit = new BuildEdit(item.Info)
+            {
+                ShareCode = sharecode,
+                Name = item.Stats.SelectedBuildVersion.Edit.Name,
                 CreatedAt = DateTime.Now,
             };
             if (item.Info.EditVersions != null)
@@ -698,28 +619,6 @@ namespace LumiTracker.ViewModels.Pages
             SaveDeckInformations();
 
             BuildVersionListChanged?.Invoke(item);
-        }
-
-        [RelayCommand]
-        private void OnSetAsActiveDeckClicked()
-        {
-            Configuration.Logger.LogDebug("OnSetAsActiveDeckClicked");
-            if (SelectedIndex < 0 || SelectedDeckItem == null)
-            {
-                return;
-            }
-
-            ActiveDeckIndex = SelectedIndex;
-            //SaveDeckInformations();
-
-            string deckName = DeckUtils.GetActualDeckName(SelectedDeckItem.Stats.SelectedBuildVersion);
-            SnackbarService?.Show(
-                Lang.SetAsActiveSuccess_Title,
-                Lang.SetAsActiveSuccess_Message + deckName,
-                ControlAppearance.Success,
-                new SymbolIcon(SymbolRegular.CheckmarkCircle24),
-                TimeSpan.FromSeconds(2)
-            );
         }
 
         [RelayCommand]
@@ -815,7 +714,7 @@ namespace LumiTracker.ViewModels.Pages
             }
 
             var (result, sharecode) = await ContentDialogService.ShowTextInputDialogAsync(
-                Lang.ImportDeck_Title, 
+                Lang.ImportDeck_Title,
                 "",
                 Lang.ImportDeck_Placeholder
             );
@@ -873,10 +772,6 @@ namespace LumiTracker.ViewModels.Pages
                 {
                     ActiveDeckIndex--;
                 }
-                else // (prevSelectedIndex > ActiveDeckIndex)
-                {
-
-                }
 
                 // Restore SelectedIndex
                 SelectedIndex = Math.Min(prevSelectedIndex, DeckItems.Count - 1);
@@ -891,7 +786,7 @@ namespace LumiTracker.ViewModels.Pages
 
                 int index = SelectedDeckItem.Info.CurrentVersionIndex ?? 0;
                 Configuration.Logger.LogDebug($"Before delete: CurrentVersionIndex = {index}, Totals = {SelectedDeckItem.Stats.AllBuildStats.Count}");
-                
+
                 if (index == 0)
                 {
                     SelectedDeckItem.Info.Edit = SelectedDeckItem.Stats.AllBuildStats[1].Edit;
@@ -925,7 +820,7 @@ namespace LumiTracker.ViewModels.Pages
             }
         }
 
-        public void OnNavigatedFrom() 
+        public void OnNavigatedFrom()
         {
 
         }

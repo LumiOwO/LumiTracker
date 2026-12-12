@@ -12,11 +12,12 @@
   - [x] My/Opponent's played cards
   - [x] Drawn cards
   - [x] Created cards placed into the deck
-  - [ ] Discarded cards
-  - [ ] Elemental tuned cards
+  - [x] Discarded cards
+  - [x] Elemental tuned cards
 - [ ] Deck Tracking
   - [x] Played
   - [x] In Deck
+  - [x] In Hand
   - [ ] Deck Top
 - [x] Import Deck from share code
 - [x] Round Detection

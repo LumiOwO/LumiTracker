@@ -121,8 +121,8 @@ class EquivalenceTests(unittest.TestCase):
             image[padding + 5:padding + 35, 45:85, :3] = (20, 190, 240)
             gray = cv2.cvtColor(image, cv2.COLOR_BGRA2GRAY)
             sensor = make_task(task_type=GameOverSensor)
-            bounds = sensor.MainContentBounds(gray, sensor.ctx)
-            actual, binary = sensor.MainContentBounds(gray, sensor.ctx, return_binary=True)
+            bounds = sensor.MainContentBounds(gray)
+            actual, binary = sensor.MainContentBounds(gray, return_binary=True)
             self.assertEqual(actual, bounds)
             np.testing.assert_array_equal(binary, text.foreground(gray)[0])
             start, end = bounds

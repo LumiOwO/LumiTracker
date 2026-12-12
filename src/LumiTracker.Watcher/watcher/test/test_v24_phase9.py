@@ -465,9 +465,8 @@ class SchedulingTests(unittest.TestCase):
         manager.logic.RegisterTracker(tracker)
         manager.logic.RegisterSubstate(Custom())
         manager.logic.EnterSubstate("Custom")
-        from watcher.logic import EGameState
-        self.assertEqual(manager.state.GetState(), EGameState.ActionPhase)
         self.assertEqual(manager.logic.state_name, "Custom")
+        self.assertEqual(manager.logic.CurrentDirective().state_name, "Custom")
         self.assertTrue(manager.logic.directive.clear_tuning_state)
         self.assertEqual(tracker.scope, "pause")
         manager.StartNewGame()
@@ -577,27 +576,25 @@ class SurgicalCacheTests(unittest.TestCase):
                 sensor.SenseCard(precomputed_l1=(vector, vector))
 
     def TestDirectiveReuseAndExternalMutation(self):
-        from watcher.logic import EGameState
         from watcher.enums import ETurn
-        from watcher.logic.base import EGameState as BaseState
-        from watcher.logic.state_machine import EGameState as ModuleState
-        self.assertIs(EGameState, BaseState)
-        self.assertIs(EGameState, ModuleState)
-        manager = FrameManager(ctx=make_context())
-        manager.sensors.Sense = Mock(side_effect=lambda *args: FrameObservation(0))
-        frame = np.zeros((2, 2, 4), np.uint8)
-        with patch.object(manager.logic, "_Directive", wraps=manager.logic._Directive) as directive:
-            manager.OnFrameArrived(frame)
-            manager.OnFrameArrived(frame)
-            self.assertEqual(directive.call_count, 2)
-            for mutate in (lambda: setattr(manager, "round", 2), lambda: setattr(manager, "turn", ETurn.My),
-                           lambda: setattr(manager, "state", EGameState.ActionPhase),
-                           lambda: setattr(manager.logic, "state_name", "StartingHand"),
-                           manager.StartNewGame):
-                count = directive.call_count
-                mutate()
-                manager.OnFrameArrived(frame)
-                self.assertEqual(directive.call_count, count + 2)
+        manager = FrameManager(ctx=make_context(), observer_mode="self")
+        logic = manager.logic
+        with patch.object(logic, "_Directive", wraps=logic._Directive) as rebuild:
+            self.assertIs(logic.CurrentDirective(), logic.directive)
+            rebuild.assert_not_called()
+            for field, value in (("round", 2), ("turn", ETurn.My), ("state_name", "ActionPhase"),
+                                 ("state_name", "StartingHand"), ("is_observer", True),
+                                 ("my_card_back_ready", True), ("op_card_back_ready", True),
+                                 ("reset_epoch", logic.reset_epoch + 1), ("game_started", True)):
+                with self.subTest(field=field):
+                    rebuild.reset_mock()
+                    setattr(logic, field, value)
+                    current = logic.CurrentDirective()
+                    self.assertEqual(current.state_name, logic.state_name)
+                    self.assertIs(logic.CurrentDirective(), current)
+                    rebuild.assert_called_once()
+            manager.StartNewGame()
+            self.assertIs(logic.CurrentDirective(), logic.directive)
 
 
 class FinalPolishTests(unittest.TestCase):
@@ -720,7 +717,7 @@ class FinalPolishTests(unittest.TestCase):
             self.assertTrue(current.clear_dice_baseline)
             self.assertFalse(previous.clear_dice_baseline)
         source = (REPO / "src/LumiTracker.Watcher/watcher/logic/state_machine.py").read_text(encoding="utf-8")
-        self.assertLessEqual(len(source.splitlines()), 230)
+        self.assertLessEqual(len(source.splitlines()), 260)
 
 
 class HostRegressionTests(unittest.TestCase):

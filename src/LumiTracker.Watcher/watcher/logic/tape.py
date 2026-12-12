@@ -2,7 +2,7 @@
 
 import json
 
-from watcher.logic import GameLogicEngine
+from watcher.logic import GameStateMachine
 from .observation import FrameObservation
 
 
@@ -34,7 +34,7 @@ def read_tape(path):
 
 
 def replay_tape(tape_path, observer_mode="auto"):
-    engine = GameLogicEngine(observer_mode=observer_mode)
+    engine = GameStateMachine(observer_mode=observer_mode)
     events = []
     for obs in read_tape(tape_path):
         resolved = obs.resolved_tuning_preview

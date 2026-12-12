@@ -16,9 +16,12 @@ from pathlib import Path
 PYTHON_BASELINES_DIR = ".python-baselines"
 
 STAGED_PYTHON_SMOKE_CODE = (
-    "import watcher.main; "
-    "from watcher.db.runtime import CardDatabase; "
-    "db = CardDatabase(); db.Load(); db.Close()"
+    "import watcher.main, watcher.protocol.session; "
+    "from watcher.engine.context import RuntimeContext; "
+    "from watcher.engine.frame_manager import FrameManager; "
+    "ctx = RuntimeContext(); ctx.db.Load(); "
+    "FrameManager('YuanShen', '', False, ctx=ctx); "
+    "ctx.db.Close()"
 )
 
 
@@ -145,6 +148,16 @@ def validate_staged_release(root_dir, app_dir, version, skip_full, python_files,
         for f in python_files
         if os.path.isfile(f)
     }
+    font_scope = list(patch_files) + list(assets_files) + list(python_files)
+    if not skip_full and root.is_dir():
+        font_scope.extend(get_all_files(str(root)))
+    for file in sorted(set(font_scope)):
+        if Path(file).suffix.casefold() in {".ttf", ".otf"}:
+            errors.append(f"Forbidden font file: {file}")
+    for file in patch_files:
+        relative = Path(os.path.relpath(file, app)).as_posix().casefold()
+        if relative.startswith("assets/database/") and relative.endswith(".ann"):
+            errors.append(f"Legacy ANN file: {relative}")
     for label_a, set_a, label_b, set_b in (
         ("Patch", patch_rel, "Assets", assets_rel),
         ("Patch", patch_rel, "Python", python_rel),

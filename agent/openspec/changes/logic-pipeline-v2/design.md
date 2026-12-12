@@ -696,7 +696,7 @@ Reused-slot 60fps micro-profiling of `!test0.mp4` (`1,800` frames on `c532d6e`: 
   - `!test0` (1080p 60fps full 4,754 frames): mean **`<= 1.6–1.8 ms/frame`** (`>= 2.0×` faster vs `f830f877` `3.52 ms`, `>= 3.1×` vs `v1.3.14` `5.50 ms`), offline **`1% Low FPS >= 75 FPS`**, multi-card peaks strictly below `v2.2`.
   - `2024-06-28` (2K 12,522 frames): mean **`<= 1.8 ms/frame`** (`>= 4.3×` vs `v1.3.14` `7.71 ms`), offline **`1% Low FPS >= 60 FPS`**.
 - **Interactive Multi-Gen Acceptance HTML (`agent/temp/`)**:
-  - Y-axis in **milliseconds (ms, lower is better)** with `16.67 ms (60 FPS)` and `33.33 ms (30 FPS)` horizontal reference lines, apples-to-apples bare overlay of **`v1.3.14` (read-only `git archive` from `develop`) vs `f830f877` (v2.1) vs `5530ade` (v2.2) vs Final**, full `Mean ms / P95 / P99 / Max / Mean FPS / 1% Low FPS` tables, `trackers/substates` architecture diagram, and Astra review disposition ledger.
+  - Y-axis in **milliseconds (ms, lower is better)** with `16.67 ms (60 FPS)` and `33.33 ms (30 FPS)` horizontal reference lines, apples-to-apples bare overlay of **`v1.3.14` (read-only `git archive` from `develop`) vs `f830f877` (v2.1) vs `5530ade` (v2.2) vs Final**, full `Mean ms / P95 / P99 / Max / Mean FPS / 1% Low FPS` tables, `trackers/substates` architecture diagram, and review disposition ledger.
 
 
 ### 11.5 Surgical cache follow-up (2026-12-12)

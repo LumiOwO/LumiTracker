@@ -2,16 +2,8 @@
 
 from __future__ import annotations
 
-from enum import IntEnum
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-
-
-class EGameState(IntEnum):
-    GameNotStarted = 0
-    StartingHand = 1
-    ActionPhase = 2
-    NatureAndWisdom = 3
 
 
 @dataclass

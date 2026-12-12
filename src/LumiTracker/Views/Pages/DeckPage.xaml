@@ -1,8 +1,8 @@
 <Page x:Class="LumiTracker.Views.Pages.DeckPage"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
-        xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:pages="clr-namespace:LumiTracker.ViewModels.Pages"
         xmlns:svs="clr-namespace:LumiTracker.Services;assembly=LumiTracker.UI"
         xmlns:sys="clr-namespace:System;assembly=mscorlib"
@@ -14,8 +14,8 @@
         xmlns:mainCtrls="clr-namespace:LumiTracker.Controls"
         xmlns:ctrls="clr-namespace:LumiTracker.Controls;assembly=LumiTracker.UI"
         xmlns:b="http://schemas.microsoft.com/xaml/behaviors"
-        mc:Ignorable="d" 
-        d:DesignHeight="450" 
+        mc:Ignorable="d"
+        d:DesignHeight="450"
         d:DesignWidth="800"
         ui:Design.Background="{DynamicResource ApplicationBackgroundBrush}"
         ui:Design.Foreground="{DynamicResource TextFillColorPrimaryBrush}"
@@ -28,16 +28,12 @@
         <helpers:BooleanNotToVisibilityConverter x:Key="BooleanNotToVisibilityConverter" />
         <helpers:SizeWithRatioConverter x:Key="SizeWithRatioConverter" />
         <helpers:NullableBooleanConverter x:Key="NullableBooleanConverter" />
-        <helpers:MultiParametersConverter x:Key="MultiParametersConverter" />
-        <helpers:HideNegativeIntValueConverter x:Key="HideNegativeIntValueConverter" />
         <helpers:HideNonPositiveIntValueConverter x:Key="HideNonPositiveIntValueConverter" />
         <helpers:HidePositiveIntValueConverter x:Key="HidePositiveIntValueConverter" />
         <helpers:IsNotNullValueConverter x:Key="IsNotNullValueConverter" />
         <helpers:TrueFalseCondSwitchConverter x:Key="TrueFalseCondSwitchConverter" />
-        <helpers:MultiBooleanAndConverter x:Key="MultiBooleanAndConverter" />
         <mainHelpers:ActionCardViewsConverter x:Key="ActionCardViewsConverter" />
         <mainHelpers:DeckNameFromBuildStatsConverter x:Key="DeckNameFromBuildStatsConverter" />
-        <helpers:IsNullOrWhiteSpaceConverter x:Key="IsNullOrWhiteSpaceConverter" />
         <mainHelpers:BuildVersionNameConverter x:Key="BuildVersionNameConverter" />
 
         <SolidColorBrush x:Key="DeckPageBorderBrush" Color="#5aaaaaaa" />
@@ -59,27 +55,27 @@
                 Value="{Binding Path=., Mode=OneWay}"
                 ItemWidth="{Binding ActualWidth,
                     RelativeSource={RelativeSource AncestorType={x:Type Grid}},
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.48
                     }"
                 ItemHeight="{Binding ActualHeight,
                     RelativeSource={RelativeSource AncestorType={x:Type Grid}},
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.065
                     }"
                 CostFontSize="{Binding ActualHeight,
                     RelativeSource={RelativeSource AncestorType={x:Type Grid}},
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.03
                     }"
                 NameFontSize="{Binding ActualHeight,
                     RelativeSource={RelativeSource AncestorType={x:Type Grid}},
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.03
                     }"
                 CountFontSize="{Binding ActualHeight,
                     RelativeSource={RelativeSource AncestorType={x:Type Grid}},
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.030
                     }"
                 HideCount="True"
@@ -90,7 +86,7 @@
             <Grid
                 Width="{Binding ActualWidth,
                     RelativeSource={RelativeSource AncestorType={x:Type ListView}},
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.9
                     }"
                 HorizontalAlignment="Center"
@@ -112,7 +108,7 @@
                     TextTrimming="CharacterEllipsis"
                     FontSize="{Binding ActualHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type ListView}},
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.04
                         }"
                     >
@@ -123,7 +119,7 @@
                         </MultiBinding>
                     </TextBlock.Text>
                 </TextBlock>
-                
+
                 <TextBlock
                     Grid.Row="0"
                     HorizontalAlignment="Center"
@@ -138,7 +134,7 @@
                     TextTrimming="CharacterEllipsis"
                     FontSize="{Binding ActualHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type ListView}},
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.04
                         }"
                     >
@@ -154,17 +150,17 @@
         </DataTemplate>
 
         <DataTemplate x:Key="ControlButtonTemplate" DataType="{x:Type pages:ControlButton}">
-            <ui:Button 
+            <ui:Button
                 Appearance="{Binding Appearance}"
                 Margin="0, 20, 0, 0"
                 Width="{Binding ActualWidth,
                     RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}},
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.75
                     }"
                 Height="{Binding ActualHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}},
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.11
                         }"
                 IsEnabled="{Binding IsEnabled}"
@@ -174,31 +170,31 @@
                 <StackPanel
                     Orientation="Horizontal"
                     >
-                <ui:SymbolIcon 
+                <ui:SymbolIcon
                     Margin="0,1,6,0"
                     Symbol="{Binding Icon}"
                     >
                     <ui:SymbolIcon.LayoutTransform>
-                    <ScaleTransform 
+                    <ScaleTransform
                         ScaleX="{Binding ActualHeight,
                             RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}},
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.00265
-                            }" 
+                            }"
                         ScaleY="{Binding ActualHeight,
                             RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}},
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.00265
-                            }" 
+                            }"
                         />
                     </ui:SymbolIcon.LayoutTransform>
                 </ui:SymbolIcon>
 
-                <TextBlock 
+                <TextBlock
                     FontWeight="Bold"
                     FontSize="{Binding ActualHeight,
                         RelativeSource={RelativeSource AncestorType={x:Type ItemsControl}},
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.042
                         }"
                     Opacity="{Binding Opacity}"
@@ -265,9 +261,9 @@
         <TextBlock
             TextTrimming="CharacterEllipsis"
             FontWeight="Bold"
-            Foreground="{DynamicResource DeckPageDeckTitleBloomBrush}"  
+            Foreground="{DynamicResource DeckPageDeckTitleBloomBrush}"
             FontSize="{Binding ActualHeight,
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.06
                     }"
             HorizontalAlignment="Center"
@@ -288,7 +284,7 @@
             TextTrimming="CharacterEllipsis"
             FontWeight="Bold"
             FontSize="{Binding ActualHeight,
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.06
                     }"
             HorizontalAlignment="Center"
@@ -321,13 +317,13 @@
             </Grid.RowDefinitions>
 
             <!-- Deck List -->
-            <Border 
+            <Border
                 Grid.Column="0"
                 Grid.Row="0"
                 Margin="0,0,0,3"
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Stretch"
-                BorderBrush="{StaticResource DeckPageBorderBrush}" 
+                BorderBrush="{StaticResource DeckPageBorderBrush}"
                 BorderThickness="0.7"
                 Background="{DynamicResource CardListBackground}"
                 >
@@ -344,7 +340,7 @@
                     HorizontalAlignment="Stretch"
                     VerticalAlignment="Stretch"
                     />
-                <TextBlock 
+                <TextBlock
                     Grid.Row="0"
                     Visibility="{Binding ViewModel.DeckItems.Count, Mode=OneWay,
                         Converter={StaticResource HidePositiveIntValueConverter},
@@ -356,7 +352,7 @@
                     Foreground="Gray"
                     FontSize="{Binding ActualHeight,
                         ElementName=UserDeckListView,
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.036
                         }"
                     Text="{svs:Localization NoData}"
@@ -365,7 +361,7 @@
             </Border>
 
             <!-- Auto Selection Tool Tip -->
-            <StackPanel 
+            <StackPanel
                 Grid.Column="0"
                 Grid.Row="1"
                 VerticalAlignment="Center"
@@ -376,7 +372,7 @@
                 ToolTipService.BetweenShowDelay="500"
                 >
                 <ToolTipService.ToolTip>
-                    <ToolTip 
+                    <ToolTip
                         MaxWidth="440"
                         BorderBrush="{StaticResource DeckPageBorderBrush}"
                         Background="{DynamicResource CardListBackground}"
@@ -387,17 +383,17 @@
                             Text="{svs:Localization AutoSelectActiveDeck_ToolTip}" />
                     </ToolTip>
                 </ToolTipService.ToolTip>
-                <ui:SymbolIcon 
+                <ui:SymbolIcon
                     Symbol="Info24"
                     FontSize="{Binding ActualHeight,
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.022
                         }"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
                     Foreground="DarkGray"
                     />
-                
+
                 <TextBlock
                     Text="{svs:Localization AutoSelectActiveDeck}"
                     Margin="2,0,0,0"
@@ -405,7 +401,7 @@
                     VerticalAlignment="Center"
                     Foreground="DarkGray"
                     FontSize="{Binding ActualHeight,
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.022
                         }"
                     />
@@ -413,15 +409,15 @@
 
             <!-- Build Version Selection -->
             <StackPanel
-                IsEnabled="{Binding ViewModel.SelectedDeckItem, 
-                    Mode=OneWay, 
+                IsEnabled="{Binding ViewModel.SelectedDeckItem,
+                    Mode=OneWay,
                     Converter={StaticResource IsNotNullValueConverter}
                     }"
                 Grid.Column="1"
                 Grid.Row="0"
                 Width="{Binding ActualWidth,
                     ElementName=ControlButtonsView,
-                    Converter={StaticResource SizeWithRatioConverter}, 
+                    Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.75
                     }"
                 Margin="0,2,0,0"
@@ -438,17 +434,17 @@
                                 <sys:Double>0.4</sys:Double>
                             </Binding.Source>
                         </Binding>
-                        <Binding Path="ViewModel.SelectedDeckItem" 
+                        <Binding Path="ViewModel.SelectedDeckItem"
                                  Converter="{StaticResource IsNotNullValueConverter}" Mode="OneWay" />
                     </MultiBinding>
                 </StackPanel.Opacity>
 
 
-                <TextBlock 
-                    Text="{svs:Localization BuildVersion}" 
+                <TextBlock
+                    Text="{svs:Localization BuildVersion}"
                     FontSize="{Binding ActualHeight,
                         ElementName=ControlButtonsView,
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.045
                         }"
                     FontWeight="Bold"
@@ -470,7 +466,7 @@
                     MaxDropDownHeight="200"
                     Height="{Binding ActualHeight,
                         ElementName=ControlButtonsView,
-                        Converter={StaticResource SizeWithRatioConverter}, 
+                        Converter={StaticResource SizeWithRatioConverter},
                         ConverterParameter=0.1
                         }"
                     ItemsSource="{Binding ViewModel.SelectedDeckItem.Stats.AllBuildStats, Mode=OneWay}"
@@ -487,12 +483,12 @@
                                 TextTrimming="None"
                                 FontSize="{Binding ActualHeight,
                                     RelativeSource={RelativeSource AncestorType={x:Type ComboBox}},
-                                    Converter={StaticResource SizeWithRatioConverter}, 
+                                    Converter={StaticResource SizeWithRatioConverter},
                                     ConverterParameter=0.4
                                     }"
                                 >
                                 <TextBlock.Text>
-                                    <MultiBinding 
+                                    <MultiBinding
                                         Converter="{StaticResource BuildVersionNameConverter}"
                                         ConverterParameter="1"
                                         >
@@ -511,12 +507,12 @@
                                 TextTrimming="CharacterEllipsis"
                                 FontSize="{Binding ActualHeight,
                                     RelativeSource={RelativeSource AncestorType={x:Type ComboBox}},
-                                    Converter={StaticResource SizeWithRatioConverter}, 
+                                    Converter={StaticResource SizeWithRatioConverter},
                                     ConverterParameter=0.4
                                     }"
                                 >
                                 <TextBlock.Text>
-                                    <MultiBinding 
+                                    <MultiBinding
                                         Converter="{StaticResource BuildVersionNameConverter}"
                                         ConverterParameter="0"
                                         >
@@ -530,7 +526,7 @@
                     </mainHelpers:BuildVersionComboBoxSelector>
                 </ComboBox.ItemTemplateSelector>
                 </ComboBox>
-                    
+
                 <!-- For Highlight -->
                 <Border
                     x:Name="BuildVersionSelectionComboBoxBlink"
@@ -543,7 +539,7 @@
                     />
                 </Grid>
             </StackPanel>
-            
+
             <!-- Buttons -->
             <ItemsControl
                 Grid.Column="1"
@@ -558,11 +554,11 @@
                 Background="Transparent"
                 HorizontalAlignment="Stretch"
                 VerticalAlignment="Stretch">
-                
+
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>
-                        <UniformGrid 
-                            Columns="1" 
+                        <UniformGrid
+                            Columns="1"
                             HorizontalAlignment="Center"
                             VerticalAlignment="Bottom"
                             />
@@ -579,12 +575,12 @@
                 VerticalAlignment="Center"
                 Margin="0,1,0,0"
                 >
-                <TextBlock 
+                <TextBlock
                     Text="{svs:Localization FriendLink, StringFormat={}{0}：}"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Center"
                     FontSize="{Binding ActualHeight,
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.022
                         }"
                     />
@@ -595,9 +591,9 @@
                     VerticalAlignment="Center"
                     NavigateUri="{svs:Localization SummonersTop_URL}"
                     ToolTip="{svs:Localization SummonersTop_URL}">
-                    <TextBlock 
+                    <TextBlock
                         FontSize="{Binding ActualHeight,
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.022
                             }"
                         Text="召唤之巅"
@@ -606,7 +602,7 @@
             </StackPanel>
         </Grid>
 
-        <TabControl 
+        <TabControl
             Grid.Column="1"
             Grid.Row="0"
             Grid.RowSpan="3"
@@ -617,13 +613,13 @@
             >
 
             <!-- Cards -->
-            <TabItem 
-                Width="{Binding Path=ActualWidth, 
+            <TabItem
+                Width="{Binding Path=ActualWidth,
                     Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.5,
                     RelativeSource={RelativeSource AncestorType={x:Type TabControl}}
                     }"
-                Height="{Binding Path=ActualHeight, 
+                Height="{Binding Path=ActualHeight,
                     Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.08,
                     RelativeSource={RelativeSource AncestorType={x:Type TabControl}}
@@ -638,16 +634,16 @@
                         IconMargin="5,0,8,0"
                         TextMargin="0,0,0,1"
                         Text="{svs:Localization DeckTab_Cards}"
-                        FontSize="{Binding ActualWidth, 
+                        FontSize="{Binding ActualWidth,
                             RelativeSource={RelativeSource AncestorType={x:Type TabControl}},
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.045
                             }"
                         />
                 </TabItem.Header>
-                    
+
                 <Grid>
-                <Border 
+                <Border
                     Grid.Row="0"
                     Background="{DynamicResource CardListBackground}"
                     BorderBrush="{StaticResource DeckPageBorderBrush}"
@@ -708,22 +704,22 @@
                                 }"
                             IsIndeterminate="{Binding ViewModel.SelectedDeckItem.Stats.Current.IsLoading, Mode=OneWay}"
                             Margin="0,0,5,0"
-                            Width="{Binding ActualWidth, 
+                            Width="{Binding ActualWidth,
                                 RelativeSource={RelativeSource AncestorType={x:Type TabControl}},
-                                Converter={StaticResource SizeWithRatioConverter}, 
+                                Converter={StaticResource SizeWithRatioConverter},
                                 ConverterParameter=0.045
                                 }"
-                            Height="{Binding ActualWidth, 
+                            Height="{Binding ActualWidth,
                                 RelativeSource={RelativeSource AncestorType={x:Type TabControl}},
-                                Converter={StaticResource SizeWithRatioConverter}, 
+                                Converter={StaticResource SizeWithRatioConverter},
                                 ConverterParameter=0.045
                                 }"
                             />
-                        <TextBlock 
+                        <TextBlock
                             Foreground="Gray"
-                            FontSize="{Binding ActualWidth, 
+                            FontSize="{Binding ActualWidth,
                                 RelativeSource={RelativeSource AncestorType={x:Type TabControl}},
-                                Converter={StaticResource SizeWithRatioConverter}, 
+                                Converter={StaticResource SizeWithRatioConverter},
                                 ConverterParameter=0.05
                                 }"
                             >
@@ -731,8 +727,8 @@
                                 <MultiBinding Converter="{StaticResource TrueFalseCondSwitchConverter}">
                                     <svs:Localization Key="Loading"/>
                                     <svs:Localization Key="NoData"/>
-                                    <Binding 
-                                        Path="ViewModel.SelectedDeckItem.Stats.Current.IsLoading" 
+                                    <Binding
+                                        Path="ViewModel.SelectedDeckItem.Stats.Current.IsLoading"
                                         Mode="OneWay"
                                         FallbackValue="False"
                                         />
@@ -744,12 +740,12 @@
             </TabItem>
 
             <TabItem
-                Width="{Binding Path=ActualWidth, 
+                Width="{Binding Path=ActualWidth,
                     Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.5,
                     RelativeSource={RelativeSource AncestorType={x:Type TabControl}}
                     }"
-                Height="{Binding Path=ActualHeight, 
+                Height="{Binding Path=ActualHeight,
                     Converter={StaticResource SizeWithRatioConverter},
                     ConverterParameter=0.08,
                     RelativeSource={RelativeSource AncestorType={x:Type TabControl}}
@@ -763,15 +759,15 @@
                         IconMargin="5,0,8,0"
                         TextMargin="0,0,0,1"
                         Text="{svs:Localization DeckTab_Games}"
-                        FontSize="{Binding ActualWidth, 
+                        FontSize="{Binding ActualWidth,
                             RelativeSource={RelativeSource AncestorType={x:Type TabControl}},
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.045
                             }"
                         />
                 </TabItem.Header>
                 <Grid>
-                <Border 
+                <Border
                     Grid.Row="0"
                     Background="{DynamicResource CardListBackground}"
                     BorderBrush="{StaticResource DeckPageBorderBrush}"
@@ -800,13 +796,13 @@
                         }"
                     Stats="{Binding ViewModel.SelectedDeckItem.Stats.Current}"
                     IncludeAllBuildVersions="{Binding
-                        Path=ViewModel.SelectedDeckItem.Info.IncludeAllBuildVersions, 
-                        Mode=TwoWay, 
+                        Path=ViewModel.SelectedDeckItem.Info.IncludeAllBuildVersions,
+                        Mode=TwoWay,
                         Converter={StaticResource NullableBooleanConverter}
                         }"
                     HideRecordsBeforeImport="{Binding
                         Path=ViewModel.SelectedDeckItem.Info.HideRecordsBeforeImport,
-                        Mode=TwoWay, 
+                        Mode=TwoWay,
                         Converter={StaticResource NullableBooleanConverter}
                         }"
                     />
@@ -830,22 +826,22 @@
                             }"
                         IsIndeterminate="{Binding ViewModel.SelectedDeckItem.Stats.Current.IsLoading, Mode=OneWay}"
                         Margin="0,0,5,0"
-                        Width="{Binding ActualWidth, 
+                        Width="{Binding ActualWidth,
                             RelativeSource={RelativeSource AncestorType={x:Type TabControl}},
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.045
                             }"
-                        Height="{Binding ActualWidth, 
+                        Height="{Binding ActualWidth,
                             RelativeSource={RelativeSource AncestorType={x:Type TabControl}},
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.045
                             }"
                         />
-                    <TextBlock 
+                    <TextBlock
                         Foreground="Gray"
-                        FontSize="{Binding ActualWidth, 
+                        FontSize="{Binding ActualWidth,
                             RelativeSource={RelativeSource AncestorType={x:Type TabControl}},
-                            Converter={StaticResource SizeWithRatioConverter}, 
+                            Converter={StaticResource SizeWithRatioConverter},
                             ConverterParameter=0.05
                             }"
                         >
@@ -853,8 +849,8 @@
                             <MultiBinding Converter="{StaticResource TrueFalseCondSwitchConverter}">
                                 <svs:Localization Key="Loading"/>
                                 <svs:Localization Key="NoData"/>
-                                <Binding 
-                                    Path="ViewModel.SelectedDeckItem.Stats.Current.IsLoading" 
+                                <Binding
+                                    Path="ViewModel.SelectedDeckItem.Stats.Current.IsLoading"
                                     Mode="OneWay"
                                     FallbackValue="False"
                                     />
@@ -866,6 +862,6 @@
             </TabItem>
 
         </TabControl>
-        
+
     </Grid>
 </Page>

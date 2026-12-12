@@ -1,11 +1,11 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Windows.Data;
 
 namespace LumiTracker.Helpers
 {
     public class VisibilityConverterUtils
     {
-        public static Visibility ToVisibility(string invisibleType, Func<bool> visibleCondition) 
+        public static Visibility ToVisibility(string invisibleType, Func<bool> visibleCondition)
         {
             if (visibleCondition())
             {

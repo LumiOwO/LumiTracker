@@ -2,7 +2,6 @@ using LumiTracker.Config;
 using LumiTracker.Core.Decks;
 using Microsoft.Extensions.Logging;
 using System.Collections.ObjectModel;
-using Newtonsoft.Json;
 using Swordfish.NET.Collections;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -11,23 +10,15 @@ namespace LumiTracker.Models
 {
     public partial class BuildEdit : ObservableObject
     {
-        [JsonProperty("sharecode")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private string _shareCode = "";
 
-        [JsonProperty("name")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private string? _name = null;
 
-        [JsonProperty("created_at")]
         [ObservableProperty]
-        [property: JsonIgnore]
-        [JsonConverter(typeof(CustomDateTimeConverter), "yyyy/MM/dd HH:mm:ss")]
         private DateTime _createdAt = CustomDateTimeConverter.MinTime;
 
-        [property: JsonIgnore]
         public DeckInfo? Info { get; set; } = null;
 
         public BuildEdit(DeckInfo? info)
@@ -47,33 +38,21 @@ namespace LumiTracker.Models
     {
         // Should be compatible with old format
         [ObservableProperty]
-        [property: JsonIgnore]
         private BuildEdit _edit;
 
-        [JsonProperty("last_modified")]
         [ObservableProperty]
-        [property: JsonIgnore]
-        [JsonConverter(typeof(CustomDateTimeConverter), "yyyy/MM/dd HH:mm:ss")]
         private DateTime _lastModified = CustomDateTimeConverter.MinTime;
 
-        [JsonProperty("edits")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private ObservableCollection<BuildEdit>? _editVersions = null;
 
-        [JsonProperty("current")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private int? _currentVersionIndex = null;
 
-        [JsonProperty("all_versions")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private bool? _includeAllBuildVersions = null;
 
-        [JsonProperty("hide_expired")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private bool? _hideRecordsBeforeImport = null;
 
         public DeckInfo()
@@ -132,91 +111,30 @@ namespace LumiTracker.Models
         {
             OnPropertyChanged(nameof(Key));
         }
-
-        public void AddStats(MatchupStats other)
-        {
-            // For reference: Brute-force way
-            // AvgRounds = ((AvgRounds * Totals) + (other.AvgRounds * other.Totals)) / (Totals + other.Totals);
-            int totals      = Totals;
-            int otherTotals = other.Totals;
-            if (totals + otherTotals > 0)
-            {
-                double wAll     = 1.0 * totals      / (totals + otherTotals);
-                double wOther   = 1.0 * otherTotals / (totals + otherTotals);
-                AvgRounds   = AvgRounds   * wAll + other.AvgRounds   * wOther;
-                AvgDuration = AvgDuration * wAll + other.AvgDuration * wOther;
-            }
-            else
-            {
-                AvgRounds   = 0;
-                AvgDuration = 0;
-            }
-
-            Wins   += other.Wins;
-            Totals += otherTotals;
-        }
-
-        public void RemoveStats(MatchupStats other)
-        {
-            // For reference: Brute-force way
-            // AvgRounds = ((AvgRounds * Totals) - (other.AvgRounds * other.Totals)) / (Totals - other.Totals);
-            int totals      = Totals;
-            int otherTotals = other.Totals;
-            if (totals - otherTotals > 0)
-            {
-                double wAll     = 1.0 * totals      / (totals - otherTotals);
-                double wOther   = 1.0 * otherTotals / (totals - otherTotals);
-                AvgRounds   = Math.Max(AvgRounds   * wAll - other.AvgRounds   * wOther, 0);
-                AvgDuration = Math.Max(AvgDuration * wAll - other.AvgDuration * wOther, 0);
-            }
-            else
-            {
-                AvgRounds   = 0;
-                AvgDuration = 0;
-            }
-
-            Wins   = Math.Max(Wins   - other.Wins , 0);
-            Totals = Math.Max(totals - otherTotals, 0);
-        }
     }
 
     public partial class DuelRecord : ObservableObject
     {
-        [JsonProperty("win")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private bool _isWin = false;
 
-        [JsonProperty("duration")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private double _duration = 0; // seconds
 
-        [JsonProperty("rounds")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private int _rounds = 0;
 
-        [JsonProperty("endtime")]
         [ObservableProperty]
-        [property: JsonIgnore]
-        [JsonConverter(typeof(CustomDateTimeConverter), "yyyy/MM/dd HH:mm:ss")]
         private DateTime _endTime = CustomDateTimeConverter.MinTime;
 
-        [JsonProperty("op")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private List<int> _opCharacters = [-1, -1, -1];
 
         // TODO: add the following two fields into statistics
-        [JsonProperty("starting_hand")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private List<int> _startingHand = [];
 
-        [JsonProperty("starts_first")]
         [ObservableProperty]
-        [property: JsonIgnore]
         private bool? _startsFirst = null;
 
         public DuelRecord(int cid0, int cid1, int cid2)
@@ -226,28 +144,14 @@ namespace LumiTracker.Models
 
         /////////////////////
         // UI
-        [property: JsonIgnore]
         public double DurationInMinutes => Duration / 60.0; // Minutes
 
         [ObservableProperty]
-        [property: JsonIgnore]
         private bool _expired = false;
 
         partial void OnDurationChanged(double oldValue, double newValue)
         {
             OnPropertyChanged(nameof(DurationInMinutes));
-        }
-
-        public MatchupStats GetStats()
-        {
-            var cids = OpCharacters;
-            return new MatchupStats(cids[0], cids[1], cids[2])
-            {
-                Wins         = IsWin ? 1 : 0,
-                Totals       = 1,
-                AvgRounds    = Rounds,
-                AvgDuration  = Duration,
-            };
         }
     }
 
@@ -312,13 +216,13 @@ namespace LumiTracker.Models
             });
 
         [ObservableProperty]
-        private ConcurrentObservableSortedSet<MatchupStats> _allMatchupStats = new (MatchupStatsComparer);
+        private ConcurrentObservableSortedSet<MatchupStats> _allMatchupStats = new(MatchupStatsComparer);
 
         [ObservableProperty]
         private MatchupStats _summary = new(-1, -1, -1);
 
         [ObservableProperty]
-        private ConcurrentObservableSortedSet<MatchupStats> _matchupStatsAfterImport = new (MatchupStatsComparer);
+        private ConcurrentObservableSortedSet<MatchupStats> _matchupStatsAfterImport = new(MatchupStatsComparer);
 
         [ObservableProperty]
         private MatchupStats _summaryAfterImport = new(-1, -1, -1);
@@ -377,7 +281,7 @@ namespace LumiTracker.Models
                     // transpose
                     int srcIdx = 3 + x * 15 + y;
                     int dstIdx = y * 2 + x;
-                    views[dstIdx] = new ActionCardView(null, Cards[srcIdx], inGame: false);
+                    views[dstIdx] = new ActionCardView(null, Cards[srcIdx]);
                 }
             }
             ActionCards = new ObservableCollection<ActionCardView>(views);

@@ -53,7 +53,7 @@ Note on measurement conditions: `buffered` decodes 60-frame chunks ahead of timi
 
 Artifact data: `agent/temp/v23_bench/v23_benchmark_results.json`.
 
-## 4. Two-Pass Review Triage Summary (Astra `gpt-6-astra`, `high`)
+## 4. Two-Pass Review Triage Summary
 - **OpenSpec Pass 1 (`5d6dc402`)**: 7/7 accepted (2 hidden DAG cycles fixed via self-contained `StreamFilter` clock & `cv/preprocess.py`; `confirm()` 864/1044 guard; full-candidate chroma rerank; WeMeet stride-safe `DirtyGate`; BGRA `INTER_LINEAR` deck resize; exact `GameOver` Otsu).
 - **OpenSpec Pass 2 (`e0fe4301` & `d3b842b7`)**: 3/3 accepted (`MatchTurn` byte-identical `16x16` cache; native foreground Lab on banner hit; removed `Round` `gray.max() < 160` shortcut); 0 DAG issues.
 - **Code Review Pass 1 (`07dba119`)**: 3/3 accepted & fixed + regression-tested (`sensor_debug.py` headless `cv2.imshow` guard; `score_l2_batch` centered `ql_c` + float64 alignment norms eliminating float32 variance cancellation on bright low-contrast blocks; `card_flow.py` missing opponent back diagnostic + `GameStateMachine.LogError` forwarding).

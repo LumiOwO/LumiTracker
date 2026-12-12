@@ -25,17 +25,17 @@
             FontWeight="Medium"
             Text="{svs:Localization About}" />
 
-        <TextBlock 
-            Margin="5,20,0,2" 
-            Text="{svs:Localization FreeDeclaration}" 
+        <TextBlock
+            Margin="5,20,0,2"
+            Text="{svs:Localization FreeDeclaration}"
             FontSize="17"
             FontWeight="Bold"
             TextWrapping="Wrap"
             />
 
-        <TextBlock 
-            Margin="5,20,0,2" 
-            Text="{svs:Localization SafeDeclaration}" 
+        <TextBlock
+            Margin="5,20,0,2"
+            Text="{svs:Localization SafeDeclaration}"
             FontSize="17"
             TextWrapping="Wrap"
             />
@@ -51,33 +51,33 @@
             <Run Foreground="Red" Text="♥"/>
         </TextBlock>
 
-        <ui:Button 
+        <ui:Button
             Height="Auto"
             Margin="5,10,0,0"
             Padding="9,4,4,5"
             Appearance="Danger"
             Command="{Binding ShowDonateDialogCommand, Mode=OneWay}">
-            <TextBlock 
+            <TextBlock
                 FontSize="17"
                 FontWeight="Bold"
                 Text="{svs:Localization Donate_ButtonText}" />
             <ui:Button.Icon>
-                <ui:SymbolIcon 
-                    Margin="0,0,-3,0" 
+                <ui:SymbolIcon
+                    Margin="0,0,-3,0"
                     FontWeight="Bold"
                     FontSize="16"
                     Symbol="Heart24"/>
             </ui:Button.Icon>
         </ui:Button>
 
-        <StackPanel 
+        <StackPanel
             Margin="5, 70, 0, 0"
             Orientation="Horizontal">
-            <ui:Button 
+            <ui:Button
                 Height="Auto"
                 Padding="9,5,9,6"
                 Command="{Binding ViewModel.LocateLogFileCommand, Mode=OneWay}">
-                <TextBlock 
+                <TextBlock
                     FontSize="14"
                     Text="{svs:Localization LogFile}" />
                 <ui:Button.Icon>
@@ -85,12 +85,12 @@
                 </ui:Button.Icon>
             </ui:Button>
 
-            <ui:Button 
+            <ui:Button
                 Height="Auto"
                 Margin="10, 0, 0, 0"
                 Padding="9,5,9,6"
                 Command="{Binding ViewModel.LocateAppDirCommand, Mode=OneWay}">
-                <TextBlock 
+                <TextBlock
                     FontSize="14"
                     Text="{svs:Localization AppPath}" />
                 <ui:Button.Icon>
@@ -127,8 +127,8 @@
             NavigateUri="https://github.com/LumiOwO/LumiTracker"
             ToolTip="https://github.com/LumiOwO/LumiTracker" />
 
-        <TextBlock 
-            Margin="5,20,0,0" 
+        <TextBlock
+            Margin="5,20,0,0"
             FontSize="12"
             Text="{Binding ViewModel.AppVersion, Mode=OneWay}" />
         <TextBlock

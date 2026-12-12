@@ -1,4 +1,4 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Config;
 using System.Globalization;
 using System.Windows.Data;
 

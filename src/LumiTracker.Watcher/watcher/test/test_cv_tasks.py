@@ -16,10 +16,10 @@ from watcher.engine.clock import VirtualClock
 from watcher.engine.context import RuntimeContext
 from watcher.sensors.dirty_gate import DirtyGate
 from watcher.engine.frame_manager import FrameManager
-from watcher.enums import EGameEvent, ERegionType, ETurn
+from watcher.enums import ERegionType, ETurn
 from watcher.cv.feature import CropBox
-from watcher.logic import EGameState, FrameObservation, SensorDirective
-from sensor_test_support import played_tick, characters_tick, flush_events
+from watcher.logic import FrameObservation, SensorDirective
+from sensor_test_support import played_tick, characters_tick
 from pipeline.test_pipeline import fake_database
 
 
@@ -96,7 +96,7 @@ class CvTaskTests(unittest.TestCase):
             task.filter.confirm_time = 0.40
             task.filter.leave_time = 0.25
             task.filter.window_time = 1.0
-        manager.game_started = True
+        manager.logic.game_started = True
         self.frame = np.zeros((360, 640, 4), np.uint8)
         return manager
 
@@ -325,7 +325,7 @@ class CvTaskTests(unittest.TestCase):
                     self.frame[:] = 255 if tick >= 20 else 0
                     sensor = manager.sensors.my_played if task.expected_turn == ETurn.My else manager.sensors.op_played
                     sensor.SetFrameBuffer(self.frame)
-                    manager.dirty_gate.Prepare(self.frame, [(sensor, "main", sensor.card_handler.crop_box)])
+                    manager.sensors.dirty_gate.Prepare(self.frame, [(sensor, "main", sensor.card_handler.crop_box)])
                     played_tick(manager, task, self.frame)
             timelines.append([(time, payload) for time, payload in self.events if payload.get("type") == "MyPlayed"])
             evaluations.append(update.call_count)
@@ -348,7 +348,7 @@ class CvTaskTests(unittest.TestCase):
                 results.append((owner, 10 if index % 2 else 20, []))
             return results
         with patch("watcher.sensors.cards.CharacterCardHandler.UpdateBatch", side_effect=recognize), \
-                patch("watcher.engine.frame_manager.ChracterName", side_effect=lambda card, db: str(card)):
+                patch("watcher.engine.frame_manager.CharacterName", side_effect=lambda card, db: str(card)):
             for tick in range(61):
                 manager.ctx.clock.AdvanceTo(tick / 50)
                 characters_tick(manager, task, task.frame_buffer)
@@ -367,11 +367,11 @@ class CvTaskTests(unittest.TestCase):
         task = manager.sensors.characters
         task.SetRegionType(ERegionType.CharInGame)
         task.SetFrameBuffer(self.frame)
-        manager.game_started = False
+        manager.logic.game_started = False
         with patch("watcher.sensors.cards.CharacterCardHandler.UpdateBatch") as update:
             characters_tick(manager, task, task.frame_buffer)
         update.assert_not_called()
-        manager.game_started = True
+        manager.logic.game_started = True
         self.frame[:, :, :3] = (20, 20, 220)
         with patch("watcher.sensors.cards.CharacterCardHandler.UpdateBatch", return_value=[]) as update:
             for tick in range(5):
@@ -387,12 +387,12 @@ class CvTaskTests(unittest.TestCase):
         task = manager.sensors.characters
         task.SetFrameBuffer(self.frame)
         self.assertEqual(task.region, ERegionType.CharVS)
-        manager.state = EGameState.StartingHand
-        self.assertEqual(manager.logic._Directive(SensorDirective()).char_mode, "none")
+        manager.logic.state_name = "StartingHand"
+        self.assertEqual(manager.logic.CurrentDirective().char_mode, "none")
         width, height = 1280, 800
         manager.Resize(width, height)
         self.assertEqual(task.frame_buffer.shape[:2], (360, 640))
-        manager.state = EGameState.ActionPhase
+        manager.logic.state_name = "ActionPhase"
         task.SetRegionType(ERegionType.CharInGame)
 
         ratio = manager.ctx.regions.GetRatioType(width, height)
@@ -415,13 +415,13 @@ class CvTaskTests(unittest.TestCase):
         task = manager.sensors.deck
         flow = manager.logic.trackers["CardFlow"]
         task.SetFrameBuffer(self.frame)
-        manager.my_card_back = np.arange(16, dtype=np.uint8).reshape(4, 4)
+        manager.sensors.card_backs.my_card_back = np.arange(16, dtype=np.uint8).reshape(4, 4)
         directive = SensorDirective(need_deck=True)
         def tick():
             t = manager.ctx.clock.PerfCounter()
             obs = FrameObservation(t)
             manager.logic.clock.Update(obs)
-            manager.dirty_gate.Prepare(self.frame, [(task, name, box) for name, box in task.DirtyRegions(directive)])
+            manager.sensors.dirty_gate.Prepare(self.frame, [(task, name, box) for name, box in task.DirtyRegions(directive)])
             task.Sense(self.frame, t, directive, obs)
             flow.Observe(obs)
         with patch("watcher.sensors.cards.cv2.matchTemplate", return_value=np.ones((1, 1))) as match:
@@ -435,17 +435,17 @@ class CvTaskTests(unittest.TestCase):
         with patch("watcher.sensors.cards.cv2.matchTemplate", return_value=np.zeros((1, 1))) as match:
             tick(); tick()
             self.assertEqual(match.call_count, 1)
-            manager.my_card_back = manager.my_card_back.copy()
+            manager.sensors.card_backs.my_card_back = manager.sensors.card_backs.my_card_back.copy()
             tick()
             self.assertEqual(match.call_count, 2)
-            manager.my_card_back = np.zeros((0,))
+            manager.sensors.card_backs.my_card_back = np.zeros((0,))
             tick()
             self.assertEqual(match.call_count, 2)
 
 
     def TestRoundIdleSchedulerKeepsPendingRoundAndTurnAtFullRate(self):
         manager = self.MakeManager()
-        manager.state = EGameState.ActionPhase
+        manager.logic.state_name = "ActionPhase"
         task = manager.sensors.round_turn
         directive = SensorDirective(state_name="ActionPhase", idle_flags={"round": True})
         with patch.object(task, "DetectTurn", return_value=(ETurn.Null, 100)) as turn, \
@@ -507,7 +507,7 @@ class CvTaskTests(unittest.TestCase):
             self.skipTest("Private multi-ratio character fixtures are unavailable")
         ctx = RuntimeContext(clock=VirtualClock(), event_sink=lambda *args: None)
         manager = FrameManager(ctx=ctx)
-        manager.game_started = True
+        manager.logic.game_started = True
         for name, expected in fixtures:
             with self.subTest(frame=name):
                 frame = cv2.cvtColor(cv2.imread(str(source / name)), cv2.COLOR_BGR2BGRA)

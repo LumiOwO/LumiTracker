@@ -16,7 +16,7 @@ namespace LumiTracker.Services
 {
     public class StyledContentDialogService
     {
-        private ContentDialogService MainService    = new ContentDialogService();
+        private ContentDialogService MainService = new ContentDialogService();
         private ContentDialogService ClosingService = new ContentDialogService();
 
         public void SetDialogHosts(ContentPresenter MainContentDialog, ContentPresenter ClosingContentDialog)
@@ -29,8 +29,8 @@ namespace LumiTracker.Services
         {
             // Init
             var content = new ClosingDialogContent();
-            content.MinimizeButton.IsChecked     = (Configuration.Get<EClosingBehavior>("closing_behavior") == EClosingBehavior.Minimize);
-            content.QuitButton.IsChecked         = !content.MinimizeButton.IsChecked;
+            content.MinimizeButton.IsChecked = (Configuration.Get<EClosingBehavior>("closing_behavior") == EClosingBehavior.Minimize);
+            content.QuitButton.IsChecked = !content.MinimizeButton.IsChecked;
             content.NotShowAgainButton.IsChecked = false;
 
             // Show Closing dialog
@@ -39,9 +39,9 @@ namespace LumiTracker.Services
             var dialog = styledDialog.Dialog;
             dialog.Content = content;
             dialog.PrimaryButtonText = Lang.OK;
-            dialog.CloseButtonText   = Lang.Cancel;
+            dialog.CloseButtonText = Lang.Cancel;
             dialog.PrimaryButtonIcon = new SymbolIcon(SymbolRegular.Checkmark24);
-            dialog.CloseButtonIcon   = new SymbolIcon(SymbolRegular.Dismiss24);
+            dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Dismiss24);
             dialog.PrimaryButtonAppearance = ControlAppearance.Info;
 
             ContentDialogResult result = await ClosingService.ShowAsync(dialog, default);
@@ -63,12 +63,12 @@ namespace LumiTracker.Services
             styledDialog.Title = title;
             var dialog = styledDialog.Dialog;
             dialog.Content = content;
-            dialog.PrimaryButtonText   = Lang.OK;
+            dialog.PrimaryButtonText = Lang.OK;
             dialog.SecondaryButtonText = Lang.Paste;
-            dialog.CloseButtonText     = Lang.Cancel;
-            dialog.PrimaryButtonIcon   = new SymbolIcon(SymbolRegular.Checkmark24);
+            dialog.CloseButtonText = Lang.Cancel;
+            dialog.PrimaryButtonIcon = new SymbolIcon(SymbolRegular.Checkmark24);
             dialog.SecondaryButtonIcon = new SymbolIcon(SymbolRegular.ClipboardPaste24);
-            dialog.CloseButtonIcon     = new SymbolIcon(SymbolRegular.Dismiss24);
+            dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Dismiss24);
             dialog.PrimaryButtonAppearance = ControlAppearance.Info;
             dialog.ButtonClicked += (ContentDialog sender, ContentDialogButtonClickEventArgs args) =>
             {
@@ -94,7 +94,7 @@ namespace LumiTracker.Services
             // Init
             var content = new DeleteConfirmDialogContent();
             content.TextPrefix.Text = Lang.DeleteConfirm_Message;
-            content.TextMain.Text   = deckName;
+            content.TextMain.Text = deckName;
 
             // Show dialog
             var styledDialog = new StyledContentDialog();
@@ -141,8 +141,8 @@ namespace LumiTracker.Services
             styledDialog.Title = title;
             var dialog = styledDialog.Dialog;
             dialog.Content = content;
-            dialog.CloseButtonText   = Lang.UpdatePrompt_Later;
-            dialog.CloseButtonIcon   = new SymbolIcon(SymbolRegular.Dismiss24);
+            dialog.CloseButtonText = Lang.UpdatePrompt_Later;
+            dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Dismiss24);
             if (isStartup)
             {
                 dialog.PrimaryButtonText = Lang.Donate_ButtonText;
@@ -181,8 +181,6 @@ namespace LumiTracker.Services
                 return null;
             }
 
-            // Debug
-            //body = @"teststring";
             if (string.IsNullOrWhiteSpace(body))
             {
                 return null;
@@ -243,7 +241,7 @@ namespace LumiTracker.Services
             dialog.CloseButtonText = Lang.Cancel;
             dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Dismiss24);
             dialog.CloseButtonAppearance = ControlAppearance.Secondary;
-            dialog.IsPrimaryButtonEnabled   = false;
+            dialog.IsPrimaryButtonEnabled = false;
             dialog.IsSecondaryButtonEnabled = false;
             binding = new Binding("ProgressText")
             {
@@ -383,8 +381,8 @@ namespace LumiTracker.Services
             dialog.Content = content;
             dialog.CloseButtonText = Lang.OK;
             dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Checkmark24);
-            dialog.CloseButtonAppearance    = ControlAppearance.Success;
-            dialog.IsPrimaryButtonEnabled   = false;
+            dialog.CloseButtonAppearance = ControlAppearance.Success;
+            dialog.IsPrimaryButtonEnabled = false;
             dialog.IsSecondaryButtonEnabled = false;
             dialog.DialogMargin = new Thickness(0, -20, 0, -5);
 
@@ -457,7 +455,7 @@ namespace LumiTracker.Services
                     }
                 }
                 catch (Exception ex)
-                { 
+                {
                     Configuration.Logger.LogError($"[ShowStartupDialog] Failed to read release log: {ex.Message}");
                 }
 
@@ -510,10 +508,10 @@ namespace LumiTracker.Services
             var dialog = styledDialog.Dialog;
             dialog.Content = content;
             dialog.PrimaryButtonText = Lang.Yes;
-            dialog.CloseButtonText   = Lang.No;
+            dialog.CloseButtonText = Lang.No;
             dialog.PrimaryButtonAppearance = confirmAppearance;
             dialog.PrimaryButtonIcon = new SymbolIcon(confirmIcon);
-            dialog.CloseButtonIcon   = new SymbolIcon(SymbolRegular.Dismiss24);
+            dialog.CloseButtonIcon = new SymbolIcon(SymbolRegular.Dismiss24);
             dialog.IsSecondaryButtonEnabled = false;
             dialog.DialogMargin = new Thickness(0, -20, 0, -5);
 

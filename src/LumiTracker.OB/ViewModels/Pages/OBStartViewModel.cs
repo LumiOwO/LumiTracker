@@ -1,4 +1,4 @@
-﻿using LumiTracker.UI.Services;
+using LumiTracker.UI.Services;
 using LumiTracker.Config;
 using Microsoft.Extensions.Logging;
 using LumiTracker.OB.Services;
@@ -64,7 +64,7 @@ namespace LumiTracker.OB.ViewModels.Pages
         private int _maxTrackedTokens = Configuration.Get<int>("max_tracked_tokens");
 
         [ObservableProperty]
-        private ConcurrentObservableDictionary<Guid, ClientInfo> _clientInfos = new ();
+        private ConcurrentObservableDictionary<Guid, ClientInfo> _clientInfos = new();
 
         private OBServerService _obServerService;
         private ISnackbarService _snackbarService;
@@ -78,7 +78,6 @@ namespace LumiTracker.OB.ViewModels.Pages
         {
             Task.Run(() => _obServerService.StartAsync(this));
             // TODO: fix server close
-            //server?.Close();
         }
 
         partial void OnNatIdChanged(string? oldValue, string newValue)

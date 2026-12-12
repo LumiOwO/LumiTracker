@@ -35,8 +35,7 @@ class _Record:
 
 
 class StreamFilter:
-    def __init__(self, null_val, window_size=None, valid_count=None, cooldown=None,
-                 window_min_count=None, ctx=None, *, window_time=None, confirm_time=None,
+    def __init__(self, null_val, ctx=None, *, window_time=None, confirm_time=None,
                  max_dt=0.10, strict_weight=1.25, min_frames=None, leave_time=None,
                  allow_preempt_distinct=False, nominal_dt=1.0 / 50.0):
         self.ctx = ctx
@@ -44,12 +43,10 @@ class StreamFilter:
         self.cfg = ctx.cfg if ctx is not None else cfg
         self.NULL_VAL = null_val
         self.nominal_dt = nominal_dt
-        # Legacy frame-count options retain their nominal 50 Hz interpretation.
-        self.window_time = self._ResolveTime(window_time, window_size, DEFAULT_PROFILE["window_time"])
-        self.confirm_time = self._ResolveTime(confirm_time, valid_count, DEFAULT_PROFILE["confirm_time"])
-        self.leave_time = self._ResolveTime(leave_time, cooldown, DEFAULT_PROFILE["leave_time"])
-        self.min_frames = min_frames if min_frames is not None else (
-            max(2, window_min_count) if window_min_count is not None else DEFAULT_PROFILE["min_frames"])
+        self.window_time = DEFAULT_PROFILE["window_time"] if window_time is None else window_time
+        self.confirm_time = DEFAULT_PROFILE["confirm_time"] if confirm_time is None else confirm_time
+        self.leave_time = DEFAULT_PROFILE["leave_time"] if leave_time is None else leave_time
+        self.min_frames = DEFAULT_PROFILE["min_frames"] if min_frames is None else min_frames
         self.max_dt = max_dt
         self.strict_weight = strict_weight
         self.allow_preempt_distinct = allow_preempt_distinct
@@ -63,11 +60,6 @@ class StreamFilter:
         self._window = deque()
         self._records = {}
         self.Reset()
-
-    def _ResolveTime(self, seconds, frames, default):
-        if seconds is not None:
-            return seconds
-        return frames * self.nominal_dt if frames is not None else default
 
     def _ClearWindow(self):
         self._window.clear()

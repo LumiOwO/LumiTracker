@@ -2,7 +2,6 @@ using System.IO;
 using LumiTracker.Config;
 using LumiTracker.Core.Abstractions;
 using LumiTracker.Core.Decks;
-using LumiTracker.Core.Protocol;
 using LumiTracker.Models;
 using LumiTracker.ViewModels.Pages;
 using LumiTracker.ViewModels.Windows;

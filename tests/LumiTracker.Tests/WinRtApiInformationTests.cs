@@ -50,7 +50,8 @@ namespace LumiTracker.Tests
                         CoUninitialize();
                     }
                 }
-            }) { IsBackground = true };
+            })
+            { IsBackground = true };
             if (apartment != ApartmentState.Unknown)
             {
                 thread.SetApartmentState(apartment);

@@ -1,2 +1,28 @@
-# Keep whitespace checks strict while accepting existing Windows line endings.
-* whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+# Enforce Windows CRLF line endings for project text files while keeping whitespace checks strict.
+* text=auto eol=crlf whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+# Untouched third-party, bundled runtime, native launcher, and generated files.
+python/** -text
+src/LumiTracker.Launcher/** -text
+cicd/wheels/get-pip.py -text
+assets/database/db.json -text
+src/LumiTracker.Config/Enums.gen.cs -text
+src/LumiTracker.Config/Lang.Designer.cs -text
+src/LumiTracker.Config/Lang*.resx -text
+src/LumiTracker.Watcher/watcher/_enums_gen.py -text
+
+# Binary assets.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.npz binary
+*.whl binary
+*.exe binary
+*.dll binary
+*.pyd binary
+*.zip binary
+*.7z binary
+*.cat binary
+*.ttf binary
+*.otf binary

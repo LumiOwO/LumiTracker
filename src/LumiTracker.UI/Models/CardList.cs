@@ -4,7 +4,6 @@ using System.Windows.Threading;
 using System.Windows.Media;
 using LumiTracker.Helpers;
 using LumiTracker.Services;
-using Microsoft.Extensions.Logging;
 using System.Collections.ObjectModel;
 using System.Windows.Data;
 using System.Windows.Controls;
@@ -14,17 +13,17 @@ namespace LumiTracker.Models
     public partial class ActionCardView : ObservableObject
     {
         [ObservableProperty]
-        private  int        _cardId;
+        private int _cardId;
         [ObservableProperty]
-        private  ECostType  _costType;
+        private ECostType _costType;
         [ObservableProperty]
-        private  int        _cost;
+        private int _cost;
         [ObservableProperty]
-        private  int        _count = 0;
+        private int _count = 0;
         [ObservableProperty]
-        private  double     _opacity = 1.0;
+        private double _opacity = 1.0;
         [ObservableProperty]
-        private  LocalizationTextItem  _cardName = new ();
+        private LocalizationTextItem _cardName = new();
 
         // For blink animation
         private CardList? Parent;
@@ -32,28 +31,28 @@ namespace LumiTracker.Models
         internal int NotificationVersion => OperationIndex;
         private DateTime NotifiedTime { get; set; } = DateTime.Now;
 
-        public ActionCardView(CardList? parent, int card_id, bool inGame, int count = 1)
+        public ActionCardView(CardList? parent, int card_id, int count = 1)
         {
-            Parent       = parent;
+            Parent = parent;
 
             ECostType costType = ECostType.Any;
             int cost = -1;
             if (card_id >= 0 && card_id < (int)EActionCard.NumActions)
             {
-                var info  = Configuration.Database["actions"]![card_id]!;
+                var info = Configuration.Database["actions"]![card_id]!;
                 var jCost = info["cost"]!;
-                cost      = jCost[0]!.ToObject<int>();
-                costType  = jCost[1]!.ToObject<ECostType>();
+                cost = jCost[0]!.ToObject<int>();
+                costType = jCost[1]!.ToObject<ECostType>();
             }
 
-            CardId       = card_id;
-            CostType     = costType;
-            Cost         = cost;
-            Count        = count;
-            Opacity      = 1.0;
+            CardId = card_id;
+            CostType = costType;
+            Cost = cost;
+            Count = count;
+            Opacity = 1.0;
             UiDispatcher.Run(() =>
             {
-                CardName = new ();
+                CardName = new();
                 var binding = LocalizationExtension.Create();
                 binding.Converter = new ActionCardNameConverter();
                 binding.ConverterParameter = card_id;
@@ -119,7 +118,6 @@ namespace LumiTracker.Models
         private readonly ObservableCollection<KeyValuePair<int, ActionCardView>> view = [];
         public IReadOnlyDictionary<int, ActionCardView> Data => data;
         public ReadOnlyObservableCollection<KeyValuePair<int, ActionCardView>> View { get; }
-        public bool InGame { get; }
         public ESortType SortType { get; }
         public bool KeepZero => cards.KeepZero;
         public int OperationCount { get; private set; }
@@ -132,17 +130,16 @@ namespace LumiTracker.Models
         [ObservableProperty]
         private bool _isExpanded;
 
-        public CardList(bool inGame = true, ESortType sortType = ESortType.Default, bool keepZero = false)
-            : this(new CardCollection((ECardSortType)sortType, keepZero), inGame)
+        public CardList(ESortType sortType = ESortType.Default, bool keepZero = false)
+            : this(new CardCollection((ECardSortType)sortType, keepZero))
         {
         }
 
-        internal CardList(CardCollection cards, bool inGame = true, Func<int>? countOverride = null)
+        internal CardList(CardCollection cards, Func<int>? countOverride = null)
         {
             this.cards = cards;
             this.countOverride = countOverride;
             View = new(view);
-            InGame = inGame;
             SortType = (ESortType)cards.SortType;
         }
 
@@ -229,7 +226,7 @@ namespace LumiTracker.Models
                 var pair = snapshot[index];
                 if (!data.TryGetValue(pair.Key, out var item))
                 {
-                    item = new ActionCardView(this, pair.Key, InGame, pair.Value);
+                    item = new ActionCardView(this, pair.Key, pair.Value);
                     data.Add(pair.Key, item);
                     view.Insert(index, new(pair.Key, item));
                 }

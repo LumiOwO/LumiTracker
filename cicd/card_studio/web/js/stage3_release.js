@@ -342,20 +342,6 @@ function renderStage3Release() {
     }
 }
 
-window.syncResxLanguage = async function() {
-    if (isDomainBusy("cards_write")) return;
-    const res = await api("/api/language/sync-resx", { method: "POST", body: "{}" });
-    await refreshQqWorkflow(state.version);
-    if (!res.ok) {
-        openLogBar();
-        return toast(res.error || "同步 language.csv 失败", "err");
-    }
-    state.meta = { ...(state.meta || {}), language_resx_drift: res.language_resx_drift };
-    if (state.qqRemoteDiff) state.qqRemoteDiff.language_resx_drift = res.language_resx_drift;
-    renderStage3Release();
-    const r = res.result || {};
-    toast(`已同步 Lang*.resx 到 language.csv（新增 ${r.added || 0} / 更新 ${r.updated || 0}），建议重跑一次远程 Diff`, "ok");
-};
 
 $("btnQqRemoteDiff")?.addEventListener("click", async () => {
     if (isDomainBusy("qq_docs")) return;

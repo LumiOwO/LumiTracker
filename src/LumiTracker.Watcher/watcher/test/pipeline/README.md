@@ -23,8 +23,8 @@ Synthetic unit tests need no private media. Fixture runs require their configure
 runtime database. `doctor` checks imports and reports runtime/default-pack availability;
 `validate` checks selected manifests and resources without replaying recognition.
 
-The default private pack is `cards/testcases/pack.json`. Its suites are `smoke` (10 cases),
-`fast` (162 audit/image cases), `videos` (10 replays), and `all` (172 cases). Tier 1 is `fast`:
+The default private pack is `cards/testcases/pack.json`. Its suites are `smoke`,
+`fast` (162 audit/image cases), `videos` (18 replays), and `all` (180 cases). Tier 1 is `fast`:
 zero videos, dynamic source-art audit and all curated frames/crops. Tier 2 uses `videos` or `all`,
 with `--benchmark` for timing wherever the private media is available. These are CLI integration
 points for CI/CD; this change does not install a hosted workflow. `OBSERVED` cases still exit 3.
@@ -268,8 +268,10 @@ summarize each metric by the median of iteration summaries, not pooled frame sam
 
 Timing separates decode, conversion and backend work. Backend samples are also grouped by
 the state before processing: `GameNotStarted`, `StartingHand`, `ActionPhase`, `NatureAndWisdom`.
-Metrics include sample count, mean, p50, p95, p99, maximum, `max_fps` (1000 / mean ms), and
-percentages above 16.67 ms and 20 ms. Capture, IPC and WPF latency are excluded. The comparison
+Metrics include sample count, mean, p50, p95, p99, maximum, `max_fps` (1000 / mean ms),
+`low_1pct_ms` (mean of the slowest 1% of samples), `low_1pct_fps` (1000 / that mean), and
+percentages above 16.67 ms and 20 ms. The case table in `viewer.html` shows `1% Low FPS` and
+`<60fps %` (samples over 16.67 ms). Capture, IPC and WPF latency are excluded. The comparison
 prints absolute/percentage deltas for matching cases and states; it does not impose a
 regression gate. Use reviewed `perf_budget` limits when a gate is required.
 
@@ -300,7 +302,7 @@ scrolling and two draggable vertical splitters (double-click to reset):
   toggles, `All`/`None`, hover-to-spotlight/peek, and right-side `Solo` isolation) shared by both
   single-image `Observation` and video `Boxes` tabs, alongside video `Events` (auto-scrolling
   chronological feed), audit `Close Pairs` (searchable paginated table), `Timing` (per-frame
-  latency diagram with C#-aligned `33.3ms` / 30 FPS and `50.0ms` / 20 FPS thresholds, clickable
+  latency diagram with a `16.67 ms (60 FPS)` reference line and `33.3ms` / 30 FPS and `50.0ms` / 20 FPS thresholds, clickable
   Top 10 latency peaks, and per-state tables), **`Review`** (stage `Approve` / `Approve & Next` /
   `Mark XFail` drafts with editable inline `expect` or video event/coverage builders), and `Info`
   (metadata, manual file reconnect, lazy box/raw JSON).

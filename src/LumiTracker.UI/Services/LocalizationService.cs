@@ -1,4 +1,4 @@
-﻿using LumiTracker.Config;
+using LumiTracker.Config;
 using System.Globalization;
 using System.Windows.Data;
 
@@ -26,7 +26,7 @@ namespace LumiTracker.Services
 
         public LocalizationExtension(string key) : base("[" + key + "]")
         {
-            Mode   = BindingMode.OneWay;
+            Mode = BindingMode.OneWay;
             Source = LocalizationSource.Instance;
         }
 
@@ -43,7 +43,7 @@ namespace LumiTracker.Services
         public static LocalizationExtension Create<T>(T value) where T : Enum
         {
             string typeStr = value!.GetType().Name.Substring(1);
-            string valStr  = value.ToString()!;
+            string valStr = value.ToString()!;
             return new LocalizationExtension($"{typeStr}_{valStr}");
         }
     }

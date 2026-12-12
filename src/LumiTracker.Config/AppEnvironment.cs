@@ -185,7 +185,9 @@ namespace LumiTracker.Config
             }
 
             string? currentSection = null;
-            foreach (var line in File.ReadLines(path))
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var reader = new StreamReader(stream);
+            while (reader.ReadLine() is string line)
             {
                 var trimmedLine = line.Trim();
                 if (string.IsNullOrEmpty(trimmedLine) || trimmedLine.StartsWith(";")) // Skip empty lines and comments
@@ -203,7 +205,7 @@ namespace LumiTracker.Config
                 {
                     var parts = trimmedLine.Split(['='], 2);
                     if (parts.Length != 2) continue;
-                    var key   = parts[0].Trim();
+                    var key = parts[0].Trim();
                     var value = parts[1].Trim();
                     sections[currentSection][key] = value;
                 }
@@ -243,7 +245,7 @@ namespace LumiTracker.Config
                 using (var stringWriter = new StringWriter())
                 {
                     var customWriter = new CustomJsonTextWriter(stringWriter, indented: true);
-                    var serializer   = JsonSerializer.CreateDefault();
+                    var serializer = JsonSerializer.CreateDefault();
                     serializer.Serialize(customWriter, jObject);
 
                     File.WriteAllText(path, stringWriter.ToString());

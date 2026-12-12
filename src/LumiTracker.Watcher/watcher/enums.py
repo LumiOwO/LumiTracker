@@ -123,8 +123,8 @@ class ERegionType(enum.Enum):
 class ERatioType(enum.Enum):
     E16_9           = 0            # 1920 x 1080, 2560 x 1440
     E16_10          = enum.auto()  # 1920 x 1200, 1680 x 1050
-    E64_27          = enum.auto()  # 2560 × 1080, 2048 x 864
-    E43_18          = enum.auto()  # 3440 × 1440, 2150 x 900
+    E64_27          = enum.auto()  # 2560 x 1080, 2048 x 864
+    E43_18          = enum.auto()  # 3440 x 1440, 2150 x 900
     E12_5           = enum.auto()  # 3840 x 1600, 1920 x 800
 
     NumRatioTypes   = enum.auto()

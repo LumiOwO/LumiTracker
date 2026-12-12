@@ -39,24 +39,24 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock 
+            <TextBlock
                 Grid.Column="0"
-                Margin="0,0,0,2" 
-                Text="{svs:Localization Update}" 
+                Margin="0,0,0,2"
+                Text="{svs:Localization Update}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
                 VerticalAlignment="Center"
                 />
 
-            <ui:Button 
+            <ui:Button
                 Grid.Column="1"
                 Command="{Binding ViewModel.UpdateButtonClickedCommand, Mode=OneWay}"
                 Content="{svs:Localization UpdatePrompt_CheckForUpdate}" />
 
             <ui:ProgressRing
-                Grid.Column="2" 
-                Margin="15,0,0,2" 
+                Grid.Column="2"
+                Margin="15,0,0,2"
                 Height="15"
                 Width="15"
                 VerticalAlignment="Stretch"
@@ -65,19 +65,19 @@
                 />
 
             <ui:SymbolIcon
-                Grid.Column="2" 
-                Margin="15,0,0,2" 
+                Grid.Column="2"
+                Margin="15,0,0,2"
                 FontWeight="Bold"
                 Visibility="{Binding ViewModel.UpdateContext.PromptShowIcon, Mode=OneWay}"
                 Symbol="{Binding ViewModel.UpdateContext.PromptIcon, Mode=OneWay}"
                 Foreground="{Binding ViewModel.UpdateContext.PromptColor, Mode=OneWay}"
                 />
 
-            <TextBlock 
-                Grid.Column="3" 
-                Margin="5,0,0,2" 
+            <TextBlock
+                Grid.Column="3"
+                Margin="5,0,0,2"
                 FontWeight="Bold"
-                Text="{Binding ViewModel.UpdateContext.PromptText.Text, Mode=OneWay}" 
+                Text="{Binding ViewModel.UpdateContext.PromptText.Text, Mode=OneWay}"
                 Foreground="{Binding ViewModel.UpdateContext.PromptColor, Mode=OneWay}"
                 FontSize="15"
                 HorizontalAlignment="Left"
@@ -105,7 +105,7 @@
                 NavigateUri="https://uex8no0g44.feishu.cn/docx/SBXZdiKNvoXeSrxgfpccuIvVnAe#KSvDdP00EoNnmox0Lkccs9fenMf"
                 ToolTip="https://uex8no0g44.feishu.cn/docx/SBXZdiKNvoXeSrxgfpccuIvVnAe#KSvDdP00EoNnmox0Lkccs9fenMf" />
         </Grid>
-        
+
         <Grid Margin="10,10,0,0">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="130" />
@@ -127,9 +127,9 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock 
-                Margin="0,0,0,2" 
-                Text="{svs:Localization Language}" 
+            <TextBlock
+                Margin="0,0,0,2"
+                Text="{svs:Localization Language}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -149,7 +149,7 @@
                 </ComboBox.ItemTemplate>
                 <b:Interaction.Triggers>
                     <b:EventTrigger EventName="SelectionChanged">
-                        <b:InvokeCommandAction 
+                        <b:InvokeCommandAction
                         Command="{Binding ViewModel.ChangeLanguageCommand}"
                         />
                     </b:EventTrigger>
@@ -164,9 +164,9 @@
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
 
-            <TextBlock 
-                Margin="0,0,0,2" 
-                Text="{svs:Localization ClosingBehavior}" 
+            <TextBlock
+                Margin="0,0,0,2"
+                Text="{svs:Localization ClosingBehavior}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"
@@ -200,10 +200,10 @@
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            
-            <TextBlock 
-                Margin="0,0,0,2" 
-                Text="{svs:Localization Theme}" 
+
+            <TextBlock
+                Margin="0,0,0,2"
+                Text="{svs:Localization Theme}"
                 FontSize="15"
                 FontWeight="Bold"
                 HorizontalAlignment="Left"

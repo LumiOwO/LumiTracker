@@ -27,14 +27,13 @@ class CardFlowLogic:
     QUEUE_TIME_RANGE = 8.0
 
     def __init__(self, engine, need_dump=True, respect_board_guard=True):
-        self.fm = engine
-        self.ctx = engine
+        self.machine = engine
         self.need_dump = need_dump
         self.respect_board_guard = respect_board_guard
         self.Reset()
 
     def Reset(self):
-        self.filter = StreamFilter(ctx=self.ctx, null_val=0, **CARD_FLOW_PROFILE)
+        self.filter = StreamFilter(ctx=self.machine, null_val=0, **CARD_FLOW_PROFILE)
         self.card_recorder = {}
         self._best_slots = {}
         self._active_info = None
@@ -56,10 +55,10 @@ class CardFlowLogic:
 
     def Observe(self, obs):
         now = obs.t
-        if (self.need_dump and self.fm.round > 1
-                and not (self.fm.my_card_back_ready and self.fm.op_card_back_ready)
+        if (self.need_dump and self.machine.round > 1
+                and not (self.machine.my_card_back_ready and self.machine.op_card_back_ready)
                 and not self.invalid_card_back_notified):
-            self.ctx.LogError(info="[CardFlow] Deck observation has no calibrated card back")
+            self.machine.LogError(info="[CardFlow] Deck observation has no calibrated card back")
             self.invalid_card_back_notified = True
         self.deck_dst_size = (obs.deck_dst_w, 0) if obs.deck_dst_w else None
         self._backs_distinguishable = obs.backs_distinguishable
@@ -104,7 +103,7 @@ class CardFlowLogic:
         distances = []
         for votes, (card, dist, _) in zip(recorder, obs.center_slots):
             if card >= 0:
-                weight = max(1.0, (self.ctx.cfg.threshold - dist) / self.ctx.cfg.threshold * 3.0)
+                weight = max(1.0, (self.machine.cfg.threshold - dist) / self.machine.cfg.threshold * 3.0)
                 votes.append((now, card, weight, dist))
                 distances.append(dist)
         recognized = count if distances else 0
@@ -128,13 +127,13 @@ class CardFlowLogic:
                 info.snapshot_id = best[1]
         if info is not None and count == 0 and info.t_disappear is None:
             info.t_disappear = now
-        signal = self.filter.Filter(recognized, dist=median(distances) if distances else self.ctx.cfg.threshold)
+        signal = self.filter.Filter(recognized, dist=median(distances) if distances else self.machine.cfg.threshold)
         if signal > 0:
             self.signaled_num_cards = signal
             cards, valid = self.GetRecordedCards(signal)
             info = self.SignalInfo(signal, now, now, cards, valid)
             info.t_onset = min((v[0] for votes in self.card_recorder[signal] for v in votes), default=now)
-            info.observed_turn = self.fm.turn
+            info.observed_turn = self.machine.turn
             info.snapshot_id = self._best_slots.get(signal, (0, None))[1]
             self._active_info = info
         if self.signaled_num_cards and self.filter.PrevSignalHasLeft():
@@ -151,7 +150,7 @@ class CardFlowLogic:
 
     def _DumpEventType(self, event_type, info):
         if event_type != EGameEvent.Invalid:
-            self.ctx.EmitEvent(event_type, cards=info.cards,
+            self.machine.EmitEvent(event_type, cards=info.cards,
                                **({"reason": "effect"} if event_type == EGameEvent.MyDiscard else {}))
 
     class SignalInfo:
@@ -168,7 +167,6 @@ class CardFlowLogic:
             self.max_my_flip = self.max_op_flip = self.max_down_glide = 0.0
             self.probe_frames = 0
             self.occluded = False
-            self.last_probe_t = None
 
     def _CanConfirmCountFromGeometry(self, num_cards, now):
         if (num_cards == 0 or self.signaled_num_cards != 0
@@ -214,7 +212,7 @@ class CardFlowLogic:
     def _DumpDetected(self, info):
         if info.num_cards == 0:
             return True
-        now = self.ctx.clock.PerfCounter()
+        now = self.machine.clock.PerfCounter()
         disappear = info.t_disappear if info.t_disappear is not None else info.t_end
         flip = max(info.max_my_flip, info.max_op_flip) >= FLIP_THRESHOLD
         deadline = disappear + (0.90 if flip else 0.45)
@@ -228,7 +226,7 @@ class CardFlowLogic:
             and (b.direction == "enter" or (b.direction == "unknown" and flip))
             and disappear <= b.t_start <= deadline), None)
         event_type = EGameEvent.Invalid
-        if (pre_exit is not None and info.max_my_flip < FLIP_THRESHOLD and self.fm.my_card_back_ready
+        if (pre_exit is not None and info.max_my_flip < FLIP_THRESHOLD and self.machine.my_card_back_ready
                 and (pre_exit.t_end < info.t_begin or now - disappear >= 0.15)):
             pre_exit.consumed = True
             if info.num_cards >= 2:
@@ -256,15 +254,15 @@ class CardFlowLogic:
                 elif info.max_op_flip >= info.max_my_flip + 0.08:
                     event_type = EGameEvent.OpCreateDeck
         elif info.max_down_glide >= 0.55:
-            if self.fm.my_card_back_ready:
+            if self.machine.my_card_back_ready:
                 event_type = EGameEvent.MyCreateHand
             elif not self.invalid_card_back_notified:
-                self.ctx.LogDebug(info="card_back_uncalibrated_skip")
+                self.machine.LogDebug(info="card_back_uncalibrated_skip")
                 self.invalid_card_back_notified = True
-        elif self.fm.my_card_back_ready and info.probe_frames >= 2 and info.observed_turn == ETurn.My and not info.occluded:
+        elif self.machine.my_card_back_ready and info.probe_frames >= 2 and info.observed_turn == ETurn.My and not info.occluded:
             event_type = EGameEvent.MyDiscard
         if event_type == EGameEvent.Invalid:
-            self.ctx.LogDebug(info="card_flow_unresolved", cards=info.cards)
+            self.machine.LogDebug(info="card_flow_unresolved", cards=info.cards)
         self._DumpEventType(event_type, info)
         return True
 
@@ -284,7 +282,7 @@ class CardFlowLogic:
                 hits[card_id] += 1
                 best_dists[card_id] = min(best_dists.get(card_id, dist), dist)
             card = max(weights, key=weights.get) if weights else -1
-            if card >= 0 and hits[card] == 1 and best_dists[card] > self.ctx.cfg.strict_threshold:
+            if card >= 0 and hits[card] == 1 and best_dists[card] > self.machine.cfg.strict_threshold:
                 card = -1
             if card == -1:
                 valid = False

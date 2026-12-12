@@ -2,12 +2,10 @@ using LumiTracker.Core.Protocol;
 using LumiTracker.Config;
 
 using Microsoft.Extensions.Logging;
-using Newtonsoft.Json;
 using System.Collections.Concurrent;
 using System.Net;
 using System.IO;
 using System.Net.Sockets;
-using System.Text;
 using LumiTracker.OB.ViewModels.Pages;
 using Newtonsoft.Json.Linq;
 
@@ -15,12 +13,12 @@ namespace LumiTracker.OB.Services
 {
     public class OBClient
     {
-        public OBGameWatcherProxy? Proxy      { get; set; } = null;
-        public TcpClient?          Tcp        { get; set; } = null;
-        public NetworkStream?      Stream     { get; set; } = null;
-        public IDisposable?        ScopeGuard { get; set; } = null;
-        public ScopeState          Scope      { get; set; } = new ();
-        public ClientInfo?         Info       { get; set; } = null;
+        public OBGameWatcherProxy? Proxy { get; set; } = null;
+        public TcpClient? Tcp { get; set; } = null;
+        public NetworkStream? Stream { get; set; } = null;
+        public IDisposable? ScopeGuard { get; set; } = null;
+        public ScopeState Scope { get; set; } = new();
+        public ClientInfo? Info { get; set; } = null;
 
         public void Close()
         {
@@ -53,7 +51,7 @@ namespace LumiTracker.OB.Services
     public class OBServerService
     {
         private readonly object _clientLock = new object();
-        private readonly ConcurrentDictionary<Guid, OBClient> _connectedClients = new ();
+        private readonly ConcurrentDictionary<Guid, OBClient> _connectedClients = new();
         private TcpListener? _listener = null;
         private StartViewModel? ViewModel = null;
 
@@ -106,7 +104,7 @@ namespace LumiTracker.OB.Services
             try
             {
                 lock (_clientLock)
-                { 
+                {
                     foreach (var client in _connectedClients.Values)
                     {
                         client.Proxy?.CompleteExports();
@@ -189,13 +187,13 @@ namespace LumiTracker.OB.Services
                 // Begin log scope
                 if (client.Scope.Guid == Guid.Empty)
                 {
-                    client.Scope.Guid  = clientId;
-                    client.Scope.Name  = guidStr.Substring(0, 4);
+                    client.Scope.Guid = clientId;
+                    client.Scope.Name = guidStr.Substring(0, 4);
                     client.Scope.Color = LogHelper.GetAnsiColorFromGuid(clientId);
                 }
                 client.ScopeGuard = Configuration.Logger.BeginScope(client.Scope);
-                client.Tcp        = tcp;
-                client.Stream     = stream;
+                client.Tcp = tcp;
+                client.Stream = stream;
 
                 // Process client info
                 string dataPath = Path.Combine(Configuration.OBWorkingDir, guidStr);

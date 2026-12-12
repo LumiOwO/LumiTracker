@@ -91,7 +91,7 @@ class GameOverSensor(BannerControlSensor):
     def DetectGameResult(self):
         buffer = self.Crop(self.crop_box)
         gray = cv2.cvtColor(buffer, cv2.COLOR_BGRA2GRAY)
-        bounds, binary = self.MainContentBounds(gray, ctx=self.ctx, return_binary=True)
+        bounds, binary = self.MainContentBounds(gray, return_binary=True)
         if bounds is None:
             return EGameResult.Null, 100
         start, end = bounds
@@ -106,16 +106,7 @@ class GameOverSensor(BannerControlSensor):
         return EGameResult.Null, distance
 
     @staticmethod
-    def CropMainContent(buffer, ctx=None):
-        gray = cv2.cvtColor(buffer, cv2.COLOR_BGRA2GRAY)
-        bounds = GameOverSensor.MainContentBounds(gray, ctx=ctx)
-        if bounds is None:
-            return None, False
-        start, end = bounds
-        return buffer[start:end, :], True
-
-    @staticmethod
-    def MainContentBounds(gray, ctx=None, return_binary=False):
+    def MainContentBounds(gray, return_binary=False):
         # Apply thresholding to create a binary image
         _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
 

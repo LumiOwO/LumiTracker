@@ -1,4 +1,4 @@
-﻿using System.Windows.Documents;
+using System.Windows.Documents;
 using System.Text.RegularExpressions;
 using System.Windows.Media;
 using LumiTracker.Config;
@@ -6,18 +6,18 @@ using Wpf.Ui.Controls;
 
 public class MarkdownParser
 {
-    private static readonly Regex HeaderRegex     
+    private static readonly Regex HeaderRegex
         = new Regex(@"^(#+)\s*(.*)$", RegexOptions.Compiled);
-    private static readonly Regex BoldRegex       
+    private static readonly Regex BoldRegex
         = new Regex(@"(\*\*)([^*]+)(\*\*)", RegexOptions.Compiled);
-    private static readonly Regex ItalicRegex     
+    private static readonly Regex ItalicRegex
         = new Regex(@"(\*)([^*]+)(\*)", RegexOptions.Compiled);
-    private static readonly Regex ColorRegex      
+    private static readonly Regex ColorRegex
         = new Regex(@"\$\{\\color\{(?<color>#[0-9a-fA-F]{6})\}\{\\textbf\{(?<text>.*?)\}\}\}\$", RegexOptions.Compiled);
     private static readonly Regex HyperlinkRegex
         = new Regex(@"\[(?<text>[^]]+)\]\((?<url>[^)]+)\)", RegexOptions.Compiled);
 
-    private static readonly double TextFontSize   = 16;
+    private static readonly double TextFontSize = 16;
     private static readonly double HeaderFontSize = 18;
 
     public static void ParseMarkdown(FlowDocument document, string markdown)
@@ -30,7 +30,7 @@ public class MarkdownParser
         document.FontSize = TextFontSize;
 
         // Remove all '\r' characters
-        markdown  = markdown.Replace("\r", string.Empty);
+        markdown = markdown.Replace("\r", string.Empty);
         var lines = markdown.Split('\n');
 
         bool newline = false;
@@ -61,12 +61,11 @@ public class MarkdownParser
             if (headerMatch.Success)
             {
                 // Add header
-                int headerLevel = headerMatch.Groups[1].Value.Length;
                 string headerText = headerMatch.Groups[2].Value;
-                paragraph.Inlines.Add(new Run(headerText) 
-                { 
+                paragraph.Inlines.Add(new Run(headerText)
+                {
                     FontWeight = FontWeights.Bold,
-                    FontSize   = HeaderFontSize,
+                    FontSize = HeaderFontSize,
                 });
 
                 // Add some space before header if not at the beginning of the document
@@ -81,7 +80,7 @@ public class MarkdownParser
             {
                 // Determine indentation level
                 var leadingSpaces = line.TakeWhile(c => c == ' ').Count();
-                var listItemText  = line.TrimStart('-', ' ').Trim();
+                var listItemText = line.TrimStart('-', ' ').Trim();
 
                 // Create list item and apply padding based on indentation level
                 paragraph.Inlines.Add(ProcessMarkdownText(listItemText));
@@ -142,8 +141,8 @@ public class MarkdownParser
             {
                 var hyperlink = new HyperlinkButton
                 {
-                    Content = new TextBlock 
-                    { 
+                    Content = new TextBlock
+                    {
                         Text = match.Groups["text"].Value,
                         FontSize = TextFontSize,
                         FontWeight = FontWeights.Bold,

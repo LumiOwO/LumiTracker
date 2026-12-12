@@ -35,10 +35,10 @@ namespace LumiTracker.ViewModels.Windows
     public partial class CanvasWindowViewModel : ObservableObject
     {
         [ObservableProperty]
-        private LocalizationTextItem _canvasWindowTitle = new ();
+        private LocalizationTextItem _canvasWindowTitle = new();
 
         [ObservableProperty]
-        private ObservableCollection<OverlayElement> _elements = new ();
+        private ObservableCollection<OverlayElement> _elements = new();
 
         private int Width { get; set; } = 0;
 
@@ -66,23 +66,10 @@ namespace LumiTracker.ViewModels.Windows
                     Application.Current?.Dispatcher.InvokeAsync(() => OnActiveIndices(my, op));
                 }
             };
-
-            // Debug: display task region on client rect
-            // for (int i = 0; i < 6; i++)
-            // {
-            //     AddElement(new OverlayElement($"char{i}")
-            //     {
-            //        Background = Brushes.Magenta,
-            //        Opacity = 0.2,
-            //        RegionType = ERegionType.CharInGame,
-            //        CharacterIndex = i
-            //     });
-            // }
         }
 
         private void OnActiveIndices(int my_index, int op_index)
         {
-            // Debug
             for (int i = 0; i < 6; i++)
             {
                 var element = GetElement($"char{i}");
@@ -121,14 +108,13 @@ namespace LumiTracker.ViewModels.Windows
         {
             if (!RegionUtils.Loaded) return;
 
-            Width    = client_width; 
-            Height   = client_height; 
+            Width = client_width;
+            Height = client_height;
             DpiScale = dpiScale;
 
             var ratioType = RegionUtils.GetRatioType(client_width, client_height);
             RatioType = ratioType;
 
-            float dpiScaleInv = 1.0f / dpiScale;
             foreach (var element in Elements)
             {
                 element.Position = ComputeRegionRect(element);
@@ -139,7 +125,7 @@ namespace LumiTracker.ViewModels.Windows
         {
             return element.RegionType switch
             {
-                ERegionType.CharVS     => ComputeRegionRectCharVS(element),
+                ERegionType.CharVS => ComputeRegionRectCharVS(element),
                 ERegionType.CharInGame => ComputeRegionRectCharInGame(element),
                 ERegionType.CharBorder => ComputeRegionRectCharBorder(element),
                 // Some regions are anchored by other detections (e.g., FlowAnchor, CharBorder, CharMargin)
@@ -152,12 +138,12 @@ namespace LumiTracker.ViewModels.Windows
         {
             var box = RegionUtils.Get(RatioType, ERegionType.CharVS);
             float dpiScaleInv = 1.0f / DpiScale;
-            double left   = Math.Round(Width  * box.x) * dpiScaleInv;
-            double top    = Math.Round(Height * box.y) * dpiScaleInv;
-            double width  = Math.Round(Width  * box.z) * dpiScaleInv;
+            double left = Math.Round(Width * box.x) * dpiScaleInv;
+            double top = Math.Round(Height * box.y) * dpiScaleInv;
+            double width = Math.Round(Width * box.z) * dpiScaleInv;
             double height = Math.Round(Height * box.w) * dpiScaleInv;
             box = RegionUtils.Get(RatioType, ERegionType.CharMargin);
-            double margin = Math.Round(Width  * box.x) * dpiScaleInv;
+            double margin = Math.Round(Width * box.x) * dpiScaleInv;
 
             double offset;
             if (element.CharacterIndex < 3)
@@ -178,12 +164,12 @@ namespace LumiTracker.ViewModels.Windows
         {
             var box = RegionUtils.Get(RatioType, ERegionType.CharInGame);
             float dpiScaleInv = 1.0f / DpiScale;
-            double left   = Math.Round(Width  * box.x) * dpiScaleInv;
-            double top    = Math.Round(Height * box.y) * dpiScaleInv;
-            double width  = Math.Round(Width  * box.z) * dpiScaleInv;
+            double left = Math.Round(Width * box.x) * dpiScaleInv;
+            double top = Math.Round(Height * box.y) * dpiScaleInv;
+            double width = Math.Round(Width * box.z) * dpiScaleInv;
             double height = Math.Round(Height * box.w) * dpiScaleInv;
             box = RegionUtils.Get(RatioType, ERegionType.CharMargin);
-            double margin = Math.Round(Width  * box.y) * dpiScaleInv;
+            double margin = Math.Round(Width * box.y) * dpiScaleInv;
             double deltaY = Math.Round(Height * box.z) * dpiScaleInv;
 
             double offsetX = (element.CharacterIndex % 3) * (width + margin);
@@ -205,8 +191,8 @@ namespace LumiTracker.ViewModels.Windows
         {
             Rect rect = ComputeRegionRectCharInGame(element);
             var box = RegionUtils.Get(RatioType, ERegionType.CharBorder);
-            double left   = Math.Round(rect.Width  * (1.0f - box.x) * 0.5);
-            double width  = Math.Round(rect.Width  * box.x);
+            double left = Math.Round(rect.Width * (1.0f - box.x) * 0.5);
+            double width = Math.Round(rect.Width * box.x);
             double height = Math.Round(rect.Height * box.y);
             return new Rect(rect.Left + left, rect.Top, width, height);
         }
@@ -216,9 +202,9 @@ namespace LumiTracker.ViewModels.Windows
             // default: (left, top, width, height)
             var box = RegionUtils.Get(RatioType, element.RegionType);
             float dpiScaleInv = 1.0f / DpiScale;
-            double left   = Math.Round(Width  * box.x) * dpiScaleInv;
-            double top    = Math.Round(Height * box.y) * dpiScaleInv;
-            double width  = Math.Round(Width  * box.z) * dpiScaleInv;
+            double left = Math.Round(Width * box.x) * dpiScaleInv;
+            double top = Math.Round(Height * box.y) * dpiScaleInv;
+            double width = Math.Round(Width * box.z) * dpiScaleInv;
             double height = Math.Round(Height * box.w) * dpiScaleInv;
 
             return new Rect(left, top, width, height);

@@ -440,7 +440,6 @@ input[type="checkbox"]:disabled { opacity: .4; cursor: default; }
 .offline .dot-ind { animation: pulse 1.2s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
 #batchSelect { width: auto; min-width: 96px; max-width: 260px; padding: 2px 10px; font-size: 0.86rem; white-space: nowrap; }
-#metaCardsPath { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pill {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 6px; border-radius: 5px; font-size: 0.76rem; font-weight: 600; line-height: 1.25;

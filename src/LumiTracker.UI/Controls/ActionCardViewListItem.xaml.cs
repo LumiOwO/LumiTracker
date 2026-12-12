@@ -1,4 +1,4 @@
-﻿using LumiTracker.Models;
+using LumiTracker.Models;
 using System.Windows.Controls;
 using System.Windows.Media.Animation;
 using System.ComponentModel;
@@ -7,7 +7,7 @@ using System.Windows.Threading;
 namespace LumiTracker.Controls
 {
     /// <summary>
-    /// Interaction logic for PlayedCardsTabItem.xaml
+    /// Interaction logic for ActionCardViewListItem.xaml
     /// </summary>
     public partial class ActionCardViewListItem : UserControl
     {

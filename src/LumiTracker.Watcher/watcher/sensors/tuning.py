@@ -17,10 +17,8 @@ class TuningDiceSensor(VisualSensor):
         self.tuning_ring = deque(maxlen=36)
         self.observer_ring = deque(maxlen=36)
         self.frozen_previews = []
-        self.pre_dice_lab = None
-        self.pre_dice_count = -1
-        self._preview_valid_after = float("-inf")
-        self._last_sample_t = float("-inf")
+        self.ClearDiceBaseline()
+        self.InvalidatePreviewBefore(float("-inf"))
 
     def OnResize(self, client_width, client_height, ratio_type):
         self.Reset()
@@ -45,7 +43,14 @@ class TuningDiceSensor(VisualSensor):
                 return result.card_id
         return -1
 
-    def _Badge(self, frame):
+    def ClearDiceBaseline(self):
+        self.pre_dice_lab = None
+        self.pre_dice_count = -1
+
+    def InvalidatePreviewBefore(self, t):
+        self._preview_valid_after = self._last_sample_t = t
+
+    def _Badge(self):
         return cv2.cvtColor(self.Crop(self.badge_box), cv2.COLOR_BGR2GRAY)
 
     def Sense(self, frame, t, directive, obs):
@@ -60,7 +65,7 @@ class TuningDiceSensor(VisualSensor):
             self.frozen_previews = list(self.tuning_ring)
         if directive.eval_dice_change_token is not None:
             lab = self._DiceLab()
-            obs.post_dice_count = ReadDiceCount(self._Badge(frame), self.ctx.db.templates)
+            obs.post_dice_count = ReadDiceCount(self._Badge(), self.ctx.db.templates)
             obs.pre_dice_count = self.pre_dice_count
             obs.has_pre_dice = self.pre_dice_lab is not None
             obs.dice_visible = bool(obs.post_dice_count >= 0 or np.std(lab[:, :, 0]) >= 12.0)
@@ -78,7 +83,7 @@ class TuningDiceSensor(VisualSensor):
             preview = None if directive.need_observer_dice_ring else cv2.resize(self.Crop(self.preview_box), (96, 144),
                                                                  interpolation=cv2.INTER_LINEAR)[:, :, :3]
             ring = self.observer_ring if directive.need_observer_dice_ring else self.tuning_ring
-            ring.append((obs.t, preview, self._DiceLab(), self._Badge(frame)))
+            ring.append((obs.t, preview, self._DiceLab(), self._Badge()))
             self._last_sample_t = obs.t
 
     def ResolveTuningPreview(self, valid_after, enter_t, lookback_s=1.80):

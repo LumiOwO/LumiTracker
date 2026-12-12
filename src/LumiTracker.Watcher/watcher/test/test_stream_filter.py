@@ -220,14 +220,13 @@ class StreamFilterTests(unittest.TestCase):
         self.assertAlmostEqual(filter._records[8].weighted_time, 0.3)
         self.assertEqual(feed(filter, clock, 0.5, 8), 8)
 
-    def TestLegacyFrameArgumentsMapAndExplicitTimesTakePrecedence(self):
+    def TestExplicitTimesAndFastProfile(self):
         clock = VirtualClock()
         ctx = SimpleNamespace(clock=clock, cfg=SimpleNamespace(strict_threshold=19))
-        filter = StreamFilter(-1, 40, 15, 10, 10, ctx)
+        filter = StreamFilter(-1, ctx=ctx, window_time=.8, confirm_time=.3, leave_time=.2, min_frames=10)
         self.assertEqual((filter.window_time, filter.confirm_time, filter.leave_time, filter.min_frames),
                          (0.8, 0.3, 0.2, 10))
-        filter = StreamFilter(-1, window_size=40, valid_count=15, cooldown=10, window_min_count=10,
-                              ctx=ctx, **FAST_PROFILE)
+        filter = StreamFilter(-1, ctx=ctx, **FAST_PROFILE)
         self.assertEqual((filter.window_time, filter.confirm_time, filter.leave_time, filter.min_frames),
                          (0.4, 0.10, 0.15, 2))
 

@@ -1,0 +1,40 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = crlf
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.cs]
+dotnet_diagnostic.RS0030.severity = error
+csharp_new_line_before_open_brace = all
+csharp_new_line_before_else = true
+csharp_new_line_before_catch = true
+csharp_new_line_before_finally = true
+csharp_indent_braces = false
+csharp_indent_block_contents = true
+csharp_indent_case_contents = true
+csharp_indent_switch_labels = true
+csharp_space_after_keywords_in_control_flow_statements = true
+csharp_space_around_binary_operators = before_and_after
+csharp_space_after_comma = true
+csharp_space_before_comma = false
+csharp_space_after_semicolon_in_for_statement = true
+csharp_space_before_semicolon_in_for_statement = false
+csharp_preserve_single_line_blocks = true
+csharp_preserve_single_line_statements = true
+
+[{src/LumiTracker.Config/Enums.gen.cs,src/LumiTracker.Config/Lang.Designer.cs}]
+generated_code = true
+
+[*.{json,xml,xaml,csproj,props,pubxml,yml,yaml,html,css,js}]
+indent_size = 4
+
+[*.md]
+trim_trailing_whitespace = true
+
+[assets/database/db.json]
+insert_final_newline = false

@@ -1,10 +1,13 @@
 # update-cards-db Specification
 
 ## Purpose
-TBD - created by syncing change cards-update-tools. Update Purpose after sync.
+Validate reviewed card batches and preserve sequential IDs, share-code mappings, and image associations during updates.
+
+The unified `cicd/card_studio/` CLI (`fetch`, `dry-run`, `apply`, `build-db`, `run-local`) supersedes `fetch_cards_data.py` and `update_cards_db.py`. Automated suites in `cicd/tests/` check the data invariants below. Legacy CSV examples describe the original fixtures.
+
 ## Requirements
 ### Requirement: Read and Validate Manually Fixed CSVs
-The system SHALL provide a Python script (`update_cards_db.py`) that reads the manually corrected `actions.csv`, `characters.csv`, and `tokens.csv` files, as well as the local `./cards/generated/share_code.csv`. It SHALL perform validation to ensure required fields (like `share_id` or `type`) are present. If invalid data is found, it SHALL print an error, tell the user to fix it, and early return. It SHALL skip processing `tokens.csv` if it is empty (only contains headers).
+The system SHALL provide a validation and application workflow (`dry-run` and `apply`) that reads the manually corrected `actions.csv`, `characters.csv`, and `tokens.csv` files, as well as the local `./cards/generated/share_code.csv`. It SHALL perform validation to ensure required fields (like `share_id` or `type`) are present. If invalid data is found, it SHALL print an error, tell the user to fix it, and early return. It SHALL skip processing `tokens.csv` if it is empty (only contains headers).
 
 #### Scenario: Executing the update script
 - **WHEN** the update script is executed for a specific version

@@ -479,21 +479,6 @@ function renderStage2() {
     }
 }
 
-function renderShareDiag(analysis, container) {
-    if (!analysis) { container.innerHTML = ""; return; }
-    let html = "";
-    for (const e of (analysis.errors || [])) html += `<div class="alert err">${esc(e)}</div>`;
-    for (const w of (analysis.warnings || [])) html += `<div class="alert warn">${esc(w)}</div>`;
-    if ((analysis.gaps || []).length) {
-        html += `<div class="alert warn"><strong>发现断号：</strong> `
-            + analysis.gaps.map(sid => `<button class="xs warn" onclick="insertPlaceholder(${sid})">+ 补 Unknown${sid}</button>`).join(" ")
-            + `</div>`;
-    }
-    if (!html) {
-        html = `<div class="alert ok">解码通过：角色 [${(analysis.new_char_sids||[]).join(",")}] · 行动 [${(analysis.new_action_sids||[]).join(",")}]</div>`;
-    }
-    container.innerHTML = html;
-}
 
 window.selectItem = function(kind, index) {
     state.s2Mode = "detail";
@@ -1287,9 +1272,9 @@ function renderManualPatchForm() {
         d.newValue = String(card[d.field] ?? "");
     }
     const elemOpts = d.kind === "character"
-        ? (state.meta?.character_element_options || DEFAULT_CHAR_ELEMENT_OPTIONS)
-        : (state.meta?.element_options || DEFAULT_COST_ELEMENT_OPTIONS);
-    const typeOpts = state.meta?.type_options || DEFAULT_ACTION_TYPE_OPTIONS;
+        ? (state.meta?.character_element_options || CHARACTER_ELEMENTS)
+        : (state.meta?.element_options || Object.keys(ELEMENT_LABELS));
+    const typeOpts = state.meta?.type_options || Object.keys(TYPE_LABELS);
     const fields = MANUAL_PATCH_FIELDS[d.kind] || MANUAL_PATCH_FIELDS.action;
     const useCostElem = d.kind !== "character" && d.mode === "cost_elem";
 

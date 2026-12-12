@@ -494,12 +494,6 @@ const CRED_FIELDS = [
 function credSourceLabel(source) {
     return CRED_SOURCE_LABELS[source] || "未配置";
 }
-function openSettingsPopover(e) {
-    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
-    $("settingsPopover").classList.remove("hidden");
-    $("btnSettings").setAttribute("aria-expanded", "true");
-    renderCredentialsSettings();
-}
 function renderCredentialVerifyLines() {
     const res = state.credVerify;
     const mapping = [
@@ -1054,9 +1048,6 @@ function isDomainBusy(domain) {
     return false;
 }
 
-function isJobBusy() {
-    return Boolean(state.activeJobs.size > 0 || state.activeJob || state.stage3Busy || state.stage1Busy || state.busyDomains.size > 0);
-}
 
 function startJobPolling(jobId, onDone, onError = null, opts = {}) {
     const domain = opts.domain || "cards_write";

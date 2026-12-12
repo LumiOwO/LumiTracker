@@ -1,4 +1,3 @@
-using LumiTracker.Config;
 using Newtonsoft.Json;
 using System.Globalization;
 

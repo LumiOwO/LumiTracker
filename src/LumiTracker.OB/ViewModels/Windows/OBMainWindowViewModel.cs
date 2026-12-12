@@ -1,4 +1,4 @@
-﻿using System.Collections.ObjectModel;
+using System.Collections.ObjectModel;
 using Wpf.Ui.Controls;
 
 using LumiTracker.Config;
@@ -13,7 +13,7 @@ namespace LumiTracker.OB.ViewModels.Windows
     public partial class MainWindowViewModel : ObservableObject
     {
         [ObservableProperty]
-        private LocalizationTextItem _appTitle = new ();
+        private LocalizationTextItem _appTitle = new();
 
         [ObservableProperty]
         private ObservableCollection<object>? _menuItems;
@@ -70,7 +70,7 @@ namespace LumiTracker.OB.ViewModels.Windows
             itemNameBinding = LocalizationExtension.Create("Duel");
             DuelViewItem.SetBinding(NavigationViewItem.ContentProperty, itemNameBinding);
 
-            MenuItems = new () { StartViewItem, DuelViewItem };
+            MenuItems = new() { StartViewItem, DuelViewItem };
 
             SettingsViewItem = new NavigationViewItem()
             {
@@ -80,7 +80,7 @@ namespace LumiTracker.OB.ViewModels.Windows
             itemNameBinding = LocalizationExtension.Create("Settings");
             SettingsViewItem.SetBinding(NavigationViewItem.ContentProperty, itemNameBinding);
 
-            FooterMenuItems = new () { SettingsViewItem };
+            FooterMenuItems = new() { SettingsViewItem };
 
             HomeTrayMenuItem = new MenuItem
             {

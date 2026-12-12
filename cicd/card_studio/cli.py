@@ -3,6 +3,7 @@
 import argparse
 import json
 import shutil
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -226,7 +227,11 @@ def cmd_build_db(args):
         cmd.append("--images")
     if args.allow_shared_write:
         cmd.append("--allow-shared-write")
-    proc = subprocess.run(cmd, capture_output=args.json, text=True, encoding="utf-8", errors="replace")
+    if args.font_path:
+        cmd.extend(["--font-path", str(args.font_path)])
+    env = os.environ.copy()
+    env.setdefault("LUMITRACKER_TOOLING_PYTHON", sys.executable)
+    proc = subprocess.run(cmd, env=env, capture_output=args.json, text=True, encoding="utf-8", errors="replace")
     payload = {
         "ok": proc.returncode == 0,
         "returncode": proc.returncode,
@@ -628,6 +633,7 @@ def build_parser():
     p_db.add_argument("--repo-root", type=Path, default=REPO_ROOT)
     p_db.add_argument("--images", action="store_true")
     p_db.add_argument("--allow-shared-write", action="store_true")
+    p_db.add_argument("--font-path", type=Path)
     p_db.add_argument("--json", action="store_true")
     p_db.set_defaults(func=cmd_build_db)
 

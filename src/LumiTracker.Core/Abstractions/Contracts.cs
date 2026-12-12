@@ -27,11 +27,6 @@ namespace LumiTracker.Core.Abstractions
         event Action? TrackingIncompleteDetected;
     }
 
-    public interface IInitialDeckSender
-    {
-        void SendInitialDeck(GameEventMessage message);
-    }
-
     public interface IDeckSummaryProvider
     {
         DeckSummarySnapshot GetSnapshot();
@@ -87,6 +82,4 @@ namespace LumiTracker.Core.Abstractions
         }
     }
 
-    public sealed record CapturedFrameInfo(long FrameIndex, long TimestampMs, int Width, int Height, string? FileName = null);
-    public sealed record CaptureRequest(long WindowHandle, string ClientType, string CaptureType);
 }

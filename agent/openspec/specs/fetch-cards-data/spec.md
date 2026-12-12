@@ -1,10 +1,13 @@
 # fetch-cards-data Specification
 
 ## Purpose
-TBD - created by syncing change cards-update-tools. Update Purpose after sync.
+Identify new cards and prepare source data and images for review without changing assigned card IDs.
+
+The unified `cicd/card_studio/` CLI (`fetch`, `dry-run`, `apply`, `build-db`, `run-local`) supersedes `fetch_cards_data.py` and `update_cards_db.py`. Automated suites in `cicd/tests/` check the data invariants below. Legacy CSV examples describe the original fixtures.
+
 ## Requirements
 ### Requirement: Diff API Against Local Database
-The system SHALL provide a Python script (`fetch_cards_data.py`) that queries the bulk endpoint `https://gi.yatta.moe/api/v2/chs/gcg`. It SHALL read the local `cards/generated/` CSV files to extract existing card names, and identify any cards from the API not present in the local database.
+The system SHALL provide a `fetch` command that queries the bulk endpoint `https://gi.yatta.moe/api/v2/chs/gcg`. It SHALL read the local `cards/generated/` CSV files to extract existing card names, and identify any cards from the API not present in the local database.
 
 #### Scenario: Script execution
 - **WHEN** the script is executed

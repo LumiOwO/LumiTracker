@@ -379,7 +379,7 @@ live data/release action is authorized by this checklist.
   - Add Stage 2 `+ 手动添加变动` in `旧卡属性变动核对` (searchable `actions`/`characters`/`tokens`, simultaneous `element + cost` or arbitrary field edit, undoable row-end `✕` delete for manual rows only) and render enriched OBC reference descriptions in Stage 2's bottom reference card.
 - [x] Update Python & JS tests, run all four Python suites (`cicd/tests` 74 passed, `test_card_scripts.py` 17 passed, `test_database_builder.py` 6 passed, `test_m5_config_events.py` 7 passed) + `git diff --check`, run built-in browser QA at 1440x900 on `develop` (0 console errors, 0 outer scrollbars, 200 OK on `stage3_local.js` & `stage3_release.js`, 0 `stage4.js` requests, live manual patch add/delete & enriched OBC reference verified), then sync tool changes to `sandbox-v7.1` and verify end-to-end: 74/74 `cicd/tests` PASS, live enrichment 28/30 OBC candidates, rollback + full re-apply (+4 new tokens `藏品`/`月笼协奏`/`诳言之核`/`浮彩`, 14 old-card text patches, single-file `cards/obc_triage.json` with 23 ignored & 4 deferred & zero `cards/deferred_variants/`, post-cleanup 0 OBC candidates & 0 Yatta diffs), DB rebuild PASS, Release x64 MSBuild PASS, App/OB `--smoke-resources` PASS, and `run_pipeline.py --suite fast` 162/162 PASS (`PASS=149, XFAIL=8, OBSERVED=5`).
 
-## Astra Round-1 Code Review Hardening (24 Accepted / Partial-Accepted Items)
+## Round-1 Code Review Hardening (24 Accepted / Partial-Accepted Items)
 
 - [x] Sync OpenSpec (`design.md`, `spec.md`, `tasks.md`) for accepted/partial-accepted Round-1 findings (keeping `[B-21]` live `--execute` resume deferred per `agent/release.md`).
 - [x] Backend core & sources (`batch.py`, `share_code.py`, `apply.py`, `sources/http_utils.py`, `sources/token_enrich.py`, `cli.py`, `web/server.py`, `cicd/release/publish.py`):
@@ -396,7 +396,7 @@ live data/release action is authorized by this checklist.
   - `[B-08]` & `[B-09]` & `[B-11]` Guard async Stage 2 responses by batch identity + field-scoped merge; unify Stage 1/Stage 3 job mutual exclusion (including packaging); persist canonical empty `share_codes` on clear & undo.
 - [x] Add regression tests across `cicd/tests/`, `test_card_scripts.py`, and `card_studio_ui_checks.js`, and run full automated test suites (keeping all new edits unstaged per maintainer request).
 
-## Astra Round-2 Dual-Window Hardening (12 Accepted / Partial-Accepted Items)
+## Round-2 Dual-Window Hardening (12 Accepted / Partial-Accepted Items)
 
 - [x] Sync OpenSpec (`design.md`, `spec.md`, `tasks.md`) for Round-2 verdicts (keeping `[B-08]`/`[B-21]` live Gitee `--execute` resume deferred).
 - [x] Backend & ops (`apply.py`, `cli.py`, `share_code.py`, `web/ops.py`, `web/server.py`, `cicd/release/publish.py`):

@@ -5,8 +5,8 @@
 - [x] Confirm **D2**: Scheme A — Inno `HKLM32` legacy safety net + non-`runas` `/ALLUSERS` relaunch (3-lang `[CustomMessages]` in `setup.iss`) + in-app non-elevated download (`UserDataRoot\update-cache`) & log-free, TOCTOU-free elevated `--apply-update` Stage+Activate.
 - [x] Confirm client layout simplification (directory exists & non-empty only) + self-healing download fallback during upgrades when local reusable directory is missing.
 - [x] Confirm 4-layer automated verification (xUnit, `verify.ps1`, Phase A `0.0.0` live pull, Phase B local packaged loopback + real Main/OB `--apply-update` child process test) + 3-item human review handoff.
-- [x] Complete OpenSpec Review Round 1 (Astra single review) & triage findings into OpenSpec.
-- [x] Complete OpenSpec Review Round 2 (Astra resume P0-only + Astra cold-start full review in parallel) & finalize OpenSpec.
+- [x] Complete OpenSpec Review Round 1 (independent review) & triage findings into OpenSpec.
+- [x] Complete OpenSpec Review Round 2 (resumed P0-only + independent cold-start full review in parallel) & finalize OpenSpec.
 
 ## Phase 1: Forward Compatibility, Minimal Validation & Self-Healing (`LumiTracker.Core.Updating`)
 - [x] Add `PackagePlan` and `PlanInstall` to `IReleaseFeedProvider` / `GiteeGitHubLegacyFeedProvider` (keeping `PlanPackages` delegating cleanly).
@@ -29,8 +29,8 @@
 - [x] Run Layer 1 (isolated xUnit `-p:LumiTestBuild=true`) and Layer 2 (`cicd/scripts/verify.ps1 -Suite fast`).
 - [x] Run Layer 3 (Phase A: `currentVersion = 0.0.0` live remote pull + reset-install cache reuse with 0 ZIP requests + truncated `.part` live `Range` replay under `agent/temp/updater-live-test/`).
 - [x] Run Layer 4 (Phase B: isolated Release Publish + `package.py` + `Setup.exe` + `127.0.0.1` loopback replay + `--smoke-resources` + NTFS read-only ACL test + real Main & OB `--apply-update` child-process execution under locked parent logs under `agent/temp/updater-loopback-test/`).
-- [x] Stage all intended changes (`git add`, no commit) and complete Code Review Round 1 (Astra single review on staged diff) + triage & fix genuine issues.
-- [x] Complete Code Review Round 2 (Astra resume P0-only + Astra cold-start full review in parallel on staged diff) + triage, fix if needed, re-verify, and re-stage.
+- [x] Stage all intended changes (`git add`, no commit) and complete Code Review Round 1 (independent review on staged diff) + triage & fix genuine issues.
+- [x] Complete Code Review Round 2 (resumed P0-only + independent cold-start full review in parallel on staged diff) + triage, fix if needed, re-verify, and re-stage.
 - [x] Perform Leader systematic final acceptance audit and deliver visual HTML report + human review checklist (`Setup.exe` path, optional UAC click, final diff review).
 
 ## Phase 5: Closing Polish & Mirror Sync Integration
@@ -40,4 +40,4 @@
 - [x] Implement `cicd/scripts/ghproxy_sync.py` (forced-direct MD5 + `Range 206` scanner + Gitee Contents API sync reusing Studio `GITEE_TOKEN`) and integrate into `publish.py` Dry-Run/Execute and Card Studio (`server.py`, `stage3_release.js`) with zero new Studio UI buttons.
 - [x] Run full C# xUnit, Debug/Release x64 MSBuild + resource smoke, Python `cicd/tests/`, rebuild isolated `Setup.exe` & `0.0.0` UAC bundle, run live read-only `ghproxy_sync --dry-run`, stage clean files, and update the final HTML report.
 
-Execution results (2026-12-10): Layer 1 C# xUnit passed 258/258 (0 failed, 0 skipped); Debug & Release x64 MSBuild 0 warnings / 0 errors; 4/4 Main/OB `--smoke-resources` passed; Python CICD passed 107/107 (including `test_ghproxy_sync.py` real loopback trickle + subprocess exit regressions); Phase 5 Astra high-effort standard-mode reviews (R1 single + R2 parallel resume P0 & cold-start full) closed all 5 findings (0 P0 remaining); isolated Release `Setup.exe` + `0.0.0` UAC bundle rebuilt cleanly; live read-only `ghproxy_sync --dry-run` verified 8/25 healthy mirrors (top 6 all `<5s` with MD5 + strict `Content-Range` 206). Layer 2 `verify.ps1 -Suite fast` retained only pre-existing out-of-scope failures (4 unchanged card-script tests + 12 `cards/` source-art descriptor mismatches). The checked verification tasks record execution, not final human commit authorization.
+Execution results (2026-12-10): Layer 1 C# xUnit passed 258/258 (0 failed, 0 skipped); Debug & Release x64 MSBuild 0 warnings / 0 errors; 4/4 Main/OB `--smoke-resources` passed; Python CICD passed 107/107 (including `test_ghproxy_sync.py` real loopback trickle + subprocess exit regressions); Phase 5 high-effort standard-mode reviews (R1 single + R2 parallel resume P0 & cold-start full) closed all 5 findings (0 P0 remaining); isolated Release `Setup.exe` + `0.0.0` UAC bundle rebuilt cleanly; live read-only `ghproxy_sync --dry-run` verified 8/25 healthy mirrors (top 6 all `<5s` with MD5 + strict `Content-Range` 206). Layer 2 `verify.ps1 -Suite fast` retained only pre-existing out-of-scope failures (4 unchanged card-script tests + 12 `cards/` source-art descriptor mismatches). The checked verification tasks record execution, not final human commit authorization.

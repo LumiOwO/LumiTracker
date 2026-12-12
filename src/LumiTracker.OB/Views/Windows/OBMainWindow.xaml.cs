@@ -1,4 +1,4 @@
-﻿using Wpf.Ui;
+using Wpf.Ui;
 using Wpf.Ui.Controls;
 
 using LumiTracker.Config;
@@ -10,7 +10,6 @@ using Microsoft.Extensions.Logging;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using System.Windows.Input;
-using System.Windows.Controls;
 
 namespace LumiTracker.OB.Views.Windows
 {
@@ -24,31 +23,27 @@ namespace LumiTracker.OB.Views.Windows
 
         private readonly IPageService _pageService;
 
-        private readonly ISnackbarService _snackbarService;
-
         private readonly StyledContentDialogService _contentDialogService;
 
         private Task? _ShowClosingDialog = null;
 
         public MainWindow(
-            MainWindowViewModel        viewModel,
-            SettingsViewModel          settingsViewModel,
-            IPageService               pageService,
-            INavigationService         navigationService,
-            ISnackbarService           snackbarService,
+            MainWindowViewModel viewModel,
+            SettingsViewModel settingsViewModel,
+            IPageService pageService,
+            INavigationService navigationService,
+            ISnackbarService snackbarService,
             StyledContentDialogService contentDialogService
         )
         {
-            SourceInitialized += MainWindow_SourceInitialized;
-            Activated         += MainWindow_Activated;
-            Loaded            += MainWindow_Loaded;
-            ContentRendered   += MainWindow_ContentRendered;
-            Closing           += MainWindow_Closing;
-            MouseDown         += MainWindow_MouseDown;
+            Activated += MainWindow_Activated;
+            Loaded += MainWindow_Loaded;
+            Closing += MainWindow_Closing;
+            MouseDown += MainWindow_MouseDown;
 
             ShowActivated = false;
-            ViewModel     = viewModel;
-            DataContext   = this;
+            ViewModel = viewModel;
+            DataContext = this;
 
             InitializeComponent();
 
@@ -60,7 +55,6 @@ namespace LumiTracker.OB.Views.Windows
             _settingsViewModel = settingsViewModel;
             _pageService = pageService;
             _contentDialogService = contentDialogService;
-            _snackbarService = snackbarService;
 
             TrayIcon.Menu!.DataContext = this;
         }
@@ -83,10 +77,6 @@ namespace LumiTracker.OB.Views.Windows
         // SourceInitialized --> [(if ShowActivated) Activated] --> Loaded --> ContentRendered --> Activated <--> Deactivated
         // !!! Loaded may happens before Activated (tested), so ensure ** ShowActivated = false ** !!!
 
-        private void MainWindow_SourceInitialized(object? sender, EventArgs e)
-        {
-        }
-
         private void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
             hwnd = new WindowInteropHelper(this).Handle;
@@ -102,21 +92,17 @@ namespace LumiTracker.OB.Views.Windows
 
             // Show donate dialog
             var task = _contentDialogService.ShowStartupDialogIfNeededAsync(async () =>
-            {
-                // Will only do this when just updated
-                if (Configuration.Get<bool>("just_updated"))
-                {
-                    UpdateUtils.CleanupObsoleteVersions();
-                }
-                if (Configuration.Get<bool>("check_updates_on_startup"))
-                {
-                    await _settingsViewModel.OnUpdateButtonClicked();
-                }
-            });
-        }
-
-        private void MainWindow_ContentRendered(object? sender, EventArgs e)
-        {
+                                                                            {
+                                                                                // Will only do this when just updated
+                                                                                if (Configuration.Get<bool>("just_updated"))
+                                                                                {
+                                                                                    UpdateUtils.CleanupObsoleteVersions();
+                                                                                }
+                                                                                if (Configuration.Get<bool>("check_updates_on_startup"))
+                                                                                {
+                                                                                    await _settingsViewModel.OnUpdateButtonClicked();
+                                                                                }
+                                                                            });
         }
 
         private void MainWindow_Activated(object? sender, EventArgs e)
@@ -147,7 +133,7 @@ namespace LumiTracker.OB.Views.Windows
             {
                 return;
             }
-            
+
             if (Configuration.Get<bool>("show_closing_dialog"))
             {
                 _ShowClosingDialog = OnShowClosingDialog();
@@ -201,21 +187,15 @@ namespace LumiTracker.OB.Views.Windows
             if (behavior == EClosingBehavior.Minimize)
             {
                 ShowInTaskbar = false;
-                //WindowState   = WindowState.Minimized;
 
                 const int WM_SYSCOMMAND = 0x0112;
-                const int SC_MINIMIZE   = 0xF020;
+                const int SC_MINIMIZE = 0xF020;
                 SendMessage(hwnd, WM_SYSCOMMAND, (IntPtr)SC_MINIMIZE, IntPtr.Zero);
             }
             else if (behavior == EClosingBehavior.Quit)
             {
                 Application.Current.Shutdown();
             }
-        }
-
-        INavigationView INavigationWindow.GetNavigation()
-        {
-            throw new NotImplementedException();
         }
 
         public void SetServiceProvider(IServiceProvider serviceProvider)

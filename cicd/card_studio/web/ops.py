@@ -351,7 +351,9 @@ def run_db_build(ctx, log_fn, build_images=True):
         cmd.append("--images")
     if ctx.allow_shared_write:
         cmd.append("--allow-shared-write")
-    rc, _ = ctx.run_subprocess_logged(cmd, log_fn)
+    env = os.environ.copy()
+    env.setdefault("LUMITRACKER_TOOLING_PYTHON", sys.executable)
+    rc, _ = ctx.run_subprocess_logged(cmd, log_fn, env=env)
     if rc != 0:
         raise RuntimeError(f"数据库构建失败（build_database.py 退出码 {rc}）。")
 
@@ -492,6 +494,7 @@ def run_fast_verify(ctx, log_fn):
     log_fn("$ " + " ".join(str(c) for c in val_cmd))
     env = dict(os.environ)
     env["PYTHONIOENCODING"] = "utf-8"
+    env.setdefault("LUMITRACKER_TOOLING_PYTHON", sys.executable)
     val_proc = subprocess.run(
         val_cmd,
         cwd=str(ctx.repo_root),

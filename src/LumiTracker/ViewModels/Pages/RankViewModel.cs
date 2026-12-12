@@ -1,6 +1,4 @@
-﻿using Wpf.Ui.Controls;
-using LumiTracker.Config;
-using Microsoft.Extensions.Logging;
+using Wpf.Ui.Controls;
 
 namespace LumiTracker.ViewModels.Pages
 {
@@ -33,7 +31,7 @@ namespace LumiTracker.ViewModels.Pages
             }
         }
 
-        public void OnNavigatedFrom() 
+        public void OnNavigatedFrom()
         {
             WebViewVisible = false;
         }

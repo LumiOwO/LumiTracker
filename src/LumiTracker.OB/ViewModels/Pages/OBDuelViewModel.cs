@@ -1,6 +1,4 @@
-﻿using Wpf.Ui.Controls;
-using LumiTracker.Config;
-using Microsoft.Extensions.Logging;
+using Wpf.Ui.Controls;
 using LumiTracker.ViewModels.Windows;
 using LumiTracker.OB.Services;
 
@@ -8,9 +6,6 @@ namespace LumiTracker.OB.ViewModels.Pages
 {
     public partial class DuelViewModel : ObservableObject, INavigationAware
     {
-        [ObservableProperty]
-        private int _playerNames = -1;
-
         [ObservableProperty]
         private int _my_SelectedPlayerIndex = -1;
 

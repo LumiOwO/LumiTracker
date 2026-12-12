@@ -1,4 +1,4 @@
-﻿using LumiTracker.Services;
+using LumiTracker.Services;
 using System.Windows.Controls;
 
 namespace LumiTracker.Controls

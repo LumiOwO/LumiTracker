@@ -1,9 +1,8 @@
-﻿using LumiTracker.Helpers;
+using LumiTracker.Helpers;
 using LumiTracker.Config;
 using LumiTracker.ViewModels.Windows;
 using System.Windows.Media;
 using System.Windows.Interop;
-using System.Runtime.InteropServices;
 using System.Windows.Input;
 
 namespace LumiTracker.Views.Windows
@@ -29,29 +28,14 @@ namespace LumiTracker.Views.Windows
         {
             Loaded += DeckWindow_Loaded;
 
-            ViewModel     = viewModel;
-            CanvasWindow  = (canvasWindow as CanvasWindow)!;
+            ViewModel = viewModel;
+            CanvasWindow = (canvasWindow as CanvasWindow)!;
             CanvasWindow.DeckWindow = this;
 
             ShowActivated = false;
-            DataContext   = this;
+            DataContext = this;
 
             InitializeComponent();
-        }
-
-        [DllImport("dwmapi.dll", PreserveSig = true)]
-        private static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
-
-        [DllImport("user32.dll")]
-        public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
-
-        [DllImport("user32.dll")]
-        public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
-
-        [StructLayout(LayoutKind.Sequential)]
-        public struct MARGINS
-        {
-            public int Left, Right, Top, Bottom;
         }
 
         private void DeckWindow_Loaded(object sender, RoutedEventArgs e)
@@ -98,7 +82,6 @@ namespace LumiTracker.Views.Windows
         {
             if (ViewModel.IsShowing)
             {
-                //Hide();
                 MainContent.Visibility = Visibility.Hidden;
                 ViewModel.IsShowing = false;
             }

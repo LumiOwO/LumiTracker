@@ -52,9 +52,9 @@ namespace LumiTracker.Models
             using (new SpinLockGuard(ref mLock))
             {
                 if (_closed || MainLoopTask != null) return;
-                info = new CaptureInfo 
-                { 
-                    ClientType = clientType, 
+                info = new CaptureInfo
+                {
+                    ClientType = clientType,
                     CaptureType = captureType,
                 };
                 MainLoopTask = Task.Run(MainLoop);
@@ -190,14 +190,6 @@ namespace LumiTracker.Models
             {
                 client.ServerDisconnected += callback;
             }
-        }
-
-        public async Task SendMessageToServer(GameEventMessage message)
-        {
-            if (client == null || !client.Connected())
-                return;
-
-            await client.SendMessageAsync(message);
         }
 
         private async Task MainLoop()
