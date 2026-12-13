@@ -77,7 +77,7 @@ Double-click **`cicd\card_studio.bat`** from Explorer (or run `python -B -m cicd
 
 ## Rollback & Clearing Studio State
 
-Card Studio never invokes Git; repository history remains developer-managed.
+`git add` / `git commit` remain developer-managed; Stage 3 release (`publish.py --sync-git`) only performs clean-tree preflight, fast-forward `master` merge, lightweight tagging, and dual-remote push.
 
 - **Before Apply (not yet written to `cards/`)**: click **`清空草稿`** in Stage 1, or manually delete `temp/card_studio/updates/<version>/` and refresh the browser (`F5`).
 - **After Apply (already written to `cards/`)**: **do NOT delete `updates/<version>/` manually first** because `.rollback/` lives inside it. Click **`撤销本次写入`** in Stage 3 (restores overwritten `cards/` files byte-for-byte, removes created PNGs, rebuilds the previous runtime database, clears all 9 downstream checkpoints, and preserves Stage 2 edits in `batch.json`). Multi-batch rollbacks targeting the same `cards/` directory enforce LIFO order; an unconsumed `.rollback/` blocks re-applying until rolled back.

@@ -17,6 +17,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from cicd.card_studio.credentials import resolve_all_credentials
+from cicd.card_studio.git_sync import inspect_git_release_state, resolve_git_tag, sync_git_release
 from cicd.scripts.ghproxy_sync import execute_ghproxy_sync, plan_ghproxy_sync
 
 CHANNEL_CONFIG = {
@@ -441,6 +442,9 @@ def plan_release(
     ghproxy_scan_fn=None,
     github_target_commitish=None,
     target_commitish=None,
+    sync_git=False,
+    cards_dir=None,
+    git_inspect_fn=None,
 ):
     if channel not in CHANNEL_CONFIG:
         raise ValueError(f"Unsupported channel: {channel}")
@@ -585,6 +589,23 @@ def plan_release(
         except Exception as exc:
             warnings.append(f"公共 GitHub 镜像探测失败（不影响本次发布）：{exc}")
 
+    git_plan = None
+    if sync_git:
+        git_tag = resolve_git_tag(props)
+        inspect_fn = git_inspect_fn or inspect_git_release_state
+        git_plan = inspect_fn(repo_root, git_tag, cards_dir=cards_dir)
+        warnings.extend(git_plan.get("warnings") or [])
+        errors.extend(git_plan.get("errors") or [])
+        steps.insert(0, {
+            "order": 0,
+            "stage": "git_release_sync",
+            "target": f"git:{git_tag}",
+            "git_tag": git_tag,
+            "repo_root": str(Path(repo_root).resolve()),
+            "cards_dir": str(Path(cards_dir).resolve()) if cards_dir is not None else None,
+            "actions": list(git_plan.get("actions") or []),
+        })
+
     return {
         "ok": not errors,
         "channel": channel,
@@ -594,6 +615,7 @@ def plan_release(
         "changelog_check": cl_check,
         "remote_version_check": remote_version_check,
         "ghproxy_plan": ghproxy_plan,
+        "git_plan": git_plan,
         "warnings": warnings,
         "errors": errors,
         "ordered_steps": steps,
@@ -784,8 +806,12 @@ def execute_release(
     sync_ghproxy=False,
     ghproxy_scan_fn=None,
     ghproxy_sync_fn=None,
+    sync_git=False,
+    repo_root=None,
+    cards_dir=None,
+    git_sync_fn=None,
 ):
-    """Execute a validated release plan in strict GitHub Packages -> HEAD -> GitHub Tag -> Gitee order."""
+    """Execute a validated release plan in strict Git -> GitHub Packages -> HEAD -> Release -> Gitee order."""
     log = log_cb or (lambda msg: None)
     if not plan.get("ok"):
         raise ValueError("发布计划校验未通过：" + "；".join(plan.get("errors") or []))
@@ -802,8 +828,19 @@ def execute_release(
     executed = []
     runtime_warnings = []
 
-    # 1. GitHub Packages / Packages-Beta ZIP upload
     total_stages = 5 if any(s["stage"] == "github_version_release" for s in plan["ordered_steps"]) else 4
+    git_result = None
+    git_step = next((s for s in plan["ordered_steps"] if s["stage"] == "git_release_sync"), None)
+    if sync_git or git_step is not None:
+        git_tag = (git_step or {}).get("git_tag") or resolve_git_tag(props)
+        git_repo = repo_root or (git_step or {}).get("repo_root") or REPO_ROOT
+        git_cards = cards_dir if cards_dir is not None else (git_step or {}).get("cards_dir")
+        log(f"[0/{total_stages}] Syncing Git branches & tag {git_tag}...")
+        sync_fn = git_sync_fn or sync_git_release
+        git_result = sync_fn(git_repo, git_tag, tokens=tokens, cards_dir=git_cards, log_cb=log)
+        executed.append({"stage": "git_release_sync", **git_result})
+
+    # 1. GitHub Packages / Packages-Beta ZIP upload
     stage_idx = 1
     log(f"[{stage_idx}/{total_stages}] Syncing package ZIPs to GitHub {cfg['github_repo']}@{cfg['github_packages_tag']}...")
     pkg_rel = _github_get_or_create_release(
@@ -954,6 +991,8 @@ def execute_release(
             log(f"  [WARN] {msg}")
 
     out = {"ok": True, "executed": executed, "warnings": runtime_warnings}
+    if git_result is not None:
+        out["git_result"] = git_result
     if ghproxy_result is not None:
         out["ghproxy_result"] = ghproxy_result
     return out
@@ -977,6 +1016,11 @@ def main(argv=None):
     parser.add_argument("--check-remote-version", action="store_true", help="Verify local AppVersion > latest remote Gitee release.")
     parser.add_argument("--scan-ghproxy", action="store_true", help="Scan public GitHub mirrors during dry-run (read-only).")
     parser.add_argument("--sync-ghproxy", action="store_true", help="Refresh Gitee ghproxy.txt after publishing.")
+    parser.add_argument(
+        "--sync-git", action="store_true",
+        help="Preflight clean Git state in dry-run; fast-forward master, tag, and push GitHub & Gitee before publishing.",
+    )
+    parser.add_argument("--cards-dir", type=Path, default=None, help="Optional nested cards repo path for --sync-git.")
     parser.add_argument("--patch-only", action="store_true")
     parser.add_argument("--dry-run", action="store_true", default=True)
     parser.add_argument("--execute", action="store_true", help="Actually publish to GitHub and Gitee (requires tokens).")
@@ -1005,6 +1049,8 @@ def main(argv=None):
             scan_ghproxy=args.scan_ghproxy,
             github_target_commitish=args.github_target_commitish or None,
             target_commitish=args.target_commitish or None,
+            sync_git=args.sync_git,
+            cards_dir=args.cards_dir,
         )
         plan["dry_run"] = not args.execute
         plan["tokens_configured"] = {
@@ -1028,6 +1074,10 @@ def main(argv=None):
                     if s.get("target_commitish"):
                         label = f"{label} (target_commitish={s['target_commitish']})"
                     print(f"  Step {s['order']} [{s['stage']}]: {label}")
+                if plan.get("git_plan"):
+                    gp_git = plan["git_plan"]
+                    for act in gp_git.get("actions") or []:
+                        print(f"  [git] {act}")
                 if plan.get("ghproxy_plan"):
                     gp = plan["ghproxy_plan"]
                     print(
@@ -1057,6 +1107,9 @@ def main(argv=None):
             replace_full_assets=args.replace_full_assets,
             strict_download_test=args.strict_download_test,
             sync_ghproxy=args.sync_ghproxy,
+            sync_git=args.sync_git,
+            repo_root=args.repo_root,
+            cards_dir=args.cards_dir,
         )
         if args.json:
             print(json.dumps({"ok": True, "plan": plan, "result": result}, ensure_ascii=False, indent=2))

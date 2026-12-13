@@ -2335,6 +2335,9 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             "--repo-root", str(self.ctx.repo_root),
             "--credentials-file", str(self.ctx.credentials_file),
         ]
+        default_sync_git = (Path(self.ctx.repo_root) / ".git").exists()
+        if body.get("sync_git", default_sync_git):
+            cmd.extend(["--sync-git", "--cards-dir", str(self.ctx.cards_dir)])
         if execute:
             cmd.extend(["--execute", "--yes"])
             if body.get("sync_ghproxy", True):
@@ -2414,6 +2417,13 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
                 summary_lines.append(f"  [ERR] {err}")
             for warn in warnings:
                 summary_lines.append(f"  [WARN] {warn}")
+            git_plan = payload.get("git_plan") or {}
+            if git_plan:
+                acts = git_plan.get("actions") or []
+                summary_lines.append(
+                    f"  [git] ok={git_plan.get('ok')} tag={git_plan.get('expected_tag', '-')} "
+                    f"actions={'; '.join(acts) if acts else 'none'}"
+                )
             gp = payload.get("ghproxy_plan") or {}
             if gp:
                 sel = gp.get("selected_mirrors") or []
@@ -2453,14 +2463,18 @@ class StudioRequestHandler(BaseHTTPRequestHandler):
             log_fn(f"=== [Release Execute channel={channel} tag={expected_tag}] ===")
 
             def _track_release(line):
-                if "[1/4]" in line:
+                if "Syncing Git branches" in line:
+                    set_prog({"pct": 10, "detail": "合并分支、打 Tag 并推送双远端"})
+                elif "Syncing package ZIPs" in line:
                     set_prog({"pct": 25, "detail": "上传 GitHub 更新包"})
-                elif "[2/4]" in line:
-                    set_prog({"pct": 50, "detail": "校验 GitHub 资产可达性"})
-                elif "[3/4]" in line:
-                    set_prog({"pct": 75, "detail": f"发布 GitHub {expected_tag}"})
-                elif "[4/4]" in line:
-                    set_prog({"pct": 90, "detail": f"发布 Gitee {expected_tag}"})
+                elif "Verifying GitHub ZIP HTTP HEAD" in line:
+                    set_prog({"pct": 45, "detail": "校验 GitHub 资产可达性"})
+                elif "Creating/updating GitHub release" in line:
+                    set_prog({"pct": 65, "detail": f"发布 GitHub {expected_tag}"})
+                elif "Creating/updating Gitee release" in line:
+                    set_prog({"pct": 80, "detail": f"发布 Gitee {expected_tag}"})
+                elif "Pruning " in line and "superseded package ZIP" in line:
+                    set_prog({"pct": 90, "detail": "清理 GitHub 旧版更新包"})
                 elif "[ghproxy]" in line:
                     set_prog({"pct": 96, "detail": "同步 Gitee 镜像列表 ghproxy.txt"})
 

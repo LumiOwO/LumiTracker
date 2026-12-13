@@ -626,6 +626,74 @@ class ReleasePublishTests(unittest.TestCase):
             idx_first_delete = min(i for i, (m, _) in enumerate(trace) if m == "DELETE")
             self.assertLess(idx_last_gitee, idx_first_delete)
 
+    def test_sync_git_preflight_blocks_dirty_and_executes_strictly_before_upload(self):
+        with _temp_dir("rel-sync-git-") as tmp:
+            root = Path(tmp)
+            pub = _make_publish_fixture(root, version="1.4.0", beta="")
+
+            # Dirty git state blocks plan_release dry-run.
+            bad_plan = publish.plan_release(
+                pub, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=root,
+                sync_git=True,
+                git_inspect_fn=lambda r, t, cards_dir=None: {
+                    "ok": False, "expected_tag": t, "actions": [], "warnings": [],
+                    "errors": ["主仓库工作区存在未提交改动"],
+                },
+            )
+            self.assertFalse(bad_plan["ok"])
+            self.assertTrue(any("未提交改动" in e for e in bad_plan["errors"]), bad_plan["errors"])
+
+            # Clean git state prepends Step 0 and executes BEFORE any GitHub upload.
+            ok_plan = publish.plan_release(
+                pub, channel="stable", changelog_text=VALID_CHANGELOG, repo_root=root,
+                sync_git=True,
+                git_inspect_fn=lambda r, t, cards_dir=None: {
+                    "ok": True, "expected_tag": t, "actions": [f"main: tag {t}", f"main: push origin ({t})"],
+                    "warnings": [], "errors": [],
+                },
+            )
+            self.assertTrue(ok_plan["ok"], ok_plan["errors"])
+            self.assertEqual("git_release_sync", ok_plan["ordered_steps"][0]["stage"])
+            self.assertEqual(0, ok_plan["ordered_steps"][0]["order"])
+
+            events = []
+
+            def fake_git_sync(r, t, tokens=None, cards_dir=None, log_cb=None):
+                events.append(("GIT_SYNC", t))
+                return {"ok": True, "tag": t, "head_sha": "abc1234", "executed": []}
+
+            def fake_http(method, url, headers=None, body=None, timeout=60):
+                events.append((method, url))
+                if method == "GET" and "/releases/tags/Packages" in url:
+                    return 200, {}, json.dumps({"id": 100, "upload_url": "https://uploads.github.com/u{?name}", "assets": []}).encode("utf-8")
+                if method == "GET" and "api.github.com" in url:
+                    return 404, {}, b"{}"
+                if method == "POST" and "api.github.com" in url:
+                    return 201, {}, json.dumps({"id": 200, "upload_url": "https://uploads.github.com/u{?name}", "assets": []}).encode("utf-8")
+                if method == "POST" and "uploads.github.com" in url:
+                    return 201, {}, b"{}"
+                if method == "HEAD":
+                    return 200, {}, b""
+                if method == "GET" and "gitee.com" in url and "/releases/tags/" in url:
+                    return 200, {}, b"null"
+                if method == "GET" and "gitee.com" in url and "/repos/" in url:
+                    return 200, {}, json.dumps({"default_branch": "master"}).encode("utf-8")
+                if method == "POST" and "gitee.com" in url and url.endswith("/releases"):
+                    return 201, {}, json.dumps({"id": 9001, "assets": []}).encode("utf-8")
+                if method == "GET" and "gitee.com" in url and "/attach_files" in url:
+                    return 200, {}, b"[]"
+                if method == "POST" and "gitee.com" in url and "/attach_files" in url:
+                    return 201, {}, b"{}"
+                raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+
+            res = publish.execute_release(
+                ok_plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"},
+                http_fn=fake_http, sleep_fn=lambda _: None, git_sync_fn=fake_git_sync,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(("GIT_SYNC", "v1.4.0"), events[0])
+            self.assertTrue(res["git_result"]["ok"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

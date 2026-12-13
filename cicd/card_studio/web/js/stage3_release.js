@@ -659,10 +659,14 @@ $("btnReleaseDryRun").addEventListener("click", async () => {
         const mirrorNote = gp
             ? `，镜像 ${gp.healthy_count || 0}/${gp.scanned_count || 0} 可用${gp.changed ? "（发布时将刷新 ghproxy.txt）" : ""}`
             : "";
+        const gitPlan = res.git_plan;
+        const gitNote = gitPlan?.expected_tag
+            ? `，Git 同步（${gitPlan.expected_tag}，${(gitPlan.actions || []).length} 项）`
+            : "";
         const warnNote = warns.length ? `，含 ${warns.length} 条提醒` : "";
         state.s3ReleaseSummary = {
             kind: "info",
-            text: `发布预演 Dry-Run 通过（${channel === "beta" ? "内测版" : "正式版"}）${remoteNote}${mirrorNote}${warnNote}`,
+            text: `发布预演 Dry-Run 通过（${channel === "beta" ? "内测版" : "正式版"}）${remoteNote}${gitNote}${mirrorNote}${warnNote}`,
             warnings: warns,
         };
         if (ver) await loadBatchByVersion(ver, false, true);
@@ -705,7 +709,7 @@ $("btnReleaseExecute")?.addEventListener("click", () => {
     const chanLabel = channel === "beta" ? "内测版（Beta）" : "正式版（Stable）";
     const desc = $("releaseConfirmDesc");
     if (desc) {
-        desc.innerHTML = `即将推送 <strong>${esc(chanLabel)}</strong>，目标 Tag：<code class="mono">${esc(expectedTag || "-")}</code>（Patch ${esc(p.patch_number || "0")}）。<br/>上传路由：GitHub 优先系统代理，Gitee 强制直连；中断后重跑自动跳过已上传资产。`;
+        desc.innerHTML = `即将推送 <strong>${esc(chanLabel)}</strong>，目标 Tag：<code class="mono">${esc(expectedTag || "-")}</code>（Patch ${esc(p.patch_number || "0")}）。<br/>执行顺序：快进合入 master、打 Tag 并双推 GitHub/Gitee → 上传更新包与 Release（GitHub 优先系统代理，Gitee 强制直连，全程幂等可重跑）。`;
     }
     const inp = $("releaseConfirmTagInput");
     if (inp) {
