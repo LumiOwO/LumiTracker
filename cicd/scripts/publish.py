@@ -700,13 +700,14 @@ def _gitee_get_or_create_release(
     status, _, raw = _http_with_retry(http_fn, "GET", get_url, sleep_fn=sleep_fn)
     if status == 200:
         rel = json.loads(raw.decode("utf-8"))
-        rel["_reused"] = True
-        return rel
-    if status == 401:
+        if isinstance(rel, dict) and rel.get("id") is not None:
+            rel["_reused"] = True
+            return rel
+    elif status == 401:
         raise RuntimeError(
             "Gitee API 鉴权失败（HTTP 401）。Gitee Releases 接口需要配置具备 projects 权限的私人令牌（PAT），而非普通 Git 密码。"
         )
-    if status != 404:
+    elif status != 404:
         raise RuntimeError(f"Gitee GET release {tag} failed ({status}): {raw[:200]!r}")
 
     branch = (target_commitish or "").strip() or _gitee_detect_default_branch(repo, token, http_fn, sleep_fn=sleep_fn)

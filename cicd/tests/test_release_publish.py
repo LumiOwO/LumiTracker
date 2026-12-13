@@ -574,7 +574,8 @@ class ReleasePublishTests(unittest.TestCase):
                     if method == "HEAD":
                         return 200, {}, b""
                     if method == "GET" and "gitee.com" in url and "/releases/tags/v1.4.0-beta1" in url:
-                        return 404, {}, b"{}"
+                        # Gitee returns HTTP 200 with literal JSON null when a release tag does not exist yet.
+                        return 200, {}, b"null"
                     if method == "GET" and "gitee.com" in url and "/repos/LumiOwO/LumiTracker-Beta?" in url:
                         return 200, {}, json.dumps({"default_branch": "master"}).encode("utf-8")
                     if method == "POST" and "gitee.com" in url and url.endswith("/releases"):
