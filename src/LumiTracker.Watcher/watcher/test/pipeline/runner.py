@@ -5,13 +5,14 @@ import copy
 import os
 import re
 import sys
+import time
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from .checks import aggregate, evaluate, median_timings, perf_compare
-from .config import DB_FILES, DEFAULT_PACK, REPO, RUNS, apply_review, json_text, load_pack, make_plan, read_json, require, select_cases, write_json
+from .checks import aggregate, evaluate, median_timings, perf_compare, semantic_payload
+from .config import DB_FILES, DEFAULT_PACK, REPO, RUNS, TAPES, apply_review, json_text, load_pack, make_plan, read_json, require, select_cases, write_json
 from .remote_media import cached_status, describe_media_config, ensure_remote_video, load_media_config
 
 _session = None
@@ -172,7 +173,7 @@ def visualization_flags(cli):
 def parser():
     cli = argparse.ArgumentParser(description=__doc__)
     sub = cli.add_subparsers(dest="command", required=True)
-    for command in ("list", "validate", "fetch", "run"):
+    for command in ("list", "validate", "fetch", "run", "record-tapes"):
         child = sub.add_parser(command)
         child.add_argument("--pack", default=str(DEFAULT_PACK))
         if command != "list":
@@ -182,15 +183,22 @@ def parser():
             select.add_argument("--case")
             select.add_argument("--tag")
             select.add_argument("--all", dest="all_cases", action="store_true")
-        if command in ("fetch", "run"):
+        if command in ("fetch", "run", "record-tapes"):
             child.add_argument("--refresh-media", action="store_true")
             child.add_argument("--offline", action="store_true")
+        if command == "record-tapes":
+            child.add_argument("--jobs", type=int, default=1)
+            child.add_argument("--tape-dir", default=str(TAPES))
         if command == "run":
             child.add_argument("--observe", action="store_true")
             child.add_argument("--benchmark", action="store_true")
             child.add_argument("--repeat", type=int, default=1)
             child.add_argument("--jobs", type=int, default=1)
             visualization_flags(child)
+    child = sub.add_parser("replay-tapes")
+    child.add_argument("--case")
+    child.add_argument("--jobs", type=int, default=1)
+    child.add_argument("--tape-dir", default=str(TAPES))
     sub.add_parser("doctor").add_argument("--media-config")
     child = sub.add_parser("compare")
     child.add_argument("--run", required=True)
@@ -206,6 +214,84 @@ def parser():
     return cli
 
 
+def record_tape(work):
+    global _session
+    from watcher.config import LoadConfig
+    from watcher.logic.tape import TapeWriter
+    from .backend import BackendSession
+    directory, plan = work
+    name = plan["case"]["case_id"]
+    filename = name + ".jsonl"
+    require(Path(filename).name == filename, "Invalid tape name")
+    if _session is None:
+        _session = BackendSession()
+        from multiprocessing.util import Finalize
+        Finalize(_session, _session.Close, exitpriority=10)
+    with TapeWriter(directory / filename) as writer:
+        result = _session.Execute(plan, observation_sink=writer)
+    if result["status"] == "ERROR":
+        sys.stderr.write(name + ": " + result["reason"] + "\n")
+    return {"case_id": name, "tape": filename, "observer_mode": getattr(LoadConfig(), "observer_mode", "auto"),
+            "frames": result.get("media", {}).get("selected", 0),
+            "events": [{"type": e["type"], "payload": e["payload"]} for e in result["events"]],
+            "status": "ERROR" if result["status"] == "ERROR" else "PASS"}
+
+
+def replay_entry(work):
+    from watcher.logic.tape import replay_tape_with_count
+    directory, entry = work
+    path = directory / entry["tape"]
+    require(Path(entry["tape"]).name == entry["tape"] and path.resolve().parent == directory.resolve(),
+            "Tape outside tape directory")
+    events, frames = replay_tape_with_count(path, observer_mode=entry.get("observer_mode", "auto"))
+    actual = [{"type": ev.event, "payload": semantic_payload(ev.payload)} for ev in events
+              if ev.event not in {"LogFps", "UnsupportedRatio", "CaptureTest"}]
+    expected_frames = entry.get("frames")
+    passed = (entry["status"] == "PASS" and frames == expected_frames
+              and json_text(actual) == json_text(entry["events"]))
+    return {"case_id": entry["case_id"], "frames": frames, "expected_frames": expected_frames,
+            "events": len(actual), "expected_events": len(entry["events"]),
+            "status": "PASS" if passed else "FAIL"}
+
+
+def run_tapes(args):
+    start = time.perf_counter()
+    require(args.jobs > 0, "jobs must be positive")
+    directory = Path(args.tape_dir)
+    manifest = directory / "manifest.json"
+    recording = args.command == "record-tapes"
+    if recording:
+        pack = load_pack(args.pack)
+        cases = select_cases(pack, args.suite, args.case, args.tag, args.all_cases)
+        videos = [case for case in cases if case["kind"] == "video" and case.get("enabled", True)]
+        plans, errors, _ = prepare_media(pack, videos, args)
+        if errors:
+            raise ValueError(json_text(errors))
+        items = [make_plan(pack, plan["case"], require_source=True) for plan in plans]
+        names = [item["case"]["case_id"] + ".jsonl" for item in items]
+        require(all(Path(name).name == name for name in names), "Invalid tape name")
+        require(len({os.path.normcase(name) for name in names}) == len(names),
+                "Colliding tape filenames after case normalization")
+        directory.mkdir(parents=True, exist_ok=True)
+    else:
+        data = read_json(manifest)
+        require(data["schema_version"] == 1, "Unsupported tape manifest")
+        items = [e for e in data["cases"] if not args.case or args.case == e["case_id"]]
+    require(items, "No matching videos or tapes")
+    work = [(directory, item) for item in items]
+    if recording or args.jobs > 1:
+        with ProcessPoolExecutor(max_workers=args.jobs) as pool:
+            results = list(pool.map(record_tape if recording else replay_entry, work))
+    else:
+        results = list(map(replay_entry, work))
+    if recording:
+        write_json(manifest, {"schema_version": 1, "cases": results})
+    summary = aggregate(results)
+    sys.stderr.write(f"{args.command} {summary['counts']} in {time.perf_counter() - start:.3f}s\n")
+    sys.stdout.write(json_text({"results": results, "summary": summary}, True) + "\n")
+    return summary["exit_code"]
+
+
 def read_report(path):
     path = Path(path)
     return read_json(path / "report.json" if path.is_dir() else path)
@@ -214,6 +300,8 @@ def read_report(path):
 def main(argv=None):
     args = parser().parse_args(argv)
     try:
+        if args.command in ("record-tapes", "replay-tapes"):
+            return run_tapes(args)
         if args.command == "doctor":
             import cv2
             import numpy

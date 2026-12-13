@@ -1,22 +1,33 @@
 """Logic v2 invariants and optional private-corpus virtual-clock replays."""
 
-import copy
+import argparse
+from concurrent.futures import ProcessPoolExecutor
 import json
 import os
 import sys
 import unittest
-from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[4]
 sys.path[:0] = [str(REPO / "src/LumiTracker.Watcher"), str(Path(__file__).resolve().parent)]
-os.chdir(REPO)
-REPLAY = "--replay" in sys.argv
-if REPLAY:
-    sys.argv.remove("--replay")
+from pipeline.config import DEFAULT_PACK, load_pack, make_plan
 
+parser = argparse.ArgumentParser(add_help=False)
+parser.add_argument("--replay", action="store_true")
+parser.add_argument("--jobs", type=int, default=min(5, os.cpu_count() or 1))
+parser.add_argument("--pack", type=Path, default=DEFAULT_PACK)
+parser.add_argument("--replay-out", type=Path, default=REPO / "agent/temp/logic-pipeline-v2-replays")
+options, remaining = parser.parse_known_args()
+options.pack = options.pack.resolve()
+options.replay_out = options.replay_out.absolute()
+os.chdir(REPO)
+REPLAY = options.replay
+if __name__ == "__main__":
+    sys.argv[1:] = remaining
+
+import watcher
 import cv2
 import numpy as np
 from watcher.engine.clock import VirtualClock
@@ -1394,33 +1405,39 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.assertEqual(engine.state_name, "ActionPhase")
 
 
+def replay_video(plan):
+    from pipeline.backend import BackendSession
+    session = BackendSession()
+    try:
+        return session.ExecuteMultiSpeed(plan, speeds=(1, 2))
+    finally:
+        session.Close()
+
+
 @unittest.skipUnless(REPLAY, "Run with --replay for the private video corpus")
 class LogicPipelineReplayTests(unittest.TestCase):
     def TestDeterministicOneAndTwoTimesCorpus(self):
-        from pipeline import backend
-        from pipeline.config import load_pack, make_plan
-        pack = load_pack()
-        for name in ("video-test0", "video-test1", "video-test2", "video-test3", "video-bv-tuning-interval"):
+        pack = load_pack(options.pack)
+        names = ("video-test0", "video-test1", "video-test2", "video-test3", "video-bv-tuning-interval")
+        plans = [make_plan(pack, pack["cases"][name]) for name in names]
+        with ProcessPoolExecutor(max_workers=options.jobs) as pool:
+            corpus = list(pool.map(replay_video, plans))
+        for name, runs in zip(names, corpus):
             results = []
-            for speed in (1, 2):
-                class ReplayClock(backend.MediaClock):
-                    def PerfCounter(self): return self.seconds / speed
-                    def Now(self): return self.epoch + timedelta(seconds=self.PerfCounter())
-                case = copy.deepcopy(pack["cases"][name])
-                with patch.object(backend, "MediaClock", ReplayClock):
-                    session = backend.BackendSession()
-                    try:
-                        result = session.Execute(make_plan(pack, case))
-                    finally:
-                        session.Close()
+            for speed, result in runs.items():
                 self.assertNotEqual(result["status"], "ERROR", result.get("traceback"))
-                output = REPO / "agent/temp/logic-pipeline-v2-replays"
+                output = options.replay_out
                 output.mkdir(parents=True, exist_ok=True)
                 (output / f"{name}-{speed}x.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
                 results.append(result)
             types = {"MyPlayed", "OpPlayed", "MyDrawn", "MyCreateDeck", "OpCreateDeck", "MyCreateHand", "MyDiscard"}
             sequences = [[(e["type"], e["payload"]) for e in r["events"] if e["type"] in types] for r in results]
             self.assertEqual(sequences[0], sequences[1], name)
+            complete = [[(event["type"],
+                          {k: v for k, v in event["payload"].items()
+                           if not (event["type"] == "GameOver" and k in {"duration", "endtime"})})
+                         for event in result["events"]] for result in results]
+            self.assertEqual(complete[0], complete[1], name)
             for result in results:
                 tuned = [e for e in result["events"] if e["type"] == "MyDiscard" and e["payload"].get("reason") == "tuned"]
                 self.assertEqual(len(tuned), int(name == "video-bv-tuning-interval"), name)

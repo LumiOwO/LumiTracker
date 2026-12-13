@@ -33,16 +33,23 @@ def read_tape(path):
                 yield FrameObservation.from_dict(json.loads(line))
 
 
-def replay_tape(tape_path, observer_mode="auto"):
+def replay_tape_with_count(tape_path, observer_mode="auto"):
     engine = GameStateMachine(observer_mode=observer_mode)
-    events = []
+    events, frames = [], 0
     for obs in read_tape(tape_path):
+        frames += 1
         resolved = obs.resolved_tuning_preview
+        pending_dice = obs.resolved_pending_dice
         origin = obs.resolved_entry_origin
         emitted, _ = engine.Step(
             obs,
             resolve_preview=lambda *args, **kwargs: -1 if resolved is None else resolved,
+            resolve_pending_dice=(lambda *args, **kwargs: pending_dice) if pending_dice is not None else None,
             resolve_entry=(lambda *args, **kwargs: origin) if origin is not None else None,
         )
         events.extend(emitted)
-    return events
+    return events, frames
+
+
+def replay_tape(tape_path, observer_mode="auto"):
+    return replay_tape_with_count(tape_path, observer_mode=observer_mode)[0]

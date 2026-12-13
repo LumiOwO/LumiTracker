@@ -139,11 +139,16 @@ class FrameManager:
             obs.resolved_entry_origin = origin
             return origin
 
+        def resolve_pending_dice(after_t):
+            settled = self.sensors.EvaluatePendingDice(after_t)
+            obs.resolved_pending_dice = settled
+            return settled
+
         events, _ = self.logic.Step(
             obs,
             resolve_preview=resolve_preview,
             resolve_entry=resolve_entry,
-            resolve_pending_dice=self.sensors.EvaluatePendingDice,
+            resolve_pending_dice=resolve_pending_dice,
         )
         if self.observation_sink is not None:
             self.observation_sink(obs)

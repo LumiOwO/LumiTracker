@@ -3,6 +3,7 @@
 import contextlib
 import copy
 import io
+import subprocess
 import os
 import sys
 import tempfile
@@ -89,6 +90,90 @@ class FakeCapture:
 
 
 class PipelineTests(unittest.TestCase):
+    def TestResizeAndSingleDecode(self):
+        case = fixture_case()
+        for size in (None, [2560, 1440], [3840, 2160]):
+            case["source"]["resize"] = size
+            config.validate_case(case)
+        for size in ([0, 1080], [1920], [1920.5, 1080], [True, 1080]):
+            case["source"]["resize"] = size
+            with self.assertRaises(ValueError):
+                config.validate_case(case)
+        session = backend.BackendSession()
+        self.addCleanup(session.Close)
+        case["source"]["resize"] = [1280, 720]
+        case["adapter"] = "game_start"
+        plan = dict(case=case, id="test", database="assets/database", source_path=str(REPO / "frame.png"))
+        with patch.object(backend, "load_image", return_value=np.zeros((360, 640, 3), np.uint8)):
+            image = session.Execute(plan, collect_overlays=True)
+        self.assertNotEqual(image["status"], "ERROR", image.get("traceback"))
+        self.assertEqual(image["media"]["resized_to"], [1280, 720])
+        boxes = [b["box"] for b in image["frames"][0]["boxes"]] + [b["box"] for r in image["search_regions"] for b in r]
+        self.assertTrue(boxes)
+        self.assertTrue(all(0 <= b[0] < b[2] <= 640 and 0 <= b[1] < b[3] <= 360 for b in boxes), boxes)
+        case.update(kind="video", adapter="frame_manager")
+        config.validate_case(case)
+        banner = patch("watcher.sensors.controls.GameStartSensor.DetectStart", return_value=(True, 0.0))
+        banner.start()
+        self.addCleanup(banner.stop)
+        capture = FakeCapture(18, 30)
+        with patch.object(cv2, "VideoCapture", return_value=capture) as opened, patch.object(
+                backend, "resize_frame", wraps=sources.resize_frame) as convert:
+            runs = session.ExecuteMultiSpeed(plan, (1, 2))
+        opened.assert_called_once()
+        self.assertEqual(capture.index, 19)
+        self.assertEqual(convert.call_count, 18)
+        clock_type = backend.MediaClock
+        for speed in (1, 2):
+            with patch.object(cv2, "VideoCapture", return_value=FakeCapture(18, 30)), patch.object(
+                    backend, "MediaClock", side_effect=lambda epoch, **kw: clock_type(epoch, speed)):
+                separate = session.Execute(plan)
+            self.assertNotEqual(runs[speed]["status"], "ERROR", runs[speed].get("traceback"))
+            self.assertEqual(runs[speed]["media"]["resized_to"], [1280, 720])
+            for field in ("events", "transitions"):
+                self.assertTrue(separate[field], field)
+                self.assertEqual(runs[speed][field], separate[field])
+
+    def TestTapeCommands(self):
+        with workspace() as root:
+            (root / "cases").mkdir()
+            config.write_json(root / "pack.json", dict(schema_version=1, pack_id="test", asset_roots={"media": "."}))
+            video = fixture_case(kind="video", adapter="frame_manager", source={"root": "media", "path": "sample.mp4"})
+            config.write_json(root / "cases/test.json", [video, fixture_case("image")])
+            writer = cv2.VideoWriter(str(root / "sample.mp4"), cv2.VideoWriter_fourcc(*"avc1"), 10, (640, 360))
+            self.assertTrue(writer.isOpened())
+            try:
+                for _ in range(3):
+                    writer.write(np.zeros((360, 640, 3), np.uint8))
+            finally:
+                writer.release()
+            script = Path(__file__).parents[1] / "run_pipeline.py"
+            def invoke(*args):
+                return subprocess.run([sys.executable, "-E", "-B", str(script), *args, "--tape-dir", str(root)],
+                                      capture_output=True, text=True, encoding="utf-8")
+            result = invoke("record-tapes", "--pack", str(root / "pack.json"), "--offline", "--all")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            manifest = root / "manifest.json"
+            data = config.read_json(manifest)
+            entry, = data["cases"]
+            self.assertEqual((entry["tape"], entry["frames"]), ("one.jsonl", 3))
+            self.assertEqual(set(entry), {"case_id", "observer_mode", "tape", "frames", "events", "status"})
+            self.assertFalse(Path(entry["tape"]).is_absolute())
+            self.assertNotIn(config.json_text(str(root))[1:-1], config.json_text(data))
+            self.assertEqual(invoke("replay-tapes", "--case", "one").returncode, 0)
+            # Truncated tape must fail even if emitted events stay identical.
+            tape_file = root / entry["tape"]
+            lines = tape_file.read_text(encoding="utf-8").splitlines()
+            tape_file.write_text("\n".join(lines[:-1]) + "\n", encoding="utf-8")
+            self.assertEqual(invoke("replay-tapes", "--case", "one").returncode, 1)
+            tape_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            entry["events"].append({"type": "GameStart", "payload": {}})
+            config.write_json(manifest, data)
+            self.assertEqual(invoke("replay-tapes").returncode, 1)
+            # Case-colliding case IDs must be rejected before recording on Windows.
+            config.write_json(root / "cases/test.json", [video, {**video, "case_id": "One"}])
+            self.assertEqual(invoke("record-tapes", "--pack", str(root / "pack.json"), "--offline", "--all").returncode, 2)
+
     def TestClockAndLogging(self):
         try:
             clock.SetClock(lambda: 12.5, lambda: datetime(2000, 1, 2))
@@ -315,6 +400,11 @@ class PipelineTests(unittest.TestCase):
             with patch.object(cv2, "VideoCapture", side_effect=lambda _: FakeCapture(count=2)), patch.object(FrameManager, "OnFrameArrived", side_effect=RuntimeError("fixture failure")):
                 failed = session.Execute(plan, True)
                 self.assertEqual(failed["status"], "ERROR")
+            bad_roi = copy.deepcopy(plan)
+            bad_roi["case"]["source"]["roi"] = [0, 0, 9999, 9999]
+            with patch.object(cv2, "VideoCapture", side_effect=lambda _: FakeCapture(count=2)):
+                roi_err = session.Execute(bad_roi, False)
+            self.assertEqual((roi_err["status"], roi_err["last_frame"]), ("ERROR", 0))
             self.assertIs(CardHandler.Update, original)
             self.assertEqual(regions._REGIONS, defaults)
             self.assertIsNone(live_config._log_listener)

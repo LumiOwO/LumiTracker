@@ -470,7 +470,7 @@ class CardStudioHttpTests(unittest.TestCase):
             assets_dir=root / "assets", logs_dir=root / "logs", instance_file=root / "instance.json", port=0,
         )
         self.base_url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         self.thread.start()
         self.addCleanup(self._stop_server)
 

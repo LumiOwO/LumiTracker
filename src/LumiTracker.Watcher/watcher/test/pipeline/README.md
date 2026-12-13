@@ -23,11 +23,24 @@ Synthetic unit tests need no private media. Fixture runs require their configure
 runtime database. `doctor` checks imports and reports runtime/default-pack availability;
 `validate` checks selected manifests and resources without replaying recognition.
 
-The default private pack is `cards/testcases/pack.json`. Its suites are `smoke`,
-`fast` (162 audit/image cases), `videos` (18 replays), and `all` (180 cases). Tier 1 is `fast`:
-zero videos, dynamic source-art audit and all curated frames/crops. Tier 2 uses `videos` or `all`,
-with `--benchmark` for timing wherever the private media is available. These are CLI integration
-points for CI/CD; this change does not install a hosted workflow. `OBSERVED` cases still exit 3.
+The default private pack is `cards/testcases/pack.json`. Use `--pack` to select another pack.
+
+* L1 runs pure logic. Record enabled videos with `record-tapes --case video-bv-tuning-interval --offline`
+  or select a suite, tag, or all videos. Replay with `replay-tapes` and optionally `--case`.
+  Both commands accept `--jobs` and `--tape-dir` (default `agent/temp/backend-tests/tapes`).
+  Recording replaces the manifest with the selected batch. Replay needs only that manifest and
+  its adjacent JSONL files. It compares ordered event types and payloads without loading OpenCV.
+* L2 runs `cicd/scripts/verify.ps1 -Suite fast`. It includes synthetic sensors and the
+  `ci-fast` images and database audit. Use `-Jobs 1` for serial Python execution.
+* L3 runs `test_logic_pipeline_v2.py --replay` for the five dual-speed videos. Use
+  `--jobs`, `--pack`, and `--replay-out` to control parallelism, fixtures, and output.
+  The pipeline command `run --suite multires --offline --jobs 4` covers resized images and
+  videos. The `regression_14` suite selects 14 PC recordings and three resized variants.
+  Cases without reviewed assertions retain the `OBSERVED` status and exit code 3.
+
+Set `source.resize` to a positive integer pair such as `[2560, 1440]` or `[3840, 2160]`.
+The runner crops the source ROI before resizing and reports the target in `media.resized_to`.
+Omit the field or use `null` to keep the original crop size.
 
 ## Commands and options
 

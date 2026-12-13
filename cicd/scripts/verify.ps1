@@ -12,6 +12,7 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if ($Benchmark -and $Jobs -gt 1) { throw '-Benchmark requires -Jobs 1 for noise-free latency measurements.' }
+$effectiveJobs = if ($Benchmark) { 1 } elseif ($PSBoundParameters.ContainsKey('Jobs')) { $Jobs } else { [Math]::Min(6, [Math]::Max(1, [Environment]::ProcessorCount)) }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if ($BaselineReport) { $BaselineReport = [IO.Path]::GetFullPath($BaselineReport) }
 
@@ -82,32 +83,42 @@ function Assert-TestIsolation {
 
 function Invoke-ResourceSmoke {
     $smokeRoot = Join-Path $repoRoot ('agent\temp\smoke-resources\' + [Guid]::NewGuid().ToString('N'))
-    $oldDataRoot = $env:LUMITRACKER_DATA_ROOT
-    $oldInstanceId = $env:LUMITRACKER_INSTANCE_ID
+    $processes = @{}
     try {
         foreach ($configuration in @('Debug', 'Release')) {
             $apps = @(Get-ChildItem -Path (Join-Path $repoRoot "bin\x64\$configuration\LumiTrackerApp-*") -Directory)
             if ($apps.Count -ne 1) { throw "Expected one $configuration application directory; found $($apps.Count)." }
             foreach ($name in @('LumiTrackerApp.exe', 'LumiTrackerOB.exe')) {
-                $env:LUMITRACKER_DATA_ROOT = Join-Path $smokeRoot "$configuration-$name"
-                $env:LUMITRACKER_INSTANCE_ID = [Guid]::NewGuid().ToString('N')
-                $executable = Join-Path $apps[0].FullName $name
-                if (-not (Test-Path -LiteralPath $executable)) { throw "Missing $executable" }
-                $process = Start-Process -FilePath $executable -ArgumentList '--smoke-resources' -WorkingDirectory $apps[0].FullName -WindowStyle Hidden -PassThru
-                if (-not $process.WaitForExit(60000)) {
-                    $process.Kill()
-                    $process.WaitForExit()
-                    throw "$configuration $name resource smoke timed out."
-                }
-                if ($process.ExitCode -ne 0) { throw "$configuration $name resource smoke exited $($process.ExitCode)." }
-                $process.Dispose()
-                Write-Host "$configuration $name --smoke-resources: PASS"
+                $info = [Diagnostics.ProcessStartInfo]::new((Join-Path $apps[0].FullName $name), '--smoke-resources')
+                $info.UseShellExecute = $false
+                $info.CreateNoWindow = $true
+                $info.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+                $info.WorkingDirectory = $apps[0].FullName
+                $info.EnvironmentVariables['LUMITRACKER_DATA_ROOT'] = Join-Path $smokeRoot "$configuration-$name"
+                $info.EnvironmentVariables['LUMITRACKER_INSTANCE_ID'] = [Guid]::NewGuid().ToString('N')
+                $processes["$configuration $name"] = [Diagnostics.Process]::Start($info)
             }
+        }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        foreach ($label in $processes.Keys) {
+            $process = $processes[$label]
+            if (-not $process.WaitForExit([Math]::Max(0, 60000 - [int]$timer.ElapsedMilliseconds))) {
+                throw "$label resource smoke timed out."
+            }
+            if ($process.ExitCode -ne 0) { throw "$label resource smoke exited $($process.ExitCode)." }
+            Write-Host "$label --smoke-resources: PASS"
         }
     }
     finally {
-        $env:LUMITRACKER_DATA_ROOT = $oldDataRoot
-        $env:LUMITRACKER_INSTANCE_ID = $oldInstanceId
+        foreach ($process in $processes.Values) {
+            try {
+                if (-not $process.HasExited) {
+                    $process.Kill()
+                    $process.WaitForExit()
+                }
+            }
+            finally { $process.Dispose() }
+        }
         $allowedRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'agent\temp\smoke-resources')) + [IO.Path]::DirectorySeparatorChar
         if (-not [IO.Path]::GetFullPath($smokeRoot).StartsWith($allowedRoot, [StringComparison]::OrdinalIgnoreCase)) {
             throw 'Refusing to remove a smoke directory outside agent/temp/smoke-resources.'
@@ -131,9 +142,9 @@ try {
 
     $python = Join-Path $repoRoot 'python\python.exe'
     $pipeline = 'src\LumiTracker.Watcher\watcher\test\run_pipeline.py'
-    Invoke-Checked $python @('-E', '-B', 'src\LumiTracker.Watcher\watcher\test\pipeline\test_pipeline.py')
-    Invoke-Checked $python @('-E', '-B', 'src\LumiTracker.Watcher\watcher\test\pipeline\test_remote_media.py')
-    foreach ($extraTest in @(
+    Invoke-Checked $python @('-E', '-B', 'cicd\scripts\run_py_tests.py', '--jobs', [string]$effectiveJobs, '--files',
+        'src\LumiTracker.Watcher\watcher\test\pipeline\test_pipeline.py',
+        'src\LumiTracker.Watcher\watcher\test\pipeline\test_remote_media.py',
         'src\LumiTracker.Watcher\watcher\test\test_protocol.py',
         'src\LumiTracker.Watcher\watcher\test\test_runtime.py',
         'src\LumiTracker.Watcher\watcher\test\test_m5_config_events.py',
@@ -149,23 +160,21 @@ try {
         'src\LumiTracker.Watcher\watcher\test\test_logic_engine_pure.py',
         'src\LumiTracker.Watcher\watcher\test\test_v23_architecture.py',
         'src\LumiTracker.Watcher\watcher\test\test_v24_phase9.py',
-        'src\LumiTracker.Watcher\watcher\test\test_database_builder.py'
-    )) {
-        if (Test-Path -LiteralPath (Join-Path $repoRoot $extraTest)) {
-            Invoke-Checked $python @('-E', '-B', $extraTest)
-        }
-    }
+        'src\LumiTracker.Watcher\watcher\test\test_database_builder.py',
+        'src\LumiTracker.Watcher\watcher\test\test_multi_resolution.py')
     $cardScriptTest = Join-Path $repoRoot 'src\LumiTracker.Watcher\watcher\test\test_card_scripts.py'
     $toolingPython = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $toolingPython) { throw 'Tooling python is required to run card-script and cicd tests.' }
-    Invoke-Checked $toolingPython.Source @('-B', 'src\LumiTracker.Watcher\watcher\test\test_v25_phase10.py')
-    if (Test-Path -LiteralPath $cardScriptTest) {
-        Invoke-Checked $toolingPython.Source @('-B', 'src\LumiTracker.Watcher\watcher\test\test_card_scripts.py')
-    }
-    Invoke-Checked $toolingPython.Source @('-B', '-m', 'unittest', 'discover', '-s', 'cicd\tests', '-p', 'test_*.py', '-v')
+    $toolingTests = @('src\LumiTracker.Watcher\watcher\test\test_v25_phase10.py')
+    if (Test-Path -LiteralPath $cardScriptTest) { $toolingTests += $cardScriptTest }
+    Invoke-Checked $toolingPython.Source (@('-B', 'cicd\scripts\run_py_tests.py', '--jobs', [string]$effectiveJobs, '--files') + $toolingTests)
+    Invoke-Checked $toolingPython.Source @('-B', 'cicd\scripts\run_py_tests.py', '--jobs', [string]$effectiveJobs, '--discover', 'cicd\tests', '--pattern', 'test_*.py')
     Invoke-Checked $python @('-E', '-B', $pipeline, 'validate', '--all')
     $arguments = @('-E', '-B', $pipeline, 'run', '--suite', $Suite)
     if ($Benchmark) { $arguments += @('--benchmark', '--repeat', [string]$Repeat) }
+    if (-not $Benchmark -and -not $PSBoundParameters.ContainsKey('Jobs')) {
+        $Jobs = $effectiveJobs
+    }
     if ($Jobs -gt 1 -and -not $Benchmark) { $arguments += @('--jobs', [string]$Jobs) }
     Write-Host ('> ' + $python + ' ' + ($arguments -join ' '))
     # Capture UTF-8 stdout cleanly regardless of host Windows console code page.

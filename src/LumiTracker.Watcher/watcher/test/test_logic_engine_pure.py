@@ -1,6 +1,7 @@
 """Pure signal acceptance tests; deliberately isolated from all image libraries."""
 
 from pathlib import Path
+import json
 import sys
 import tempfile
 import unittest
@@ -410,9 +411,33 @@ class PureLogicTests(unittest.TestCase):
             observations.append(obs)
         return observations
 
+    def test_fast_chain_tape_resolvers_and_legacy(self):
+        observations = self.Timeline(1)[:100]
+        observations.extend([
+            FrameObservation(5, board_calibrated=True, board_dimmed=True, tuning_chevron_score=.9),
+            FrameObservation(5.10, board_calibrated=True),
+            FrameObservation(5.24, board_calibrated=True, board_dimmed=True, tuning_chevron_score=.9,
+                             resolved_tuning_preview=44, resolved_entry_origin="my",
+                             resolved_pending_dice=(.20, 12., 8, 8)),
+        ])
+        root = Path("agent/temp")
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as directory:
+            path = Path(directory) / "fast.jsonl"
+            with TapeWriter(path) as writer:
+                for obs in observations:
+                    writer(obs)
+            self.assertEqual(list(read_tape(path)), observations)
+            events = replay_tape(path, "self")
+            self.assertEqual([e.payload["cards"] for e in events if e.event == "MyDiscard"], [[44]])
+            legacy = observations[-1].to_dict()
+            del legacy["resolved_pending_dice"]
+            path.write_text(json.dumps(legacy), encoding="utf-8")
+            self.assertIsNone(next(read_tape(path)).resolved_pending_dice)
+
     def test_lossless_tape_named_tuning_resize_and_speed_parity(self):
         root = Path("agent/temp")
-        root.mkdir(exist_ok=True)
+        root.mkdir(parents=True, exist_ok=True)
         results = []
         for speed in (1, 2):
             e = GameStateMachine(observer_mode="self")

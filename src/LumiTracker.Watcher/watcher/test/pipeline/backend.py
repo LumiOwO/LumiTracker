@@ -12,19 +12,20 @@ import numpy as np
 
 from .checks import CONTROL_GROUPS, INLINE_NAMES, semantic_payload, timing_stats
 from .config import require, json_text
-from .sources import VideoSource, bgra, crop_frame, load_image, prefetch_images
+from .sources import VideoSource, bgra, crop_frame, load_image, prefetch_images, resize_frame
 
 
 class MediaClock:
-    def __init__(self, epoch="2000-01-01T00:00:00"):
+    def __init__(self, epoch="2000-01-01T00:00:00", speed=1.0):
+        self.speed = speed
         self.seconds = 0.0
         self.epoch = datetime.fromisoformat(epoch)
 
     def PerfCounter(self):
-        return self.seconds
+        return self.seconds / self.speed
 
     def Now(self):
-        return self.epoch + timedelta(seconds=self.seconds)
+        return self.epoch + timedelta(seconds=self.PerfCounter())
 
 
 class LogSink:
@@ -51,8 +52,8 @@ class Observer:
         self.region_indices = {}
         self.current = None
 
-    def Begin(self, index, timestamp, frame, origin, size):
-        self.frame, self.origin, self.search = frame, origin, []
+    def Begin(self, index, timestamp, frame, origin, size, scale=(1.0, 1.0)):
+        self.frame, self.origin, self.scale, self.search = frame, origin, scale, []
         self.current = {"frame": index, "time": timestamp, "width": size[0], "height": size[1], "boxes": []}
         self.frames.append(self.current)
 
@@ -66,13 +67,16 @@ class Observer:
     def Box(self, box, label, role="search", buffer=None, **fields):
         if self.current is None or box is None:
             return
-        dx, dy = self.origin
+        sub_dx, sub_dy = 0, 0
         if buffer is not None and buffer is not self.frame:
             require(np.shares_memory(buffer, self.frame), "Untraceable overlay coordinate space")
             row, remainder = divmod(buffer.ctypes.data - self.frame.ctypes.data, self.frame.strides[0])
-            dx, dy = dx + remainder // self.frame.strides[1], dy + row
-        item = {"box": [int(box.left + dx), int(box.top + dy), int(box.right + dx), int(box.bottom + dy)],
-                "label": label, "role": role, **fields}
+            sub_dx, sub_dy = remainder // self.frame.strides[1], row
+        ox, oy = self.origin
+        sx, sy = self.scale
+        coords = [round((box.left + sub_dx) * sx + ox), round((box.top + sub_dy) * sy + oy),
+                  round((box.right + sub_dx) * sx + ox), round((box.bottom + sub_dy) * sy + oy)]
+        item = {"box": coords, "label": label, "role": role, **fields}
         target = self.search if role == "search" else self.current["boxes"]
         if role != "search" or item not in target:
             target.append(item)
@@ -499,95 +503,123 @@ class BackendSession:
             self.databases[key] = db
         return self.databases[key], self.catalogs[key]
 
-    def Execute(self, plan, collect_overlays=False):
+    def Execute(self, plan, collect_overlays=False, observation_sink=None):
+        return self._Execute(plan, (1,), collect_overlays, observation_sink)[1]
+
+    def ExecuteMultiSpeed(self, plan, speeds=(1, 2)):
+        require(plan["case"]["kind"] == "video", "Multi-speed replay requires video")
+        return self._Execute(plan, speeds, False, None)
+
+    def _Execute(self, plan, speeds, collect_overlays, observation_sink):
         from watcher.config import LoadConfig
         from watcher.engine.context import RuntimeContext
         from watcher.cv.regions import RegionTable
         from watcher.engine.frame_manager import FrameManager
         case = plan["case"]
-        result = {"id": plan["id"], "kind": case["kind"], "adapter": case["adapter"], "description": case["description"],
-                  "status": "OBSERVED", "source_path": plan.get("source_path"), "profile": plan.get("profile"),
-                  "database": str(Path(plan["database"]).resolve()), "collect_overlays": collect_overlays}
-        if "source_path" in plan:
-            result["source_uri"] = Path(plan["source_path"]).resolve().as_uri()
-        media_clock = MediaClock(case.get("replay", {}).get("epoch", "2000-01-01T00:00:00"))
-        sink, observer = LogSink(media_clock), Observer() if collect_overlays else None
-        timings = {"decode": [], "conversion": [], "backend": []}
-        states = {name: [] for name in ("GameNotStarted", "StartingHand", "ActionPhase", "NatureAndWisdom")}
+        runs, managers = {}, {}
+        observer = None
         try:
-            config = LoadConfig()
-            config.DEBUG, config.DEBUG_SAVE, config.debug_dir = True, False, ""
-            config.database_dir = result["database"]
-            region_table = RegionTable(sink=sink.Receive)
-            region_table.ApplyOverride((plan.get("profile") or {}).get("regions", {}))
-            begin = time.perf_counter()
-            db, catalog = self.GetDatabase(plan["database"])
-            if case["adapter"] in {"control", "game_start", "frame_all"}:
-                result["control_groups"] = list(db.data["cv_meta"]["control_groups"])
-            if result["database"] not in self.names_sent:
-                result["_catalog"] = extract_catalog_names(db)
-                self.names_sent.add(result["database"])
-            if case["kind"] == "database_audit":
-                result["setup_ms"] = (time.perf_counter() - begin) * 1000
+            for speed in speeds:
+                result = {"id": plan["id"], "kind": case["kind"], "adapter": case["adapter"], "description": case["description"],
+                          "status": "OBSERVED", "source_path": plan.get("source_path"), "profile": plan.get("profile"),
+                          "database": str(Path(plan["database"]).resolve()), "collect_overlays": collect_overlays}
+                if "source_path" in plan:
+                    result["source_uri"] = Path(plan["source_path"]).resolve().as_uri()
+                media_clock = MediaClock(case.get("replay", {}).get("epoch", "2000-01-01T00:00:00"), speed=speed)
+                sink, observer = LogSink(media_clock), Observer() if collect_overlays else None
+                timings = {"decode": [], "conversion": [], "backend": []}
+                states = {name: [] for name in ("GameNotStarted", "StartingHand", "ActionPhase", "NatureAndWisdom")}
+                runs[speed] = (result, media_clock, sink, timings, states)
+                config = LoadConfig()
+                config.DEBUG, config.DEBUG_SAVE, config.debug_dir = True, False, ""
+                config.database_dir = result["database"]
+                region_table = RegionTable(sink=sink.Receive)
+                region_table.ApplyOverride((plan.get("profile") or {}).get("regions", {}))
                 begin = time.perf_counter()
-                result["audit"] = audit_database(plan, db, catalog)
-                timings["backend"].append(time.perf_counter() - begin)
-            else:
-                from watcher.enums import EActionCard, ECharacterCard
-                require(len(db["actions"]) == EActionCard.NumActions.value and catalog[2] == EActionCard.NumSharables.value
-                        and len(db["characters"]) == ECharacterCard.NumCharacters.value, "Catalog differs from generated enum boundaries")
-                ctx = RuntimeContext(cfg=config, regions=region_table, clock=media_clock,
-                                     event_sink=sink.Receive, db=db, observer=observer)
-                manager = FrameManager(client_type="Video", ctx=ctx)
-                result["setup_ms"] = (time.perf_counter() - begin) * 1000
+                db, catalog = self.GetDatabase(plan["database"])
+                if case["adapter"] in {"control", "game_start", "frame_all"}:
+                    result["control_groups"] = list(db.data["cv_meta"]["control_groups"])
+                if result["database"] not in self.names_sent:
+                    result["_catalog"] = extract_catalog_names(db)
+                    self.names_sent.add(result["database"])
+                if case["kind"] == "database_audit":
+                    result["setup_ms"] = (time.perf_counter() - begin) * 1000
+                    begin = time.perf_counter()
+                    result["audit"] = audit_database(plan, db, catalog)
+                    timings["backend"].append(time.perf_counter() - begin)
+                else:
+                    from watcher.enums import EActionCard, ECharacterCard
+                    require(len(db["actions"]) == EActionCard.NumActions.value and catalog[2] == EActionCard.NumSharables.value
+                            and len(db["characters"]) == ECharacterCard.NumCharacters.value, "Catalog differs from generated enum boundaries")
+                    ctx = RuntimeContext(cfg=config, regions=region_table, clock=media_clock,
+                                         event_sink=sink.Receive, db=db, observer=observer)
+                    manager = FrameManager(client_type="Video", ctx=ctx, observation_sink=observation_sink)
+                    result["setup_ms"] = (time.perf_counter() - begin) * 1000
+                    managers[speed] = manager
+            if managers:
                 source = VideoSource(plan) if case["kind"] == "video" else None
                 if source:
                     frames = source.Frames()
-                    result["media"] = source.info
+                    media = source.info
                 else:
                     begin = time.perf_counter()
                     original = load_image(plan["source_path"])
                     timings["decode"].append(time.perf_counter() - begin)
                     frames = iter([(0, 0, original)])
-                    result["media"] = {"width": original.shape[1], "height": original.shape[0], "selected": 1}
+                    media = {"width": original.shape[1], "height": original.shape[0], "selected": 1}
+                resize = case["source"].get("resize")
+                if resize:
+                    media["resized_to"] = list(resize)
+                for result, *_ in runs.values():
+                    result["media"] = media
                 shape = None
                 try:
                     for index, timestamp, original in frames:
-                        media_clock.seconds, sink.frame = timestamp, index
+                        for _, media_clock, sink, _, _ in runs.values():
+                            media_clock.seconds, sink.frame = timestamp, index
                         begin = time.perf_counter()
-                        frame, origin = crop_frame(bgra(original), case["source"].get("roi"))
+                        cropped, origin = crop_frame(bgra(original), case["source"].get("roi"))
+                        frame = resize_frame(cropped, resize)
+                        scale = (cropped.shape[1] / frame.shape[1], cropped.shape[0] / frame.shape[0])
                         conversion = time.perf_counter() - begin
-                        timings["conversion"].append(conversion)
-                        if source and frame.shape != shape:
-                            check_geometry(frame, manager)
-                            shape = frame.shape
-                        if observer:
-                            observer.Begin(index, timestamp, frame, origin, (original.shape[1], original.shape[0]))
-                        state = manager.logic.state_name
-                        begin = time.perf_counter()
-                        if source:
-                            manager.OnFrameArrived(frame)
-                        else:
-                            result["observation"] = observe_image(plan, manager, frame, observer)
-                        elapsed = time.perf_counter() - begin
-                        timings["backend"].append(elapsed)
-                        states.setdefault(state, []).append(elapsed)
-                        if observer:
-                            observer.current["ms"] = round(elapsed * 1000, 3)
-                            observer.current.update(state=manager.logic.state_name, turn=manager.logic.turn.name, round=manager.logic.round)
-                            observer.End()
+                        for speed, (result, media_clock, sink, timings, states) in runs.items():
+                            manager = managers[speed]
+                            timings["conversion"].append(conversion)
+                            if source and frame.shape != shape:
+                                check_geometry(frame, manager)
+                            if observer:
+                                observer.Begin(index, timestamp, frame, origin, (original.shape[1], original.shape[0]), scale)
+                            state = manager.logic.state_name
+                            begin = time.perf_counter()
+                            if source:
+                                manager.OnFrameArrived(frame)
+                            else:
+                                result["observation"] = observe_image(plan, manager, frame, observer)
+                            elapsed = time.perf_counter() - begin
+                            timings["backend"].append(elapsed)
+                            states.setdefault(state, []).append(elapsed)
+                            if observer:
+                                observer.current["ms"] = round(elapsed * 1000, 3)
+                                observer.current.update(state=manager.logic.state_name, turn=manager.logic.turn.name, round=manager.logic.round)
+                                observer.End()
+                        shape = frame.shape
                 finally:
                     if source:
                         frames.close()
-                        timings["decode"] = source.decode_times
+                        for _, _, _, timings, _ in runs.values():
+                            timings["decode"] = source.decode_times
         except Exception as exc:
-            result.update(status="ERROR", reason=f"{type(exc).__name__}: {exc}", traceback=traceback.format_exc(),
+            if not runs:
+                raise
+            for result, media_clock, sink, _, _ in runs.values():
+                result.update(status="ERROR", reason=f"{type(exc).__name__}: {exc}", traceback=traceback.format_exc(),
                           last_frame=sink.frame, last_time=media_clock.seconds)
         finally:
             if observer:
                 observer.Close()
-        result.update(events=sink.events, transitions=sink.transitions, diagnostics=sink.diagnostics,
-                      frames=observer.frames if observer else [], search_regions=observer.search_regions if observer else [],
-                      timing={k: timing_stats(v) for k, v in timings.items()})
-        result["timing"]["backend_by_state"] = {k: timing_stats(v) for k, v in states.items()}
-        return result
+        for result, _, sink, timings, states in runs.values():
+            result.update(events=sink.events, transitions=sink.transitions, diagnostics=sink.diagnostics,
+                          frames=observer.frames if observer else [], search_regions=observer.search_regions if observer else [],
+                          timing={k: timing_stats(v) for k, v in timings.items()})
+            result["timing"]["backend_by_state"] = {k: timing_stats(v) for k, v in states.items()}
+        return {speed: run[0] for speed, run in runs.items()}

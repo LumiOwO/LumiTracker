@@ -226,7 +226,7 @@ class StudioRuntimeTests(unittest.TestCase):
     def start_server(self):
         self.opened = []
         httpd = server.create_studio_server(repo_root=self.root, opener=self.opened.append)
-        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
@@ -238,7 +238,7 @@ class StudioRuntimeTests(unittest.TestCase):
         request = urllib.request.Request(self.url + path, method=method,
                                          data=json.dumps(data or {}).encode() if method != "GET" else None)
         try:
-            with urllib.request.urlopen(request, timeout=2) as response:
+            with urllib.request.urlopen(request, timeout=10) as response:
                 return response.status, json.load(response)
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read().decode()
@@ -249,7 +249,7 @@ class StudioRuntimeTests(unittest.TestCase):
         data = b"\x00\x00\x01\x00\x01\x00fixture-icon"
         icon.write_bytes(data)
         self.start_server()
-        with urllib.request.urlopen(self.url + "/favicon.ico", timeout=2) as response:
+        with urllib.request.urlopen(self.url + "/favicon.ico", timeout=10) as response:
             self.assertEqual(response.status, 200)
             self.assertEqual(response.headers["Content-Type"], "image/x-icon")
             self.assertEqual(response.headers["Cache-Control"], "max-age=86400")
@@ -258,7 +258,7 @@ class StudioRuntimeTests(unittest.TestCase):
 
     def test_favicon_missing_in_isolated_repo_returns_no_content(self):
         self.start_server()
-        with urllib.request.urlopen(self.url + "/favicon.ico", timeout=2) as response:
+        with urllib.request.urlopen(self.url + "/favicon.ico", timeout=10) as response:
             self.assertEqual(response.status, 204)
             self.assertEqual(response.read(), b"")
 

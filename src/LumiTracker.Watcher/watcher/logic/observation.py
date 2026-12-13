@@ -73,6 +73,7 @@ class FrameObservation:
     has_pre_dice: bool = False
     resolved_tuning_preview: int | None = None
     resolved_entry_origin: str | None = None
+    resolved_pending_dice: tuple | None = None
 
     def to_dict(self):
         return asdict(self)
@@ -80,6 +81,8 @@ class FrameObservation:
     @classmethod
     def from_dict(cls, data):
         data = dict(data)
+        if data.get("resolved_pending_dice") is not None:
+            data["resolved_pending_dice"] = tuple(data["resolved_pending_dice"])
         for key in ("my_played", "op_played"):
             if key in data:
                 data[key] = tuple(data[key])

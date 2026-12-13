@@ -55,6 +55,14 @@ def bgra(image):
     return cv2.cvtColor(image, cv2.COLOR_BGR2BGRA) if image.shape[2] == 3 else image
 
 
+def resize_frame(image, size):
+    if size is None or image.shape[:2] == (size[1], size[0]):
+        return image
+    import cv2
+    down = size[0] * size[1] < image.shape[0] * image.shape[1]
+    return cv2.resize(image, tuple(size), interpolation=cv2.INTER_AREA if down else cv2.INTER_LINEAR)
+
+
 def crop_frame(image, roi):
     if roi is None:
         return image, (0, 0)

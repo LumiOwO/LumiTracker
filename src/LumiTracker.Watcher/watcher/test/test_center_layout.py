@@ -657,7 +657,8 @@ class RealLayoutTests(unittest.TestCase):
         plan = config.make_plan(self.pack, self.pack['cases'][case_id])
         ctx = make_context(self.db)
         ctx.regions.ApplyOverride((plan.get('profile') or {}).get('regions', {}))
-        frame = sources.bgra(sources.load_image(plan['source_path']))
+        frame, _ = sources.crop_frame(sources.bgra(sources.load_image(plan['source_path'])), plan['case']['source'].get('roi'))
+        frame = sources.resize_frame(frame, plan['case']['source'].get('resize'))
         task = task_type(ctx=ctx)
         task.dirty_gate = DirtyGate(ctx.clock)
         h, w = frame.shape[:2]
@@ -686,9 +687,11 @@ class RealLayoutTests(unittest.TestCase):
         self.assertEqual(costs, [2, 2, 2, 2, 2])
 
     def TestAllTwentyCenterFixturesIncludingSplitContours(self):
-        cases = [case for case in self.pack['cases'].values() if case['adapter'] == 'center_cards']
+        variants = [case for case in self.pack['cases'].values() if case['adapter'] == 'center_cards']
+        cases = [case for case in variants if case['source'].get('resize') is None]
         self.assertEqual(len(cases), 20)
-        for case in cases:
+        self.assertEqual({case['source']['path'] for case in variants}, {case['source']['path'] for case in cases})
+        for case in variants:
             with self.subTest(case=case['case_id']):
                 task = self.CaseTask(case['case_id'])
                 boxes, costs = task.DetectCenterCards()

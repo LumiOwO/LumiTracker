@@ -30,6 +30,25 @@ def video_case(case_id="one", **kwargs):
 
 
 class RemoteMediaTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        root = REPO / "agent/temp/backend-tests"
+        root.mkdir(parents=True, exist_ok=True)
+        cls.samples = tempfile.TemporaryDirectory(dir=root)
+        sample = Path(cls.samples.name) / "sample.mp4"
+        writer = cv2.VideoWriter(str(sample), cv2.VideoWriter_fourcc(*"avc1"), 10, (64, 64))
+        cls().assertTrue(writer.isOpened())
+        try:
+            for value in (40, 80, 120):
+                writer.write(np.full((64, 64, 3), value, np.uint8))
+        finally:
+            writer.release()
+        cls.sample_bytes = sample.read_bytes()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.samples.cleanup()
+
     def setUp(self):
         root = REPO / "agent/temp/backend-tests"
         root.mkdir(parents=True, exist_ok=True)
@@ -50,13 +69,7 @@ class RemoteMediaTests(unittest.TestCase):
                     "providers": {p: {"cookies_file": "", "cookies_from_browser": "", "proxy": ""} for p in media.PROVIDERS}}
         self.target = self.root / "media/nested/video.mp4"
         self.sample = self.root / "sample.mp4"
-        writer = cv2.VideoWriter(str(self.sample), cv2.VideoWriter_fourcc(*"avc1"), 10, (64, 64))
-        self.assertTrue(writer.isOpened())
-        try:
-            for value in (40, 80, 120):
-                writer.write(np.full((64, 64, 3), value, np.uint8))
-        finally:
-            writer.release()
+        self.sample.write_bytes(self.sample_bytes)
 
     def Download(self, argv, **kwargs):
         self.assertEqual(kwargs, {"shell": False, "capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace"})
@@ -478,7 +491,7 @@ class RemoteMediaTests(unittest.TestCase):
         previous = Path.cwd()
         try:
             os.chdir(self.root)
-            for flag in ("--media-config", "--pack", "--run", "--expectations", "--base", "--target", "--review"):
+            for flag in ("--tape-dir", "--media-config", "--pack", "--run", "--expectations", "--base", "--target", "--review"):
                 for equals in (False, True):
                     argv = ["run_pipeline.py", "doctor"] + ([flag + "=relative.json"] if equals else [flag, "relative.json"])
                     with patch.object(sys, "argv", argv), patch.object(sys, "path", list(sys.path)):

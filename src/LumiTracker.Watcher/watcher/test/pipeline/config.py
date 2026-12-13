@@ -8,6 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[5]
+TAPES = REPO / "agent/temp/backend-tests/tapes"
 RUNS = REPO / "agent/temp/backend-tests/runs"
 DEFAULT_PACK = REPO / "cards/testcases/pack.json"
 DB_FILES = ("db.json", "templates.npz")
@@ -126,6 +127,9 @@ def validate_case(case):
         source = case.get("source", {})
         require(isinstance(source, dict) and isinstance(source.get("root"), str)
                 and isinstance(source.get("path"), str) and source["path"], "Source needs root and path")
+        resize = source.get("resize")
+        require(resize is None or (isinstance(resize, list) and len(resize) == 2
+                and all(type(v) is int and v > 0 for v in resize)), "Invalid source.resize")
         roi = source.get("roi")
         require(roi is None or isinstance(roi, list) and len(roi) == 4 and all(type(v) is int for v in roi)
                 and 0 <= roi[0] < roi[2] and 0 <= roi[1] < roi[3], "Invalid pixel ROI")
