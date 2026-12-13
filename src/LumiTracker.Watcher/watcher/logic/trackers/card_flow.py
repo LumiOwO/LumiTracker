@@ -47,13 +47,15 @@ class CardFlowLogic:
         self.deck_dst_size = None
         self.invalid_card_back_notified = False
         self._backs_distinguishable = False
+        self._current_obs = None
+        self._resolve_entry = None
 
     @staticmethod
     def _ProbeDeadline(info):
         disappear = info.t_disappear if info.t_disappear is not None else info.t_end
         return disappear + (0.90 if max(info.max_my_flip, info.max_op_flip) >= FLIP_THRESHOLD else 0.45)
 
-    def Observe(self, obs):
+    def Observe(self, obs, resolve_entry=None):
         now = obs.t
         if (self.need_dump and self.machine.round > 1
                 and not (self.machine.my_card_back_ready and self.machine.op_card_back_ready)
@@ -92,8 +94,12 @@ class CardFlowLogic:
                 info.max_down_glide = max(info.max_down_glide, probe.down_glide)
                 info.probe_frames += 1
         if self.need_dump:
-            while self.signal_queue and self._DumpDetected(self.signal_queue[0]):
-                self.signal_queue.popleft()
+            self._current_obs, self._resolve_entry = obs, resolve_entry
+            try:
+                while self.signal_queue and self._DumpDetected(self.signal_queue[0]):
+                    self.signal_queue.popleft()
+            finally:
+                self._current_obs = self._resolve_entry = None
 
     def _ObserveCenter(self, obs):
         now, count = obs.t, obs.center_count
@@ -259,8 +265,12 @@ class CardFlowLogic:
             elif not self.invalid_card_back_notified:
                 self.machine.LogDebug(info="card_back_uncalibrated_skip")
                 self.invalid_card_back_notified = True
-        elif self.machine.my_card_back_ready and info.probe_frames >= 2 and info.observed_turn == ETurn.My and not info.occluded:
-            event_type = EGameEvent.MyDiscard
+        elif self.machine.my_card_back_ready and info.probe_frames >= 2 and not info.occluded:
+            obs, resolve_entry = self._current_obs, self._resolve_entry
+            origin = (resolve_entry(info.t_onset, info.snapshot_id) if resolve_entry is not None
+                      else (obs.resolved_entry_origin if obs is not None and obs.resolved_entry_origin is not None else "unknown"))
+            if origin == "my" or (origin == "unknown" and info.observed_turn == ETurn.My):
+                event_type = EGameEvent.MyDiscard
         if event_type == EGameEvent.Invalid:
             self.machine.LogDebug(info="card_flow_unresolved", cards=info.cards)
         self._DumpEventType(event_type, info)
@@ -299,7 +309,7 @@ class CardFlowTracker(CardFlowLogic, LogicTracker):
             super().Reset()
 
     def Step(self, ctx):
-        self.Observe(ctx.obs)
+        self.Observe(ctx.obs, resolve_entry=ctx.resolve_entry)
 
     def FillDirective(self, machine, d):
         d.need_center = d.need_deck = d.center_respect_board_guard = True

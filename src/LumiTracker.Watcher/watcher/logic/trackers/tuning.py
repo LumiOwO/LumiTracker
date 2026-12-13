@@ -28,10 +28,15 @@ class TuningTracker(LogicTracker):
         self.observer_tune_filter.Reset()
 
     @staticmethod
-    def _DiceChanged(obs):
-        return (obs.has_pre_dice and obs.dice_delta_frac is not None and obs.dice_delta_mean is not None
-                and obs.dice_delta_frac >= 0.04 and obs.dice_delta_mean >= 3.5
-                and (obs.pre_dice_count < 0 or obs.post_dice_count < 0 or obs.post_dice_count >= obs.pre_dice_count))
+    def _DiceStatsChanged(delta_frac, delta_mean, pre_count, post_count):
+        return (delta_frac is not None and delta_mean is not None
+                and delta_frac >= 0.04 and delta_mean >= 3.5
+                and (pre_count < 0 or post_count < 0 or post_count >= pre_count))
+
+    @classmethod
+    def _DiceChanged(cls, obs):
+        return obs.has_pre_dice and cls._DiceStatsChanged(
+            obs.dice_delta_frac, obs.dice_delta_mean, obs.pre_dice_count, obs.post_dice_count)
 
     def _RequestDice(self, directive):
         self._eval_token += 1
@@ -63,6 +68,15 @@ class TuningTracker(LogicTracker):
             directive.clear_tuning_state = True
             return
         if obs.board_dimmed:
+            if self.pending_confirm is not None and not self._awaiting_dice:
+                exit_t, enter_t, valid_after = self.pending_confirm
+                settled = ctx.resolve_pending_dice(exit_t) if ctx.resolve_pending_dice else None
+                if settled is not None and self._DiceStatsChanged(*settled):
+                    card = resolve_preview(valid_after, enter_t, lookback_s=1.80) if resolve_preview else -1
+                    self.machine.EmitEvent(EGameEvent.MyDiscard, cards=[card], reason="tuned")
+                    self._preview_valid_after = exit_t
+                    directive.invalidate_preview_before_t = exit_t
+                    directive.clear_dice_baseline = True
             self.pending_confirm = None
             self._awaiting_dice = False
             if self._play_invalidated_dim:

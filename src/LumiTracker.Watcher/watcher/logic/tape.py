@@ -38,6 +38,11 @@ def replay_tape(tape_path, observer_mode="auto"):
     events = []
     for obs in read_tape(tape_path):
         resolved = obs.resolved_tuning_preview
-        emitted, _ = engine.Step(obs, resolve_preview=lambda *args, **kwargs: -1 if resolved is None else resolved)
+        origin = obs.resolved_entry_origin
+        emitted, _ = engine.Step(
+            obs,
+            resolve_preview=lambda *args, **kwargs: -1 if resolved is None else resolved,
+            resolve_entry=(lambda *args, **kwargs: origin) if origin is not None else None,
+        )
         events.extend(emitted)
     return events

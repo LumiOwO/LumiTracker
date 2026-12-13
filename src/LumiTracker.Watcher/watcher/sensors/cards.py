@@ -1,5 +1,6 @@
 """Card recognition, center layouts, and raw motion cues."""
 
+from collections import deque
 import os
 import cv2
 import numpy as np
@@ -824,6 +825,9 @@ class CenterLayoutSensor(VisualSensor):
 
 
 class DeckFlowSensor(VisualSensor):
+    # Buffed draws (e.g. cost-reduction glow/arrows) drop card-back NCC to ~0.64-0.76 while non-draw noise stays <0.35.
+    DECK_MATCH_THRESHOLD = 0.62
+
     def __init__(self, ctx):
         super().__init__(ctx)
         self.my_deck_crop = self.op_deck_crop = None
@@ -893,10 +897,8 @@ class DeckFlowSensor(VisualSensor):
         # Template matching
         result = cv2.matchTemplate(gray, card_back, cv2.TM_CCOEFF_NORMED)
 
-        # Set threshold
-        threshold = 0.8
         _, max_val, _, max_loc = cv2.minMaxLoc(result)
-        found = max_val > threshold
+        found = max_val > self.DECK_MATCH_THRESHOLD
         self.ObserveRegion(name, deck_crop, not found, dependencies=dependencies)
 
         return int(max_loc[0]) if found else None
@@ -916,15 +918,74 @@ class DeckFlowSensor(VisualSensor):
 
 
 class DepartureProbeSensor(VisualSensor):
+    ENTRY_SAMPLE_INTERVAL = 0.032
+    ENTRY_THUMB_SIZE = (12, 18)
+
     def __init__(self, ctx):
         super().__init__(ctx)
         self._glide_templates = {}
         self._probe_times = {}
+        self._entry_ring = deque(maxlen=45)
+        self._last_entry_t = float("-inf")
+        self._entry_geom = None
 
     def Reset(self, scope="all"):
         super().Reset(scope)
         self._glide_templates.clear()
         self._probe_times.clear()
+        self._entry_ring.clear()
+        self._last_entry_t = float("-inf")
+
+    def OnResize(self, client_width, client_height, ratio_type):
+        self.Reset()
+        anchor = self.ResolveRegion(ERegionType.FlowAnchor, client_width, client_height, ratio_type)
+        aw, ah = max(1, anchor.width), max(1, anchor.height)
+        cx = client_width // 2
+        x0 = max(0, cx - round(1.5 * aw))
+        x1 = min(client_width, cx + round(1.5 * aw))
+        if x1 <= x0 or client_height <= 0:
+            self._entry_geom = None
+            return
+        tw, th = self.ENTRY_THUMB_SIZE
+        col_w = max(tw + 2, round((x1 - x0) * tw / aw))
+        col_h = max(th * 3, round(client_height * th / ah))
+        c_mid_y = (anchor.top + 0.5 * ah) * col_h / max(1, client_height)
+        self._entry_geom = (x0, x1, col_w, col_h, c_mid_y)
+
+    def ResolveEntryOrigin(self, onset_t, snapshot_id):
+        if snapshot_id is None or self._entry_geom is None:
+            return "unknown"
+        snapshot = self.center.snapshots.get(snapshot_id)
+        if snapshot is None:
+            return "unknown"
+        frames = [col for ts, col in self._entry_ring if onset_t - 0.38 <= ts <= onset_t - 0.02]
+        if not frames:
+            return "unknown"
+        _, thumb = snapshot
+        tw, th = self.ENTRY_THUMB_SIZE
+        _, _, _, col_h, c_mid_y = self._entry_geom
+        tmpls = (
+            cv2.resize(thumb, (tw, th), interpolation=cv2.INTER_AREA),
+            cv2.resize(thumb, (max(4, round(tw * 0.80)), max(6, round(th * 0.80))), interpolation=cv2.INTER_AREA),
+        )
+        up_max = dn_max = -1.0
+        for col in reversed(frames):
+            for tm in tmpls:
+                if col.shape[0] < tm.shape[0] or col.shape[1] < tm.shape[1]:
+                    continue
+                res = cv2.matchTemplate(col, tm, cv2.TM_CCOEFF_NORMED)
+                # Leave an 8px halo above center so multi-card rising overshoot does not pollute upper corridor.
+                up_cut = max(1, int(round(c_mid_y - 8.0 - tm.shape[0] * 0.5)))
+                dn_start = min(res.shape[0] - 1, int(round(c_mid_y + 4.0 - tm.shape[0] * 0.5)))
+                # Exclude the bottom static resting-hand strip (y > 0.84) so identical hand cards cannot mimic a rise.
+                dn_end = max(dn_start + 1, min(res.shape[0], int(round(col_h * 0.84 - tm.shape[0] * 0.5))))
+                up_max = max(up_max, float(res[:up_cut].max()))
+                dn_max = max(dn_max, float(res[dn_start:dn_end].max()))
+        if dn_max >= 0.58 and dn_max >= up_max + 0.05:
+            return "my"
+        if len(frames) >= 2:
+            return "op"
+        return "unknown"
 
     def _ProbeDeparture(self, snapshot_id, box, thumb, need_flip, need_glide):
         my_flip = op_flip = down_glide = 0.0
@@ -983,6 +1044,15 @@ class DepartureProbeSensor(VisualSensor):
 
     def Sense(self, frame, t, directive, obs):
         self.Begin(frame, directive)
+        if (directive.need_center and not obs.board_dimmed and obs.center_count == 0
+                and self._entry_geom is not None and t - self._last_entry_t >= self.ENTRY_SAMPLE_INTERVAL - 1e-9):
+            x0, x1, col_w, col_h, _ = self._entry_geom
+            # 3x bilinear SIMD downsample -> gray -> exact 3x3 INTER_AREA keeps 720p..4K alias-free at ~58us.
+            scaled = cv2.resize(frame[:, x0:x1], (col_w * 3, col_h * 3), interpolation=cv2.INTER_LINEAR)
+            if scaled.ndim == 3:
+                scaled = cv2.cvtColor(scaled, cv2.COLOR_BGRA2GRAY if scaled.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
+            self._entry_ring.append((t, cv2.resize(scaled, (col_w, col_h), interpolation=cv2.INTER_AREA)))
+            self._last_entry_t = t
         if not obs.board_dimmed:
             for request in directive.departure_probes:
                 if request.snapshot_id == directive.active_center_snapshot_id and obs.center_count > 0:

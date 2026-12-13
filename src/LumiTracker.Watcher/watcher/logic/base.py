@@ -14,6 +14,8 @@ class StepContext:
     directive: object
     resolve_preview: object = None
     signals: dict = field(default_factory=dict)
+    resolve_entry: object = None
+    resolve_pending_dice: object = None
 
 
 class LogicTracker:

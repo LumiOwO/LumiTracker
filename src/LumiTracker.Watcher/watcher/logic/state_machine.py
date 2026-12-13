@@ -144,7 +144,7 @@ class GameStateMachine:
         if clear_backs: self.my_card_back_ready = self.op_card_back_ready = False
         for flt in (self.round_filter, self.turn_filter, self.history_filter): flt.Reset()
 
-    def Step(self, obs, resolve_preview=None):
+    def Step(self, obs, resolve_preview=None, resolve_entry=None, resolve_pending_dice=None):
         self.clock.Update(obs)
         self._events, directive = [], SensorDirective()
         if self._prev_t is not None and obs.t < self._prev_t: self._Rollback(directive)
@@ -189,7 +189,8 @@ class GameStateMachine:
                                starts_first=None if self.first_turn == ETurn.Null else self.first_turn == ETurn.My)
                 self._Transition("GameNotStarted", directive)
                 return self._events, self._Directive(directive)
-        ctx = StepContext(self, obs, raw_turn, directive, resolve_preview)
+        ctx = StepContext(self, obs, raw_turn, directive, resolve_preview,
+                          resolve_entry=resolve_entry, resolve_pending_dice=resolve_pending_dice)
         self._StepTrackers(ctx, global_only=True)
         if self.state_name != "GameNotStarted": self._StepTrackers(ctx)
         if self.state_name == "GameNotStarted":

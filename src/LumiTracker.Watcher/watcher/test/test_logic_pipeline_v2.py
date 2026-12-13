@@ -1025,7 +1025,7 @@ class LogicPipelineV2Tests(unittest.TestCase):
                 self.At(float(t))
                 self.TuningTick(task)
             recognize.assert_not_called()
-        self.assertLessEqual(len(task.tuning_ring), 20)
+        self.assertLessEqual(len(task.tuning_ring), 31)
         previous = list(task.tuning_ring)
         self.fm.logic.trackers["Played"].my_played.card_id_signal = 2
         self.At(1.05)
@@ -1034,10 +1034,10 @@ class LogicPipelineV2Tests(unittest.TestCase):
         self.assertEqual(len(task.tuning_ring), len(previous))
         self.assertIs(task.tuning_ring[-1], previous[-1])
         self.fm.logic.trackers["Played"].my_played.card_id_signal = -1
-        self.At(1.09)
+        self.At(1.07)
         self.TuningTick(task)
         self.assertEqual(len(task.tuning_ring), len(previous))
-        self.At(1.10)
+        self.At(1.09)
         self.TuningTick(task)
         self.assertEqual(len(task.tuning_ring), len(previous) + 1)
         task.Reset()
@@ -1425,6 +1425,9 @@ class LogicPipelineReplayTests(unittest.TestCase):
                 tuned = [e for e in result["events"] if e["type"] == "MyDiscard" and e["payload"].get("reason") == "tuned"]
                 self.assertEqual(len(tuned), int(name == "video-bv-tuning-interval"), name)
                 if tuned: self.assertEqual(tuned[0]["payload"]["cards"], [44])
+                if name == "video-bv-tuning-interval":
+                    effect = [e for e in result["events"] if e["type"] == "MyDiscard" and e["payload"].get("reason") == "effect"]
+                    self.assertEqual([e["payload"]["cards"] for e in effect], [[443]])
                 if name == "video-test0":
                     self.assertEqual([e["payload"]["card_id"] for e in result["events"]
                         if e["type"] == "OpPlayed" and 62 <= e["time"] <= 64], [137, 104])
@@ -1725,6 +1728,149 @@ class SensorPipelineV22Tests(unittest.TestCase):
         self.assertIsNotNone(manager.logic.trackers["CardFlow"]._active_info)
         self.assertIsNotNone(manager.logic.trackers["CardFlow"]._active_info.snapshot_id)
         self.assertEqual(len(manager.logic.directive.departure_probes), 1)
+
+    def TestEntryOriginDistinguishesLowerAndUpperCorridors(self):
+        manager, _, _ = self.Manager()
+        dep = manager.sensors.departure
+        rng = np.random.RandomState(7)
+        thumb = rng.randint(30, 230, (36, 24), dtype=np.uint8)
+        manager.sensors.center.snapshots[99] = (CropBox(280, 120, 360, 240), thumb)
+        # Empty ring must return unknown so pure-logic fallback stays safe.
+        self.assertEqual(dep.ResolveEntryOrigin(1.0, 99), "unknown")
+        _, _, col_w, col_h, c_mid_y = dep._entry_geom
+        card = cv2.resize(thumb, dep.ENTRY_THUMB_SIZE, interpolation=cv2.INTER_AREA)
+        ch, cw = card.shape
+        cx = (col_w - cw) // 2
+        # Lower corridor rise -> "my".
+        dep._entry_ring.clear()
+        for ts in (0.75, 0.85, 0.92):
+            col = np.full((col_h, col_w), 90, dtype=np.uint8)
+            y0 = min(col_h - ch, int(round(c_mid_y)) + 5)
+            col[y0:y0 + ch, cx:cx + cw] = card
+            dep._entry_ring.append((ts, col))
+        self.assertEqual(dep.ResolveEntryOrigin(1.0, 99), "my")
+        # Lower corridor rise with a slight 5px bounce overshoot above center -> still "my".
+        dep._entry_ring.clear()
+        for ts, dy in ((0.75, 8), (0.85, 5), (0.92, -5)):
+            col = np.full((col_h, col_w), 90, dtype=np.uint8)
+            y0 = max(0, min(col_h - ch, int(round(c_mid_y - ch * 0.5)) + dy))
+            col[y0:y0 + ch, cx:cx + cw] = card
+            dep._entry_ring.append((ts, col))
+        self.assertEqual(dep.ResolveEntryOrigin(1.0, 99), "my")
+        # Upper corridor descent -> "op".
+        dep._entry_ring.clear()
+        for ts in (0.75, 0.85, 0.92):
+            col = np.full((col_h, col_w), 90, dtype=np.uint8)
+            y0 = max(0, int(round(c_mid_y)) - ch - 5)
+            col[y0:y0 + ch, cx:cx + cw] = card
+            dep._entry_ring.append((ts, col))
+        self.assertEqual(dep.ResolveEntryOrigin(1.0, 99), "op")
+        # Card sitting statically in bottom resting-hand strip (y > 0.84) must not trigger "my".
+        dep._entry_ring.clear()
+        for ts in (0.75, 0.85, 0.92):
+            col = np.full((col_h, col_w), 90, dtype=np.uint8)
+            y0 = col_h - ch
+            col[y0:y0 + ch, cx:cx + cw] = card
+            dep._entry_ring.append((ts, col))
+        self.assertEqual(dep.ResolveEntryOrigin(1.0, 99), "op")
+        # Blank bright ring with >= 2 frames (neither corridor) -> "op" (never fabricate my discard).
+        dep._entry_ring.clear()
+        for ts in (0.80, 0.90):
+            dep._entry_ring.append((ts, np.full((col_h, col_w), 90, dtype=np.uint8)))
+        self.assertEqual(dep.ResolveEntryOrigin(1.0, 99), "op")
+
+    def TestEntryOriginMultiResolutionAndRedCardBgra(self):
+        from watcher.logic.observation import FrameObservation, SensorDirective
+        manager, _, _ = self.Manager()
+        dep = manager.sensors.departure
+        rng = np.random.default_rng(11)
+        # Red-channel-rich card art (flat green channel) to verify BGRA grayscale anti-aliased sampling across 720p..4K.
+        base_r = rng.integers(30, 240, size=(180, 120), dtype=np.uint8)
+        base_r = cv2.GaussianBlur(base_r, (7, 7), 0)
+        card_bgra = np.zeros((180, 120, 4), dtype=np.uint8)
+        card_bgra[:, :, 2] = base_r
+        card_bgra[:, :, 1] = 60
+        card_bgra[:, :, 0] = 40
+        card_bgra[:, :, 3] = 255
+        thumb = cv2.cvtColor(cv2.resize(card_bgra, (24, 36), interpolation=cv2.INTER_AREA), cv2.COLOR_BGRA2GRAY)
+        directive = SensorDirective(need_center=True)
+        for width, height in ((1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)):
+            dep.OnResize(width, height, ERatioType.E16_9)
+            anchor = dep.ResolveRegion(ERegionType.FlowAnchor, width, height, ERatioType.E16_9)
+            cw, ch = anchor.width, anchor.height
+            scaled = cv2.resize(card_bgra, (cw, ch), interpolation=cv2.INTER_AREA)
+            for ts, y_frac in ((0.72, 0.62), (0.80, 0.56), (0.88, 0.50)):
+                frame = np.full((height, width, 4), (40, 60, 50, 255), dtype=np.uint8)
+                x0 = (width - cw) // 2
+                y0 = max(0, min(height - ch, int(round(height * y_frac - ch * 0.5))))
+                frame[y0:y0 + ch, x0:x0 + cw] = scaled
+                obs = FrameObservation(t=ts, center_count=0, board_dimmed=False)
+                dep.Sense(frame, ts, directive, obs)
+            manager.sensors.center.snapshots[7] = (anchor, thumb)
+            self.assertEqual(dep.ResolveEntryOrigin(1.0, 7), "my", f"Failed at {width}x{height}")
+
+    def TestDeckFlowDetectsBuffedOverlayDrawAndRejectsBackground(self):
+        from watcher.sensors.cards import DeckFlowSensor
+        manager, _, _ = self.Manager()
+        sensor = manager.sensors.deck
+        sensor.OnResize(1920, 1080, ERatioType.E16_9)
+        crop = sensor.my_deck_crop
+        # High-contrast structured synthetic card back placed inside my_deck_crop.
+        cb_h, cb_w = int(round(crop.height * 0.45)), int(round(crop.height * 0.30))
+        yy, xx = np.mgrid[0:cb_h, 0:cb_w]
+        back = (((xx // 6 + yy // 6) % 2) * 140 + 40).astype(np.uint8)
+        sensor.card_backs.my_card_back = back
+        frame = np.full((1080, 1920, 3), 24, dtype=np.uint8)
+        sensor.frame_buffer = frame
+        self.assertIsNone(sensor.DetectDeckPosition(False))
+
+        # Place card back with a bright cost-reduction buff overlay dropping NCC into (0.62, 0.80).
+        buffed = back.copy()
+        buffed[cb_h // 3 : (cb_h * 2) // 3, cb_w // 3 : cb_w // 3 + max(3, cb_w // 5)] = 250
+        y0 = crop.top + (crop.height - cb_h) // 2
+        x0 = crop.left + 30
+        frame[y0:y0 + cb_h, x0:x0 + cb_w] = np.repeat(buffed[:, :, None], 3, axis=2)
+        manager.sensors.dirty_gate.Invalidate()
+        compact = cv2.resize(frame[crop.top:crop.bottom, crop.left:crop.right],
+                             sensor.deck_dst_size, interpolation=cv2.INTER_LINEAR)
+        gray = cv2.cvtColor(compact, cv2.COLOR_BGR2GRAY)
+        sensor._IsCardBackValid(False)
+        score = float(cv2.minMaxLoc(cv2.matchTemplate(
+            gray, sensor.card_backs.my_card_back_scaled, cv2.TM_CCOEFF_NORMED))[1])
+        self.assertGreater(score, DeckFlowSensor.DECK_MATCH_THRESHOLD)
+        self.assertLess(score, 0.80)
+        detected_x = sensor.DetectDeckPosition(False)
+        self.assertIsNotNone(detected_x)
+
+    def TestGameStartRejectsSmallPopupVsAndAcceptsFullVs(self):
+        manager, _, _ = self.Manager()
+        sensor = manager.sensors.game_start
+        sensor.OnResize(1920, 1080, ERatioType.E16_9)
+        box = sensor.crop_box
+        with patch.object(sensor, "MatchBanner", return_value=("game_start", 1.7)) as match_mock:
+            # Small ~38% matchmaking popup VS must be rejected before MatchBanner.
+            small = np.full((1080, 1920, 3), 65, dtype=np.uint8)
+            sw, sh = round(box.width * 0.38), round(box.height * 0.38)
+            sx = box.left + (box.width - sw) // 2
+            sy = box.top + (box.height - sh) // 2
+            small[sy:sy + sh, sx:sx + sw] = 220
+            sensor.frame_buffer = small
+            hit, dist = sensor.DetectStart()
+            self.assertFalse(hit)
+            self.assertEqual(dist, 100.0)
+            match_mock.assert_not_called()
+
+            # Full-size ~96% real VS loading banner must pass through to MatchBanner.
+            full = np.full((1080, 1920, 3), 180, dtype=np.uint8)
+            fw, fh = round(box.width * 0.96), round(box.height * 0.95)
+            fx = box.left + (box.width - fw) // 2
+            fy = box.top + (box.height - fh) // 2
+            full[fy:fy + fh, fx:fx + fw] = 252
+            sensor.frame_buffer = full
+            hit, dist = sensor.DetectStart()
+            self.assertTrue(hit)
+            self.assertEqual(dist, 1.7)
+            match_mock.assert_called_once()
 
 
 def load_tests(loader, tests, pattern):

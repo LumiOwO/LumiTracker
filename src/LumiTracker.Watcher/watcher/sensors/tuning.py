@@ -14,11 +14,11 @@ class TuningDiceSensor(VisualSensor):
         self.Reset()
 
     def Reset(self, scope="all"):
-        self.tuning_ring = deque(maxlen=36)
+        self.tuning_ring = deque(maxlen=60)
         self.observer_ring = deque(maxlen=36)
         self.frozen_previews = []
         self.ClearDiceBaseline()
-        self.InvalidatePreviewBefore(float("-inf"))
+        self._preview_valid_after = self._last_sample_t = float("-inf")
 
     def OnResize(self, client_width, client_height, ratio_type):
         self.Reset()
@@ -48,7 +48,22 @@ class TuningDiceSensor(VisualSensor):
         self.pre_dice_count = -1
 
     def InvalidatePreviewBefore(self, t):
-        self._preview_valid_after = self._last_sample_t = t
+        self._preview_valid_after = t
+        self._last_sample_t = max(self._last_sample_t, t)
+
+    def EvaluatePendingDice(self, after_t):
+        if self.pre_dice_lab is None:
+            return None
+        post = next((s for s in reversed(self.tuning_ring) if s[0] >= after_t + 0.08), None)
+        if post is None:
+            return None
+        delta = np.linalg.norm(post[2] - self.pre_dice_lab, axis=2)
+        return (
+            float(np.mean(delta > 18.0)),
+            float(delta.mean()),
+            self.pre_dice_count,
+            ReadDiceCount(post[3], self.ctx.db.templates),
+        )
 
     def _Badge(self):
         return cv2.cvtColor(self.Crop(self.badge_box), cv2.COLOR_BGR2GRAY)
@@ -77,7 +92,7 @@ class TuningDiceSensor(VisualSensor):
             gray = cv2.cvtColor(self.Crop(self.chev_search), cv2.COLOR_BGR2GRAY)
             obs.tuning_chevron_score = MatchTuningChevron(gray, self.chevron, self.chev_box.width, self.chev_box.height)
             obs.tuning_chevron_threshold = self.chevron_threshold
-        interval = 0.10 if directive.need_observer_dice_ring else 0.05
+        interval = 0.10 if directive.need_observer_dice_ring else 0.033
         if ((directive.need_tuning_ring or directive.need_observer_dice_ring) and not obs.board_dimmed
                 and obs.board_calibrated and obs.t - self._last_sample_t >= interval - 1e-9):
             preview = None if directive.need_observer_dice_ring else cv2.resize(self.Crop(self.preview_box), (96, 144),

@@ -17,6 +17,7 @@ class StartingHandTracker(LogicTracker):
         elif scope == "rollback":
             for flt in self.select.filters:
                 flt.Reset()
+            self.select.ClearTimers()
 
     def Step(self, ctx):
         self.select.Observe(ctx.obs)

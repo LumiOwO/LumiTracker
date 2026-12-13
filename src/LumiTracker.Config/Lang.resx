@@ -648,6 +648,6 @@
     <value>Tuned</value>
   </data>
   <data name="SubTab_Discarded" xml:space="preserve">
-    <value>Discarded</value>
+    <value>Tuned / Discarded</value>
   </data>
 </root>

@@ -72,6 +72,7 @@ class FrameObservation:
     post_dice_count: int = -1
     has_pre_dice: bool = False
     resolved_tuning_preview: int | None = None
+    resolved_entry_origin: str | None = None
 
     def to_dict(self):
         return asdict(self)

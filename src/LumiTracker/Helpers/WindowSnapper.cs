@@ -171,6 +171,7 @@ namespace LumiTracker.Helpers
                 _bOutside = bOutside;
                 // force update
                 _lastBounds = new Rect();
+                _lastForeground = IntPtr.Zero;
             }
         }
 

@@ -134,7 +134,17 @@ class FrameManager:
             obs.resolved_tuning_preview = card
             return card
 
-        events, _ = self.logic.Step(obs, resolve_preview=resolve_preview)
+        def resolve_entry(onset_t, snapshot_id):
+            origin = self.sensors.ResolveEntryOrigin(onset_t, snapshot_id)
+            obs.resolved_entry_origin = origin
+            return origin
+
+        events, _ = self.logic.Step(
+            obs,
+            resolve_preview=resolve_preview,
+            resolve_entry=resolve_entry,
+            resolve_pending_dice=self.sensors.EvaluatePendingDice,
+        )
         if self.observation_sink is not None:
             self.observation_sink(obs)
 

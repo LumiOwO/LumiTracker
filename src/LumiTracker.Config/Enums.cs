@@ -190,7 +190,7 @@ namespace LumiTracker.Config
                 EClientType.CloudPC => ["Genshin Impact Cloud Game.exe"],
                 EClientType.CloudWeb => ["chrome.exe", "firefox.exe", "msedge.exe"],
                 // Extra types, not displayed in the app
-                EClientType.Video => ["PotPlayerMini64.exe", "Honeyview.exe"],
+                EClientType.Video => ["PotPlayerMini64.exe"],
                 EClientType.WeMeet => ["wemeetapp.exe"],
                 _ => ["YuanShen.exe"] // the default case
             };

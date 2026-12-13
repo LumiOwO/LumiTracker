@@ -6,6 +6,8 @@ from watcher.logic.stream_filter import StreamFilter, FAST_PROFILE
 
 
 class CardSelectHelper:
+    STARTING_ABSENT_CLEAR_TIME = 0.25
+
     def __init__(self, engine, count=1, starting=False):
         self.engine = engine
         self.starting = starting
@@ -16,15 +18,33 @@ class CardSelectHelper:
         self.prev_counts = Counter(previous)
         self.cards = [-1] * self.n_cards
         self.filters = [StreamFilter(-1, ctx=self.engine, **FAST_PROFILE) for _ in self.cards]
+        self._absent_since = [None] * self.n_cards
+
+    def ClearTimers(self):
+        self._absent_since = [None] * self.n_cards
 
     def Observe(self, obs):
         valid = obs.center_count == self.n_cards and len(obs.center_slots) == self.n_cards
+        now = obs.t
         for i, flt in enumerate(self.filters):
             if valid and obs.center_slots[i][0] == -2:
                 continue
+            raw_card = obs.center_slots[i][0] if valid else -1
             card = flt.Filter(*(obs.center_slots[i] if valid else (-1, 0, None)))
             if card >= 0:
                 self.cards[i] = card
+                self._absent_since[i] = None
+            elif self.starting and valid:
+                if raw_card >= 0:
+                    self._absent_since[i] = None
+                elif self.cards[i] >= 0:
+                    if self._absent_since[i] is None:
+                        self._absent_since[i] = now
+                    elif now - self._absent_since[i] >= self.STARTING_ABSENT_CLEAR_TIME:
+                        self.cards[i] = -1
+                        self._absent_since[i] = None
+            else:
+                self._absent_since[i] = None
 
     def Flush(self, need_reset=True):
         current = Counter(self.cards)

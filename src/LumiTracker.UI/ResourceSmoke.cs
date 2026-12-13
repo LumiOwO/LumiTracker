@@ -54,6 +54,8 @@ namespace LumiTracker.UI
                 coordinator.Process(Cards(EGameEvent.MyCreateDeck, [tracked, ordinary]));
                 coordinator.Process(Cards(EGameEvent.InitialDeck, Enumerable.Repeat(ordinary, 30).ToArray()));
                 coordinator.Process(new GameEventMessage { Event = EGameEvent.MyPlayed, Data = new() { ["card_id"] = ordinary } });
+                coordinator.Process(new GameEventMessage { Event = EGameEvent.OpPlayed, Data = new() { ["card_id"] = ordinary } });
+                coordinator.Process(Cards(EGameEvent.OpCreateDeck, [tracked, tracked]));
                 coordinator.Process(new GameEventMessage { Event = EGameEvent.Round, Data = new() { ["round"] = 2 } });
                 keepZero.Add(ordinary).Remove(ordinary);
                 chronological.Add(ordinary).Add(tracked);
@@ -85,13 +87,20 @@ namespace LumiTracker.UI
             Assert(ReferenceEquals(originalView, chronological.View) && chronological.View.Count == 0,
                 "Match reset replaced the observable view.");
 
-            Assert(model.MyCards.SequenceEqual([model.MyHandList,
+            Assert(model.MyCards.SequenceEqual([model.MyDiscardedList,
                 model.MyInDeckList,
-                model.MyPlayedList,
-                model.MyTunedList,
-                model.MyDiscardedList]), "Overlay zone order failed.");
-            Assert(model.MyHandList.IsExpanded && !model.MyTunedList.IsExpanded && !model.MyDiscardedList.IsExpanded,
+                model.MyPlayedList]), "Overlay zone order failed.");
+            Assert(model.MyDiscardedList.IsExpanded && model.MyInDeckList.IsExpanded && !model.MyPlayedList.IsExpanded,
                 "Zone expansion defaults failed.");
+            Assert(model.OpCards.SequenceEqual([model.OpInDeckList, model.OpPlayedList]),
+                "Opponent overlay zone order failed.");
+            Assert(model.OpInDeckList.IsExpanded && model.OpPlayedList.IsExpanded,
+                "Opponent zone expansion defaults failed.");
+            Assert(model.OpInDeckList.Count == 2 && model.OpInDeckList.Data[tracked].Count == 2
+                && !model.OpInDeckList.Data.ContainsKey(-1),
+                "Opponent created deck cards failed.");
+            Assert(model.OpPlayedList.Count == 1 && model.OpPlayedList.Data[ordinary].Count == 1,
+                "Opponent played card notification failed.");
             var tab = new DeckWindowCardListTab
             {
                 ViewModel = model,
@@ -109,23 +118,23 @@ namespace LumiTracker.UI
             double ZoneHeight(CardList zone) => VisualChildren<ListView>(tab)
                 .First(view => ReferenceEquals(view.ItemsSource, zone.View)).ActualHeight;
             ArrangeTab();
-            double emptyHeight = ZoneHeight(model.MyHandList);
+            double emptyHeight = ZoneHeight(model.MyDiscardedList);
             int beforeTouch = tab.NumberToTouch;
-            coordinator.Process(Cards(EGameEvent.MyCreateHand, [ordinary, tracked]));
-            await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-            ArrangeTab();
-            Assert(tab.NumberToTouch != beforeTouch && ZoneHeight(model.MyHandList) > emptyHeight,
-                "Empty hand did not refresh arranged layout.");
             var tuned = Cards(EGameEvent.MyDiscard, [ordinary]);
             tuned.Data["reason"] = "tuned";
             coordinator.Process(tuned);
             coordinator.Process(Cards(EGameEvent.MyDiscard, [tracked]));
             await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-            Assert(model.MyTunedList.IsExpanded && model.MyDiscardedList.IsExpanded, "Consumed zones did not auto-expand.");
-            model.MyTunedList.IsExpanded = false;
+            ArrangeTab();
+            Assert(model.MyDiscardedList.Count == 2 && tab.NumberToTouch != beforeTouch
+                && ZoneHeight(model.MyDiscardedList) > emptyHeight,
+                "Merged tuned/discarded zone did not refresh arranged layout.");
+            model.MyDiscardedList.IsExpanded = false;
+            model.MyPlayedList.IsExpanded = true;
             coordinator.Process(tuned);
             await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
-            Assert(!model.MyTunedList.IsExpanded, "Auto-expand ignored the one-shot latch.");
+            Assert(!model.MyDiscardedList.IsExpanded && model.MyDiscardedList.Count == 3,
+                "Manual collapse did not stick on merged discard updates.");
 
             coordinator.Process(new GameEventMessage { Event = EGameEvent.GameStart });
             await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
@@ -136,6 +145,7 @@ namespace LumiTracker.UI
             await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             ArrangeTab();
             Assert(model.MyInDeckList.Count == 30 && model.MyInDeckList.View.Count == 15
+                && model.OpInDeckList.Count == 0
                 && tab.NumberToTouch != beforeTouch && ZoneHeight(model.MyInDeckList) > unknownHeight,
                 "Same-total-count initial deck did not refresh arranged layout.");
             tab.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
@@ -143,9 +153,11 @@ namespace LumiTracker.UI
             await Task.Run(() => coordinator.Process(new GameEventMessage { Event = EGameEvent.GameOver }));
             await Application.Current.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle);
             Assert(!model.GameStarted && model.MyCards.All(list => list.Count == 0)
+                && model.OpCards.All(list => list.Count == 0)
                 && model.TrackedCards.Count == 0, "Overlay reset failed.");
-            Assert(!model.MyTunedList.IsExpanded && !model.MyDiscardedList.IsExpanded,
-                "Consumed zone defaults were not restored.");
+            Assert(model.MyDiscardedList.IsExpanded && model.MyInDeckList.IsExpanded && !model.MyPlayedList.IsExpanded
+                && model.OpInDeckList.IsExpanded && model.OpPlayedList.IsExpanded,
+                "Zone expansion defaults were not restored.");
         }
 
         private static IEnumerable<T> VisualChildren<T>(DependencyObject parent) where T : DependencyObject

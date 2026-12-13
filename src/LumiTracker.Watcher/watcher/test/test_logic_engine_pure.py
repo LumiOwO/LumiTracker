@@ -31,6 +31,43 @@ class PureLogicTests(unittest.TestCase):
         helper.Observe(obs)
         helper.filters[0].Filter.assert_called_once_with(-1, 0, None)
 
+    def test_starting_hand_erases_replaced_slots_but_preserves_hand_departure(self):
+        e = GameStateMachine()
+        e.state_name = "StartingHand"
+        e.game_started = True
+        sh = e.trackers["StartingHand"]
+        # Confirm initial 5 cards before mulligan
+        init_slots = [(295, 0, None), (265, 0, None), (161, 0, None), (183, 0, None), (183, 0, None)]
+        for i in range(6):
+            e.Step(FrameObservation(1.0 + i * 0.05, center_count=5, center_slots=init_slots))
+        self.assertEqual(sh.select.cards, [295, 265, 161, 183, 183])
+        # Brief 1-frame dip (<0.25s) must NOT erase committed slots
+        dip_slots = [(-1, 100, None), (265, 0, None), (161, 0, None), (183, 0, None), (183, 0, None)]
+        e.Step(FrameObservation(1.40, center_count=5, center_slots=dip_slots))
+        e.Step(FrameObservation(1.45, center_count=5, center_slots=init_slots))
+        self.assertEqual(sh.select.cards, [295, 265, 161, 183, 183])
+        # Slots 0 and 1 flip face-down for mulligan (>=0.25s while 5-card layout stays visible)
+        mulligan_slots = [(-1, 100, None), (-1, 100, None), (161, 0, None), (183, 0, None), (183, 0, None)]
+        for i in range(8):
+            e.Step(FrameObservation(2.0 + i * 0.05, center_count=5, center_slots=mulligan_slots))
+        self.assertEqual(sh.select.cards, [-1, -1, 161, 183, 183])
+        # Replacement cards arrive in slot 0 and slot 1; kept cards stay intact
+        final_slots = [(156, 0, None), (203, 0, None), (161, 0, None), (183, 0, None), (183, 0, None)]
+        for i in range(6):
+            e.Step(FrameObservation(3.0 + i * 0.05, center_count=5, center_slots=final_slots))
+        self.assertEqual(sh.select.cards, [156, 203, 161, 183, 183])
+        # All 5 cards fly down to hand (center_count=0 for >0.5s): must NOT erase final cards!
+        for i in range(12):
+            e.Step(FrameObservation(4.0 + i * 0.05, center_count=0, center_slots=[]))
+        self.assertEqual(sh.select.cards, [156, 203, 161, 183, 183])
+        # Transition to ActionPhase emits final replaced hand without stale 295/265
+        emitted = []
+        for i in range(8):
+            evs, _ = e.Step(FrameObservation(5.0 + i * 0.05, round_num=1, center_count=0, center_slots=[]))
+            emitted.extend(evs)
+        drawn = [ev.payload["cards"] for ev in emitted if ev.event == "MyDrawn"]
+        self.assertEqual(drawn, [[156, 203, 161, 183, 183]])
+
     def test_registered_slots_pause_order_and_forced_exit(self):
         calls = []
 
@@ -460,6 +497,83 @@ class PureLogicTests(unittest.TestCase):
         e2.trackers["CardFlow"]._best_slots[1] = (10.0, None)
         d = e2._Directive(SensorDirective())
         self.assertNotIn(1, d.center_best_dists)
+
+    def test_card_flow_discard_respects_physical_entry_origin_across_turns(self):
+        cases = (
+            (ETurn.Null, "my", True),
+            (ETurn.Op, "my", True),
+            (ETurn.My, "op", False),
+            (ETurn.Null, "op", False),
+            (ETurn.My, "unknown", True),
+            (ETurn.Null, "unknown", False),
+            (ETurn.My, None, True),
+            (ETurn.Null, None, False),
+        )
+        for turn, origin, expected in cases:
+            with self.subTest(turn=turn.name, origin=origin):
+                e = self.Action()
+                e.turn = turn
+                for t in (1.00, 1.04, 1.08):
+                    e.Step(FrameObservation(t, my_card_back_ready=True, op_card_back_ready=True,
+                                            center_count=1, center_slots=[(443, 8.0, None)], center_snapshot_id=5))
+                for t in (1.12, 1.16, 1.24, 1.32):
+                    e.Step(FrameObservation(t, my_card_back_ready=True, op_card_back_ready=True,
+                                            departure_probes={5: DepartureProbeObs(0.2, 0.2, 0.3)}))
+                resolver = (lambda onset_t, snap_id, _o=origin: _o) if origin is not None else None
+                ev, _ = e.Step(FrameObservation(1.60, my_card_back_ready=True, op_card_back_ready=True,
+                                                departure_probes={5: DepartureProbeObs(0.2, 0.2, 0.3)}),
+                               resolve_entry=resolver)
+                discards = [x for x in ev if x.event == "MyDiscard"]
+                self.assertEqual(len(discards), int(expected))
+                if expected:
+                    self.assertEqual(discards[0].payload["cards"], [443])
+                    self.assertEqual(discards[0].payload["reason"], "effect")
+
+    def test_tuning_fast_chain_redim_settles_previous_tune_before_starting_next(self):
+        e = self.Action()
+        # Tune #1: enter dim at 1.00, exit dim at 1.10 -> pending_confirm waits until 1.35.
+        e.Step(FrameObservation(1.00, board_calibrated=True, board_dimmed=True,
+                                tuning_chevron_score=0.9, tuning_chevron_threshold=0.62))
+        e.Step(FrameObservation(1.10, board_calibrated=True, board_dimmed=False))
+        self.assertIsNotNone(e.trackers["Tuning"].pending_confirm)
+        # Re-dim early at 1.24 (< 1.35) for Tune #2 -> settles Tune #1 synchronously and starts Tune #2.
+        seen_valid_after = []
+        def preview(valid_after, enter_t, lookback_s=1.80):
+            seen_valid_after.append((valid_after, enter_t))
+            return 44 if enter_t == 1.00 else 156
+        ev1, d1 = e.Step(
+            FrameObservation(1.24, board_calibrated=True, board_dimmed=True,
+                             tuning_chevron_score=0.9, tuning_chevron_threshold=0.62),
+            resolve_preview=preview,
+            resolve_pending_dice=lambda after_t: (0.20, 12.0, 8, 8) if after_t == 1.10 else None,
+        )
+        self.assertEqual([(x.event, x.payload["cards"]) for x in ev1], [("MyDiscard", [44])])
+        self.assertEqual(d1.invalidate_preview_before_t, 1.10)
+        self.assertTrue(e.trackers["Tuning"].in_tuning)
+        self.assertEqual(e.trackers["Tuning"]._entry_valid_after, 1.10)
+        # Tune #2 exits at 1.34 and confirms normally at 1.62.
+        e.Step(FrameObservation(1.34, board_calibrated=True, board_dimmed=False))
+        e.Step(FrameObservation(1.60, board_calibrated=True, board_dimmed=False))
+        ev2, _ = e.Step(
+            FrameObservation(1.62, board_calibrated=True, board_dimmed=False, has_pre_dice=True,
+                             dice_delta_frac=0.18, dice_delta_mean=10.0, pre_dice_count=8, post_dice_count=8),
+            resolve_preview=preview,
+        )
+        self.assertEqual([(x.event, x.payload["cards"]) for x in ev2], [("MyDiscard", [156])])
+        self.assertEqual(seen_valid_after[1][0], 1.10)
+
+        # Canceled tune #1 (dice unchanged) re-dimmed early must NOT emit.
+        e2 = self.Action()
+        e2.Step(FrameObservation(2.00, board_calibrated=True, board_dimmed=True,
+                                 tuning_chevron_score=0.9, tuning_chevron_threshold=0.62))
+        e2.Step(FrameObservation(2.10, board_calibrated=True, board_dimmed=False))
+        ev_cancel, _ = e2.Step(
+            FrameObservation(2.22, board_calibrated=True, board_dimmed=True,
+                             tuning_chevron_score=0.9, tuning_chevron_threshold=0.62),
+            resolve_preview=lambda *a, **kw: 44,
+            resolve_pending_dice=lambda after_t: (0.01, 1.0, 8, 8),
+        )
+        self.assertEqual(ev_cancel, [])
 
 
 if __name__ == "__main__":

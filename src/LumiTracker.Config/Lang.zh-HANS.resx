@@ -301,7 +301,7 @@
     <value>已打出</value>
   </data>
   <data name="SubTab_InDeck" xml:space="preserve">
-    <value>牌库剩余</value>
+    <value>牌库</value>
   </data>
   <data name="Instruction" xml:space="preserve">
     <value>使用说明</value>
@@ -648,6 +648,6 @@
     <value>已调和</value>
   </data>
   <data name="SubTab_Discarded" xml:space="preserve">
-    <value>已弃置</value>
+    <value>调和/弃牌</value>
   </data>
 </root>

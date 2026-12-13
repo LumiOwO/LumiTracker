@@ -14,10 +14,12 @@ namespace LumiTracker.Core.State
         public CardCollection MyHand { get; } = new(ECardSortType.Default);
         public CardCollection MyTuned { get; } = new(ECardSortType.TimestampDescending);
         public CardCollection MyDiscarded { get; } = new(ECardSortType.TimestampDescending);
+        public CardCollection MyTunedAndDiscarded { get; } = new(ECardSortType.TimestampDescending);
         public int UnknownHandConsumed { get; private set; }
         public int MyHandCount => Math.Max(0, MyHand.Count - UnknownHandConsumed);
         public int UnknownDeckConsumed { get; private set; }
         public int MyInDeckCount => Math.Max(0, MyInDeck.Count - UnknownDeckConsumed);
+        public CardCollection OpInDeck { get; } = new();
         public CardCollection OpPlayed { get; } = new(ECardSortType.TimestampDescending);
         public CardCollection TrackedCards { get; } = new(ECardSortType.TimestampDescending);
         public int Round { get; private set; }
@@ -42,9 +44,11 @@ namespace LumiTracker.Core.State
             MyHand.Reset();
             MyTuned.Reset();
             MyDiscarded.Reset();
+            MyTunedAndDiscarded.Reset();
             UnknownHandConsumed = 0;
             UnknownDeckConsumed = 0;
             MyInDeck.Reset(started ? Enumerable.Repeat(-1, 30) : []);
+            OpInDeck.Reset();
             OpPlayed.Reset();
             TrackedCards.Reset();
             deckChanges.Clear();
@@ -88,6 +92,9 @@ namespace LumiTracker.Core.State
                 case EGameEvent.OpPlayed:
                     OpPlayed.Add(message.Data["card_id"].Value<int>());
                     break;
+                case EGameEvent.OpCreateDeck:
+                    OpInDeck.Add(Cards());
+                    break;
                 case EGameEvent.MyDrawn:
                     var drawn = Cards();
                     deckChanges.Add((false, drawn));
@@ -103,6 +110,7 @@ namespace LumiTracker.Core.State
                     string reason = message.Data.TryGetValue("reason", out var r) ? r.Value<string>() ?? "effect" : "effect";
                     ConsumeFromHand(discarded);
                     (string.Equals(reason, "tuned", StringComparison.OrdinalIgnoreCase) ? MyTuned : MyDiscarded).Add(discarded);
+                    MyTunedAndDiscarded.Add(discarded);
                     break;
                 case EGameEvent.MyCreateDeck:
                     var created = Cards();

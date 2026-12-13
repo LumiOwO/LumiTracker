@@ -61,11 +61,35 @@ namespace LumiTracker.Tests
             Assert.Equal(1, state.MyPlayed.Count);
             Assert.Equal(1, state.MyTuned.Count);
             Assert.Equal(1, state.MyDiscarded.Count);
+            Assert.Equal(2, state.MyTunedAndDiscarded.Count);
             Assert.Equal(0, state.UnknownHandConsumed);
             state.Apply(new() { Event = EGameEvent.GameOver });
             Assert.Equal(0, state.MyHandCount);
             Assert.Equal(0, state.MyTuned.Count);
             Assert.Equal(0, state.MyDiscarded.Count);
+            Assert.Equal(0, state.MyTunedAndDiscarded.Count);
+        }
+
+        [Fact]
+        public void OpCreateDeckPopulatesOpInDeckWithoutDefaultThirtyUnknowns()
+        {
+            using var workspace = new TestWorkspace();
+            workspace.InitializeConfiguration();
+            var state = new MatchSessionState([]);
+            state.Apply(new() { Event = EGameEvent.GameStart });
+            Assert.Equal(30, state.MyInDeck.Count);
+            Assert.Equal(0, state.OpInDeck.Count);
+            state.Apply(Cards(EGameEvent.OpCreateDeck, 494, 494, 496));
+            Assert.Equal(3, state.OpInDeck.Count);
+            Assert.Equal(2, state.OpInDeck[494]);
+            Assert.Equal(1, state.OpInDeck[496]);
+            Assert.Equal(0, state.OpPlayed.Count);
+            state.Apply(new() { Event = EGameEvent.OpPlayed, Data = new() { ["card_id"] = 494 } });
+            Assert.Equal(3, state.OpInDeck.Count);
+            Assert.Equal(1, state.OpPlayed.Count);
+            state.Apply(new() { Event = EGameEvent.GameOver });
+            Assert.Equal(0, state.OpInDeck.Count);
+            Assert.Equal(0, state.OpPlayed.Count);
         }
 
         [Theory]

@@ -11,7 +11,7 @@ from watcher.cv.feature import CropBox
 from watcher.cv.image_io import SaveImage
 from watcher.cv.regions import AuxiliaryRegion
 from watcher.cv.text import (
-    ControlGroupForId, GroupControlIds, MatchControlBanner, MatchDigit, MatchReplayControlBar, MatchTurn
+    ControlGroupForId, GroupControlIds, MatchControlBanner, MatchDigit, MatchReplayControlBar, MatchTurn, foreground
 )
 
 MIN_CONTENT_PX = 10
@@ -60,6 +60,8 @@ class BannerControlSensor(VisualSensor):
 
 
 class GameStartSensor(BannerControlSensor):
+    # Matchmaking accept popup shows a small (~38%) "VS" inside the same box; true VS fills ~95%+.
+    MIN_FILL_RATIO = 0.70
     idle_key = "game_start"
     need_attr = "need_game_start"
     region = ERegionType.GameStart
@@ -70,7 +72,16 @@ class GameStartSensor(BannerControlSensor):
         return 0.20 if directive.state_name == "ActionPhase" else 0.10
 
     def DetectStart(self):
-        group, distance = self.MatchBanner(self.Crop(self.crop_box))
+        buffer = self.Crop(self.crop_box)
+        if buffer.size == 0:
+            return False, 100.0
+        gray = buffer if buffer.ndim == 2 else cv2.cvtColor(
+            buffer, cv2.COLOR_BGRA2GRAY if buffer.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
+        binary, (_, _, w, h) = foreground(gray)
+        crop_h, crop_w = gray.shape
+        if w < crop_w * self.MIN_FILL_RATIO or h < crop_h * self.MIN_FILL_RATIO:
+            return False, 100.0
+        group, distance = self.MatchBanner(buffer, gray=gray, binary=binary)
         return group == "game_start", distance
 
     def _ApplyDetection(self, obs):

@@ -137,3 +137,9 @@ class VisualSensorPipeline:
 
     def ResolveTuningPreview(self, valid_after, enter_t, lookback_s=1.80):
         return self.tuning.ResolveTuningPreview(valid_after, enter_t, lookback_s)
+
+    def ResolveEntryOrigin(self, onset_t, snapshot_id):
+        return self.departure.ResolveEntryOrigin(onset_t, snapshot_id)
+
+    def EvaluatePendingDice(self, after_t):
+        return self.tuning.EvaluatePendingDice(after_t)

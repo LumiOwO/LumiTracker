@@ -31,11 +31,11 @@ namespace LumiTracker.ViewModels.Windows
         private bool _gameStarted;
         [ObservableProperty]
         private int _round;
-        public CardList MyHandList { get; }
+        public CardList MyDiscardedList { get; }
         public CardList MyInDeckList { get; }
         public CardList MyPlayedList { get; }
-        public CardList MyTunedList { get; }
-        public CardList MyDiscardedList { get; }
+        public CardList OpInDeckList { get; }
+        public CardList OpPlayedList { get; }
         public LocalizationTextItem ActiveDeckName { get; } = new();
         private readonly IDeckSummaryProvider? summaries;
         private string? activeShareCode;
@@ -55,15 +55,14 @@ namespace LumiTracker.ViewModels.Windows
             var nameBinding = LocalizationExtension.Create();
             nameBinding.Converter = new DeckNameConverter(this);
             BindingOperations.SetBinding(ActiveDeckName, LocalizationTextItem.TextProperty, nameBinding);
-            MyHandList = Zone(presentationState.MyHand, "SubTab_InHand", "#ff2dd4bf", true,
-                countOverride: () => presentationState.MyHandCount);
+            MyDiscardedList = Zone(presentationState.MyTunedAndDiscarded, "SubTab_Discarded", "#fff59e0b", true);
             MyInDeckList = Zone(presentationState.MyInDeck, "SubTab_InDeck", "#ff38bdf8", true,
                 countOverride: () => presentationState.MyInDeckCount);
-            MyPlayedList = Zone(presentationState.MyPlayed, "SubTab_Played", "#ff818cf8", true);
-            MyTunedList = Zone(presentationState.MyTuned, "SubTab_Tuned", "#fff59e0b", false, true);
-            MyDiscardedList = Zone(presentationState.MyDiscarded, "SubTab_Discarded", "#fff43f5e", false, true);
-            _myCards = [MyHandList, MyInDeckList, MyPlayedList, MyTunedList, MyDiscardedList];
-            _opCards = [new CardList(presentationState.OpPlayed).SetName("SubTab_Played").SetIsExpanded(true)];
+            MyPlayedList = Zone(presentationState.MyPlayed, "SubTab_Played", "#ff818cf8", false);
+            _myCards = [MyDiscardedList, MyInDeckList, MyPlayedList];
+            OpInDeckList = Zone(presentationState.OpInDeck, "SubTab_InDeck", "#ff38bdf8", true);
+            OpPlayedList = Zone(presentationState.OpPlayed, "SubTab_Played", "#ff818cf8", true);
+            _opCards = [OpInDeckList, OpPlayedList];
             _trackedCards = new CardList(presentationState.TrackedCards);
             source.EventReceived += OnEventReceived;
         }
@@ -112,26 +111,24 @@ namespace LumiTracker.ViewModels.Windows
                     break;
                 case EGameEvent.MyPlayed:
                     MyPlayedList.Refresh();
-                    MyHandList.Refresh();
                     break;
                 case EGameEvent.OpPlayed:
-                    OpCards[0].Refresh();
+                    OpPlayedList.Refresh();
+                    break;
+                case EGameEvent.OpCreateDeck:
+                    OpInDeckList.Refresh();
                     break;
                 case EGameEvent.MyDrawn:
                 case EGameEvent.MyCreateDeck:
                     MyInDeckList.Refresh();
-                    MyHandList.Refresh();
                     if ((message.Data["cards"].ToObject<int[]>() ?? []).Any(tracked.Contains))
                     {
                         TrackedCards.Refresh();
                     }
                     break;
                 case EGameEvent.MyCreateHand:
-                    MyHandList.Refresh();
                     break;
                 case EGameEvent.MyDiscard:
-                    MyHandList.Refresh();
-                    MyTunedList.Refresh();
                     MyDiscardedList.Refresh();
                     break;
                 case EGameEvent.InitialDeck:

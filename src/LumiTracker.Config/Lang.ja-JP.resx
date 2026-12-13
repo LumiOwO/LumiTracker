@@ -301,7 +301,7 @@
     <value>使用済み</value>
   </data>
   <data name="SubTab_InDeck" xml:space="preserve">
-    <value>山札残り</value>
+    <value>山札</value>
   </data>
   <data name="Instruction" xml:space="preserve">
     <value>使い方</value>
@@ -648,6 +648,6 @@
     <value>元素調和</value>
   </data>
   <data name="SubTab_Discarded" xml:space="preserve">
-    <value>破棄済み</value>
+    <value>調和/破棄</value>
   </data>
 </root>
