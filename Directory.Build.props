@@ -4,8 +4,8 @@
     <SolutionDir Condition="'$(SolutionDir)' == '' Or '$(SolutionDir)' == '*Undefined*'">$(RepoRoot)</SolutionDir>
     <CreateRuntimeJunctions Condition="'$(CreateRuntimeJunctions)' == ''">true</CreateRuntimeJunctions>
     <CreateRuntimeJunctions Condition="'$(LumiTestBuild)' == 'true'">false</CreateRuntimeJunctions>
-    <VersionNumber>1.3.14</VersionNumber>
-    <BetaNumber></BetaNumber>
+    <VersionNumber>1.4.0</VersionNumber>
+    <BetaNumber>1</BetaNumber>
     <PatchNumber>0</PatchNumber>
 
     <AssemblyVersion>$(VersionNumber)</AssemblyVersion>

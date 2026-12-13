@@ -246,15 +246,6 @@ class ReleasePublishTests(unittest.TestCase):
                     if url.endswith("/DownloadTest"):
                         return 404, {}, b""
                     return 302, {}, b""
-                if method == "GET" and "api.github.com" in url and "/releases/tags/v1.4.0-beta1" in url:
-                    return 200, {}, json.dumps({
-                        "id": 202,
-                        "upload_url": "https://uploads.github.com/repos/LumiOwO/LumiTracker/releases/202/assets{?name}",
-                        "assets": [
-                            {"name": "LumiTracker_v1.4.0-beta1.7z", "size": 7, "state": "uploaded"},
-                            {"name": "LumiTracker_v1.4.0-beta1_Setup.exe", "size": 8, "state": "uploaded"},
-                        ],
-                    }).encode("utf-8")
                 if method == "GET" and "gitee.com" in url and "/releases/tags/v1.4.0-beta1" in url:
                     return 200, {}, json.dumps({"id": 777, "assets": []}).encode("utf-8")
                 if method == "POST" and "gitee.com" in url and url.endswith("/releases"):
@@ -419,7 +410,7 @@ class ReleasePublishTests(unittest.TestCase):
             )
             self.assertTrue(plan["ok"], plan["errors"])
             self.assertEqual(fake_gh_plan, plan["ghproxy_plan"])
-            self.assertTrue(any(s["stage"] == "gitee_ghproxy_sync" and s["order"] == 5 for s in plan["ordered_steps"]))
+            self.assertTrue(any(s["stage"] == "gitee_ghproxy_sync" and s["order"] == 6 for s in plan["ordered_steps"]))
 
             # Scan failure in dry-run must only emit a warning, never fail plan_release.
             def failing_scan():
@@ -484,6 +475,147 @@ class ReleasePublishTests(unittest.TestCase):
             )
             self.assertTrue(res_warn["ok"])
             self.assertTrue(any("同步 Gitee ghproxy.txt 失败" in w for w in res_warn["warnings"]), res_warn["warnings"])
+
+    def test_github_target_commitish_isolated_from_gitee_default_branch(self):
+        with _temp_dir("rel-gh-commitish-") as tmp:
+            root = Path(tmp)
+            pub = _make_publish_fixture(root, version="1.4.0", beta="")
+            plan = publish.plan_release(
+                pub,
+                channel="stable",
+                changelog_text=VALID_CHANGELOG,
+                repo_root=root,
+                github_target_commitish="develop",
+            )
+            self.assertTrue(plan["ok"], plan["errors"])
+            gh_step = next(s for s in plan["ordered_steps"] if s["stage"] == "github_version_release")
+            gt_step = next(s for s in plan["ordered_steps"] if s["stage"] == "gitee_metadata_release")
+            self.assertEqual("develop", gh_step["target_commitish"])
+            self.assertIsNone(gt_step["target_commitish"])
+
+            gh_posts = []
+            gt_posts = []
+
+            def fake_http(method, url, headers=None, body=None, timeout=60):
+                if method == "GET" and "/releases/tags/Packages" in url:
+                    return 404, {}, b"{}"
+                if method == "GET" and "api.github.com" in url:
+                    return 404, {}, b"{}"
+                if method == "POST" and "api.github.com" in url:
+                    payload = json.loads(body.decode("utf-8"))
+                    gh_posts.append(payload)
+                    return 201, {}, json.dumps({"id": 200, "upload_url": "https://uploads.github.com/u{?name}", "assets": []}).encode("utf-8")
+                if method == "POST" and "uploads.github.com" in url:
+                    return 201, {}, b"{}"
+                if method == "HEAD":
+                    return 200, {}, b""
+                if method == "GET" and "gitee.com" in url and "/releases/tags/" in url:
+                    return 404, {}, b"{}"
+                if method == "GET" and "gitee.com" in url and "/repos/" in url:
+                    return 200, {}, json.dumps({"default_branch": "master"}).encode("utf-8")
+                if method == "POST" and "gitee.com" in url and url.endswith("/releases"):
+                    gt_posts.append(json.loads(body.decode("utf-8")))
+                    return 201, {}, json.dumps({"id": 9001, "assets": []}).encode("utf-8")
+                if method == "GET" and "gitee.com" in url and "/attach_files" in url:
+                    return 200, {}, b"[]"
+                if method == "POST" and "gitee.com" in url and "/attach_files" in url:
+                    return 201, {}, b"{}"
+                raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+
+            res = publish.execute_release(
+                plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"},
+                http_fn=fake_http, sleep_fn=lambda _: None,
+            )
+            self.assertTrue(res["ok"])
+            # Packages release does not receive target_commitish; version release does.
+            pkg_post = next(p for p in gh_posts if p["tag_name"] == "Packages")
+            ver_post = next(p for p in gh_posts if p["tag_name"] == "v1.4.0")
+            self.assertNotIn("target_commitish", pkg_post)
+            self.assertEqual("develop", ver_post.get("target_commitish"))
+            # Gitee stays on its own auto-detected master branch with prerelease=False.
+            self.assertEqual("master", gt_posts[0].get("target_commitish"))
+            self.assertFalse(gt_posts[0].get("prerelease"))
+
+    def test_beta_skips_github_version_release_uses_gitee_non_prerelease_and_prunes_stale_packages(self):
+        with _temp_dir("rel-beta-prune-") as tmp:
+            root = Path(tmp)
+            pub = _make_publish_fixture(root, version="1.4.0", beta="1")
+            # Missing full .7z/Setup.exe must NOT warn on beta since beta skips GitHub full release.
+            (pub / "LumiTracker_v1.4.0-beta1.7z").unlink()
+            (pub / "LumiTracker_v1.4.0-beta1_Setup.exe").unlink()
+
+            plan = publish.plan_release(pub, channel="beta", changelog_text=VALID_CHANGELOG, repo_root=root)
+            self.assertTrue(plan["ok"], plan["errors"])
+            self.assertEqual([], plan["warnings"])
+            self.assertFalse(any(s["stage"] == "github_version_release" for s in plan["ordered_steps"]))
+            self.assertTrue(any(s["stage"] == "github_packages_prune_old" for s in plan["ordered_steps"]))
+
+            python_zip = next(pub.glob("Package-Python-*.zip"))
+            trace = []
+            gt_posts = []
+            deleted_ids = []
+
+            def make_http(fail_gitee=False):
+                def fake_http(method, url, headers=None, body=None, timeout=60):
+                    trace.append((method, url))
+                    if method == "GET" and "/releases/tags/Packages-Beta" in url:
+                        return 200, {}, json.dumps({
+                            "id": 101,
+                            "upload_url": "https://uploads.github.com/repos/LumiOwO/LumiTracker/releases/101/assets{?name}",
+                            "assets": [
+                                {"id": 600, "name": "DownloadTest", "size": 2184439, "state": "uploaded"},
+                                {"id": 601, "name": "Package-Patch-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.zip", "size": 10, "state": "uploaded"},
+                                {"id": 602, "name": "Package-Assets-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.zip", "size": 10, "state": "uploaded"},
+                                {"id": 603, "name": python_zip.name, "size": python_zip.stat().st_size, "state": "uploaded"},
+                            ],
+                        }).encode("utf-8")
+                    if method == "POST" and "uploads.github.com" in url:
+                        return 201, {}, b"{}"
+                    if method == "HEAD":
+                        return 200, {}, b""
+                    if method == "GET" and "gitee.com" in url and "/releases/tags/v1.4.0-beta1" in url:
+                        return 404, {}, b"{}"
+                    if method == "GET" and "gitee.com" in url and "/repos/LumiOwO/LumiTracker-Beta?" in url:
+                        return 200, {}, json.dumps({"default_branch": "master"}).encode("utf-8")
+                    if method == "POST" and "gitee.com" in url and url.endswith("/releases"):
+                        if fail_gitee:
+                            return 500, {}, b"gitee outage"
+                        gt_posts.append(json.loads(body.decode("utf-8")))
+                        return 201, {}, json.dumps({"id": 9100, "assets": []}).encode("utf-8")
+                    if method == "GET" and "gitee.com" in url and "/attach_files" in url:
+                        return 200, {}, b"[]"
+                    if method == "POST" and "gitee.com" in url and "/attach_files" in url:
+                        return 201, {}, b"{}"
+                    if method == "DELETE" and "/releases/assets/" in url:
+                        deleted_ids.append(url.rsplit("/", 1)[-1])
+                        return 204, {}, b""
+                    raise AssertionError(f"Unexpected HTTP call: {method} {url}")
+                return fake_http
+
+            # If Gitee fails, superseded GitHub packages MUST NOT be pruned (zero-downtime safety).
+            with self.assertRaises(RuntimeError):
+                publish.execute_release(
+                    plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"},
+                    http_fn=make_http(fail_gitee=True), sleep_fn=lambda _: None,
+                )
+            self.assertEqual([], deleted_ids)
+
+            # Happy path: Gitee gets prerelease=False, no GitHub v1.4.0-beta1 call,
+            # and stale ZIPs (601, 602) are deleted strictly AFTER Gitee attachments while 600 (DownloadTest) & 603 stay.
+            trace.clear()
+            res = publish.execute_release(
+                plan, VALID_CHANGELOG, {"github_token": "gh", "gitee_token": "gt"},
+                http_fn=make_http(fail_gitee=False), sleep_fn=lambda _: None,
+            )
+            self.assertTrue(res["ok"])
+            self.assertEqual(1, len(gt_posts))
+            self.assertFalse(gt_posts[0]["prerelease"])
+            self.assertEqual("master", gt_posts[0]["target_commitish"])
+            self.assertFalse(any("api.github.com" in u and "v1.4.0-beta1" in u for _, u in trace))
+            self.assertEqual(["601", "602"], deleted_ids)
+            idx_last_gitee = max(i for i, (_, u) in enumerate(trace) if "gitee.com" in u)
+            idx_first_delete = min(i for i, (m, _) in enumerate(trace) if m == "DELETE")
+            self.assertLess(idx_last_gitee, idx_first_delete)
 
 
 if __name__ == "__main__":

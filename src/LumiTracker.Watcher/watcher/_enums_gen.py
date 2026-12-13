@@ -557,6 +557,10 @@ class EActionCard(enum.Enum):
     MoondriftHarmony = enum.auto()
     SeedsOfDeceit = enum.auto()
     RadiantHues = enum.auto()
+    PurrLoinedTreasureFlaskHydro = enum.auto()
+    PurrLoinedTreasureFlaskCryo = enum.auto()
+    PurrLoinedTreasureFlaskPyro = enum.auto()
+    PurrLoinedTreasureFlaskElectro = enum.auto()
     
     NumActions = enum.auto()
     NumSharables = 489

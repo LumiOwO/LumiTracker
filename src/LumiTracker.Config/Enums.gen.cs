@@ -558,6 +558,10 @@ namespace LumiTracker.Config
         MoondriftHarmony,
         SeedsOfDeceit,
         RadiantHues,
+        PurrLoinedTreasureFlaskHydro,
+        PurrLoinedTreasureFlaskCryo,
+        PurrLoinedTreasureFlaskPyro,
+        PurrLoinedTreasureFlaskElectro,
         
         NumActions,
         NumSharables = 489,

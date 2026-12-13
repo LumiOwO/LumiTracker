@@ -341,4 +341,4 @@ scrolling and two draggable vertical splitters (double-click to reset):
 | `Alt+↑` / `Alt+↓` | Previous/next visible case |
 
 Shortcuts are disabled while typing in inputs/selects. Human event review and maintainer
-acceptance remain separate gates; see the [OpenSpec tasks](../../../../../agent/openspec/changes/backend-test-pipeline/tasks.md).
+acceptance remain separate gates; see the [OpenSpec tasks](../../../../../agent/openspec/changes/archive/2026-12-13-backend-test-pipeline/tasks.md).

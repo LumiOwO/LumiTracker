@@ -372,7 +372,7 @@ selection rules live in `EnumHelpers` in `src/LumiTracker.Config/Enums.cs`. Clou
 clients still require WGC. Use Capture Test to check for blank BitBlt player frames;
 FPS alone does not establish useful image capture. Video-specific diagnostics stay
 in the log; new or changed UI wording requires separate maintainer approval.
-The earlier PotPlayer/WGC 2K investigation is now resolved (root causes: the pre-refactor debug-built `windows-capture` wheel holding the GIL, allocating per-frame D3D11 staging textures, and keeping a 1-buffer pool across `Pace()`, compounded by an external `madVR` renderer override on 2K upscaling); verified Release x64 `v1.3.14` vs latest benchmark evidence is recorded in the [backend optimization roadmap](openspec/backend-optimization-roadmap.md) and the [threading spec follow-up](openspec/changes/backend-threading-config/specs/backend-threading-config/spec.md#live-capture-follow-up-2026-11-29).
+The earlier PotPlayer/WGC 2K investigation is now resolved (root causes: the pre-refactor debug-built `windows-capture` wheel holding the GIL, allocating per-frame D3D11 staging textures, and keeping a 1-buffer pool across `Pace()`, compounded by an external `madVR` renderer override on 2K upscaling); verified Release x64 `v1.3.14` vs latest benchmark evidence is recorded in the [backend optimization roadmap](openspec/backend-optimization-roadmap.md) and the [threading spec follow-up](openspec/changes/archive/2026-12-13-backend-threading-config/specs/backend-threading-config/spec.md#live-capture-follow-up-2026-11-29).
 
 Ordinary lists use `PlainListViewItemStyle` with WPF-UI's existing ordinary item
 template, avoiding its ancestor-dependent `ViewState` style triggers. The application

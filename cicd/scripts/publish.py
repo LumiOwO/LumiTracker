@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import re
+import ssl
 import sys
 import time
 import urllib.error
@@ -23,13 +24,17 @@ CHANNEL_CONFIG = {
         "github_repo": "LumiOwO/LumiTracker",
         "github_packages_tag": "Packages",
         "gitee_repo": "LumiOwO/LumiTracker",
+        "publish_github_version_release": True,
         "prerelease": False,
+        "gitee_prerelease": False,
     },
     "beta": {
         "github_repo": "LumiOwO/LumiTracker",
         "github_packages_tag": "Packages-Beta",
         "gitee_repo": "LumiOwO/LumiTracker-Beta",
+        "publish_github_version_release": False,
         "prerelease": True,
+        "gitee_prerelease": False,
     },
 }
 
@@ -47,10 +52,20 @@ def should_use_system_proxy(url):
     return True
 
 
+def _build_ssl_context():
+    """Prefer certifi CA bundle when installed so proxy TLS works across Python builds."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def build_http_opener(url):
+    https_handler = urllib.request.HTTPSHandler(context=_build_ssl_context())
     if should_use_system_proxy(url):
-        return urllib.request.build_opener(urllib.request.ProxyHandler())
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        return urllib.request.build_opener(urllib.request.ProxyHandler(), https_handler)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), https_handler)
 
 
 def read_build_props(repo_root=REPO_ROOT):
@@ -410,6 +425,8 @@ def plan_release(
     gitee_token="",
     scan_ghproxy=False,
     ghproxy_scan_fn=None,
+    github_target_commitish=None,
+    target_commitish=None,
 ):
     if channel not in CHANNEL_CONFIG:
         raise ValueError(f"Unsupported channel: {channel}")
@@ -464,29 +481,50 @@ def plan_release(
         ),
         "asset": "DownloadTest",
     })
-    # Step 3: GitHub version release v<ver> + full 7z/Setup.exe
-    steps.append({
-        "order": 3,
-        "stage": "github_version_release",
-        "target": f"github:{cfg['github_repo']}@{props['tag']}",
-        "prerelease": cfg["prerelease"],
-        "assets": [] if patch_only else artifacts["full_assets"],
-    })
-    # Step 4 (MUST BE LAST): Gitee version release v<ver> + 3 .txt metadata files
+    gh_commitish = (github_target_commitish or "").strip() or None
+    gt_commitish = (target_commitish or "").strip() or None
+    next_order = 3
+
+    # Step 3 (stable only): GitHub version release v<ver> + full 7z/Setup.exe.
+    # Beta updates exclusively via GitHub Packages-Beta + Gitee LumiTracker-Beta metadata.
+    if cfg.get("publish_github_version_release", True):
+        steps.append({
+            "order": next_order,
+            "stage": "github_version_release",
+            "target": f"github:{cfg['github_repo']}@{props['tag']}",
+            "target_commitish": gh_commitish,
+            "prerelease": cfg["prerelease"],
+            "assets": [] if patch_only else artifacts["full_assets"],
+        })
+        next_order += 1
+
+    # Gitee metadata release v<ver> + 3 .txt metadata files (prerelease=False so /releases/latest sees it).
     gitee_assets = [
         {"path": p["txt_path"], "name": p["txt_name"], "size": Path(p["txt_path"]).stat().st_size}
         for p in artifacts["packages"]
     ] + artifacts["extra_gitee_assets"]
     steps.append({
-        "order": 4,
+        "order": next_order,
         "stage": "gitee_metadata_release",
         "target": f"gitee:{cfg['gitee_repo']}@{props['tag']}",
-        "prerelease": cfg["prerelease"],
+        "target_commitish": gt_commitish,
+        "prerelease": cfg.get("gitee_prerelease", False),
         "assets": gitee_assets,
     })
+    next_order += 1
+
+    # Post-cutover cleanup: remove superseded Package-{Patch,Assets,Python}-*.zip from Packages(-Beta),
+    # keeping current ZIPs and DownloadTest intact for zero-downtime upgrades.
+    steps.append({
+        "order": next_order,
+        "stage": "github_packages_prune_old",
+        "target": f"github:{cfg['github_repo']}@{cfg['github_packages_tag']}",
+        "keep_assets": [p["zip_name"] for p in artifacts["packages"]],
+    })
+    next_order += 1
 
     warnings = [w for w in (channel_warning,) if w]
-    if not patch_only and len(artifacts["full_assets"]) < 2:
+    if cfg.get("publish_github_version_release", True) and not patch_only and len(artifacts["full_assets"]) < 2:
         warnings.append(
             f"发布目录中缺少全量便携包/安装包（LumiTracker_v{props['informational_version']}.7z / "
             "_Setup.exe）；若仅发布热修补丁属正常现象，否则请先执行「打包完整安装包」。"
@@ -521,7 +559,7 @@ def plan_release(
             warnings.extend(ghproxy_plan.get("warnings") or [])
             if ghproxy_plan.get("changed") and not ghproxy_plan.get("skip_update"):
                 steps.append({
-                    "order": 5,
+                    "order": next_order,
                     "stage": "gitee_ghproxy_sync",
                     "target": (
                         f"gitee:{ghproxy_plan.get('target_repo')}@"
@@ -548,7 +586,16 @@ def plan_release(
     }
 
 
-def _github_get_or_create_release(repo, tag, body_text, prerelease, token, http_fn, sleep_fn=time.sleep):
+def _github_get_or_create_release(
+    repo,
+    tag,
+    body_text,
+    prerelease,
+    token,
+    http_fn,
+    target_commitish=None,
+    sleep_fn=time.sleep,
+):
     url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
     status, _, raw = _http_with_retry(http_fn, "GET", url, headers=_gh_headers(token), sleep_fn=sleep_fn)
     if status == 200:
@@ -556,13 +603,17 @@ def _github_get_or_create_release(repo, tag, body_text, prerelease, token, http_
     if status != 404:
         raise RuntimeError(f"GitHub GET release {tag} failed ({status}): {raw[:200]!r}")
     create_url = f"https://api.github.com/repos/{repo}/releases"
-    payload = json.dumps({
+    payload_obj = {
         "tag_name": tag,
         "name": tag,
         "body": body_text,
         "draft": False,
         "prerelease": prerelease,
-    }).encode("utf-8")
+    }
+    commitish = (target_commitish or "").strip()
+    if commitish:
+        payload_obj["target_commitish"] = commitish
+    payload = json.dumps(payload_obj).encode("utf-8")
     status, _, raw = _http_with_retry(
         http_fn, "POST", create_url, headers=_gh_headers(token), body=payload, sleep_fn=sleep_fn
     )
@@ -711,6 +762,7 @@ def execute_release(
     http_fn=_default_http,
     log_cb=None,
     target_commitish=None,
+    github_target_commitish=None,
     replace_full_assets=False,
     strict_download_test=False,
     sleep_fn=time.sleep,
@@ -736,10 +788,12 @@ def execute_release(
     runtime_warnings = []
 
     # 1. GitHub Packages / Packages-Beta ZIP upload
-    log(f"[1/4] Syncing package ZIPs to GitHub {cfg['github_repo']}@{cfg['github_packages_tag']}...")
+    total_stages = 5 if any(s["stage"] == "github_version_release" for s in plan["ordered_steps"]) else 4
+    stage_idx = 1
+    log(f"[{stage_idx}/{total_stages}] Syncing package ZIPs to GitHub {cfg['github_repo']}@{cfg['github_packages_tag']}...")
     pkg_rel = _github_get_or_create_release(
         cfg["github_repo"], cfg["github_packages_tag"],
-        f"LumiTracker {plan['channel']} packages", cfg["prerelease"], gh_token, http_fn, sleep_fn=sleep_fn,
+        f"LumiTracker {plan['channel']} packages", False, gh_token, http_fn, sleep_fn=sleep_fn,
     )
     for step in [s for s in plan["ordered_steps"] if s["stage"] == "github_packages_upload"]:
         res = _github_upload_asset(
@@ -750,7 +804,8 @@ def execute_release(
         log(f"  {step['asset']}: {'skipped (already exists)' if res['skipped'] else 'uploaded'}")
 
     # 2. Verify GitHub ZIP HTTP HEAD reachability + DownloadTest probe before touching Gitee
-    log("[2/4] Verifying GitHub ZIP HTTP HEAD reachability...")
+    stage_idx += 1
+    log(f"[{stage_idx}/{total_stages}] Verifying GitHub ZIP HTTP HEAD reachability...")
     for step in [s for s in plan["ordered_steps"] if s["stage"] == "github_packages_head_verify"]:
         status, _, _ = _http_with_retry(
             http_fn, "HEAD", step["url"],
@@ -780,25 +835,34 @@ def execute_release(
             runtime_warnings.append(msg)
             log(f"  [WARN] {msg}")
 
-    # 3. GitHub version release + full .7z / Setup.exe
-    log(f"[3/4] Creating/updating GitHub release {cfg['github_repo']}@{props['tag']}...")
-    gh_rel = _github_get_or_create_release(
-        cfg["github_repo"], props["tag"], changelog_text, cfg["prerelease"], gh_token, http_fn, sleep_fn=sleep_fn,
-    )
-    gh_step = next(s for s in plan["ordered_steps"] if s["stage"] == "github_version_release")
-    for asset in gh_step["assets"]:
-        res = _github_upload_asset(
-            cfg["github_repo"], gh_rel, asset["path"], gh_token, http_fn,
-            replace_if_different=replace_full_assets, sleep_fn=sleep_fn,
+    # 3 (stable only). GitHub version release + full .7z / Setup.exe
+    gh_step = next((s for s in plan["ordered_steps"] if s["stage"] == "github_version_release"), None)
+    if gh_step is not None:
+        stage_idx += 1
+        gh_commitish = (github_target_commitish or "").strip() or gh_step.get("target_commitish")
+        commitish_suffix = f" (target_commitish={gh_commitish})" if gh_commitish else ""
+        log(f"[{stage_idx}/{total_stages}] Creating/updating GitHub release {cfg['github_repo']}@{props['tag']}{commitish_suffix}...")
+        gh_rel = _github_get_or_create_release(
+            cfg["github_repo"], props["tag"], changelog_text, cfg["prerelease"], gh_token, http_fn,
+            target_commitish=gh_commitish, sleep_fn=sleep_fn,
         )
-        executed.append({"stage": "github_version_release", **res})
-        log(f"  {asset['name']}: {'skipped' if res['skipped'] else 'uploaded'}")
+        for asset in gh_step["assets"]:
+            res = _github_upload_asset(
+                cfg["github_repo"], gh_rel, asset["path"], gh_token, http_fn,
+                replace_if_different=replace_full_assets, sleep_fn=sleep_fn,
+            )
+            executed.append({"stage": "github_version_release", **res})
+            log(f"  {asset['name']}: {'skipped' if res['skipped'] else 'uploaded'}")
 
-    # 4. LAST: Gitee metadata release + 3 .txt files (+ optional PatchN.md), fully idempotent on rerun
-    log(f"[4/4] Creating/updating Gitee release {cfg['gitee_repo']}@{props['tag']} (direct, no proxy)...")
+    # 4. Gitee metadata release + 3 .txt files (+ optional PatchN.md), prerelease=False for /releases/latest
+    stage_idx += 1
+    gt_step = next(s for s in plan["ordered_steps"] if s["stage"] == "gitee_metadata_release")
+    gt_commitish = (target_commitish or "").strip() or gt_step.get("target_commitish")
+    gt_suffix = f", target_commitish={gt_commitish}" if gt_commitish else ""
+    log(f"[{stage_idx}/{total_stages}] Creating/updating Gitee release {cfg['gitee_repo']}@{props['tag']} (direct, no proxy{gt_suffix})...")
     gt_rel = _gitee_get_or_create_release(
-        cfg["gitee_repo"], props["tag"], changelog_text, cfg["prerelease"],
-        gt_token, http_fn, target_commitish=target_commitish, sleep_fn=sleep_fn,
+        cfg["gitee_repo"], props["tag"], changelog_text, cfg.get("gitee_prerelease", False),
+        gt_token, http_fn, target_commitish=gt_commitish, sleep_fn=sleep_fn,
     )
     gt_rel_id = gt_rel["id"]
     if gt_rel.get("_reused"):
@@ -807,7 +871,6 @@ def execute_release(
         cfg["gitee_repo"], gt_rel_id, gt_token, http_fn, release_obj=gt_rel, sleep_fn=sleep_fn,
     )
 
-    gt_step = next(s for s in plan["ordered_steps"] if s["stage"] == "gitee_metadata_release")
     for asset in gt_step["assets"]:
         if asset["name"] in existing_gt_names:
             executed.append({"stage": "gitee_metadata_release", "name": asset["name"], "uploaded": False, "skipped": True})
@@ -824,6 +887,30 @@ def execute_release(
             raise RuntimeError(f"Gitee attach {asset['name']} failed ({status}): {raw[:200]!r}")
         executed.append({"stage": "gitee_metadata_release", "name": asset["name"], "uploaded": True, "skipped": False})
         log(f"  attached {asset['name']}")
+
+    # 5. Post-cutover cleanup: delete superseded Package-{Patch,Assets,Python}-*.zip from Packages(-Beta).
+    # Runs strictly AFTER Gitee metadata is live so active upgrades never observe 404s; never deletes DownloadTest.
+    prune_step = next((s for s in plan["ordered_steps"] if s["stage"] == "github_packages_prune_old"), None)
+    if prune_step is not None:
+        stage_idx += 1
+        keep_names = set(prune_step.get("keep_assets") or [])
+        stale_assets = [
+            a for a in (pkg_rel.get("assets") or [])
+            if a.get("id") is not None
+            and ZIP_RE.match(str(a.get("name") or ""))
+            and str(a.get("name") or "") not in keep_names
+        ]
+        log(f"[{stage_idx}/{total_stages}] Pruning {len(stale_assets)} superseded package ZIP(s) on GitHub {cfg['github_packages_tag']}...")
+        for asset in stale_assets:
+            try:
+                _github_delete_asset(cfg["github_repo"], asset["id"], gh_token, http_fn, sleep_fn=sleep_fn)
+                executed.append({"stage": "github_packages_prune_old", "name": asset["name"], "deleted": True})
+                log(f"  deleted old {asset['name']}")
+            except Exception as exc:
+                msg = f"清理旧包 {asset['name']} 失败（新版本已发布成功，可手动删除）：{exc}"
+                runtime_warnings.append(msg)
+                executed.append({"stage": "github_packages_prune_old", "name": asset["name"], "deleted": False, "error": str(exc)})
+                log(f"  [WARN] {msg}")
 
     ghproxy_result = None
     if sync_ghproxy:
@@ -866,6 +953,10 @@ def main(argv=None):
     parser.add_argument("--tokens-file", type=Path)
     parser.add_argument("--credentials-file", type=Path)
     parser.add_argument("--target-commitish", default="", help="Optional Gitee target branch (auto-detected if omitted).")
+    parser.add_argument(
+        "--github-target-commitish", default="",
+        help="Optional GitHub target branch or commit SHA for the version release tag (defaults to repo default branch).",
+    )
     parser.add_argument("--replace-full-assets", action="store_true", help="Replace mismatched .7z/Setup.exe on GitHub.")
     parser.add_argument("--strict-download-test", action="store_true", help="Fail if DownloadTest is unreachable.")
     parser.add_argument("--check-remote-version", action="store_true", help="Verify local AppVersion > latest remote Gitee release.")
@@ -897,6 +988,8 @@ def main(argv=None):
             check_remote_version=args.check_remote_version,
             gitee_token=tokens.get("gitee_token", ""),
             scan_ghproxy=args.scan_ghproxy,
+            github_target_commitish=args.github_target_commitish or None,
+            target_commitish=args.target_commitish or None,
         )
         plan["dry_run"] = not args.execute
         plan["tokens_configured"] = {
@@ -916,7 +1009,10 @@ def main(argv=None):
                 for e in plan["errors"]:
                     print(f"  [ERR]  {e}")
                 for s in plan["ordered_steps"]:
-                    print(f"  Step {s['order']} [{s['stage']}]: {s.get('asset') or s.get('target')}")
+                    label = s.get("asset") or s.get("target")
+                    if s.get("target_commitish"):
+                        label = f"{label} (target_commitish={s['target_commitish']})"
+                    print(f"  Step {s['order']} [{s['stage']}]: {label}")
                 if plan.get("ghproxy_plan"):
                     gp = plan["ghproxy_plan"]
                     print(
@@ -942,6 +1038,7 @@ def main(argv=None):
             tokens,
             log_cb=None if args.json else print,
             target_commitish=args.target_commitish or None,
+            github_target_commitish=args.github_target_commitish or None,
             replace_full_assets=args.replace_full_assets,
             strict_download_test=args.strict_download_test,
             sync_ghproxy=args.sync_ghproxy,
