@@ -5,7 +5,7 @@
     <CreateRuntimeJunctions Condition="'$(CreateRuntimeJunctions)' == ''">true</CreateRuntimeJunctions>
     <CreateRuntimeJunctions Condition="'$(LumiTestBuild)' == 'true'">false</CreateRuntimeJunctions>
     <VersionNumber>1.4.0</VersionNumber>
-    <BetaNumber>1</BetaNumber>
+    <BetaNumber>2</BetaNumber>
     <PatchNumber>0</PatchNumber>
 
     <AssemblyVersion>$(VersionNumber)</AssemblyVersion>

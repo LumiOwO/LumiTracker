@@ -52,6 +52,19 @@ def should_use_system_proxy(url):
     return True
 
 
+class _PreserveHeadRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Preserve HTTP HEAD across 301/302/303/307/308 redirects (Python 3.9 stdlib turns HEAD into GET)."""
+
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        norm_code = 307 if code == 308 else code
+        redirected = super().redirect_request(req, fp, norm_code, msg, headers, newurl)
+        if redirected is not None and req.get_method() == "HEAD":
+            redirected.method = "HEAD"
+        return redirected
+
+
 def _build_ssl_context():
     """Prefer certifi CA bundle when installed so proxy TLS works across Python builds."""
     try:
@@ -62,10 +75,11 @@ def _build_ssl_context():
 
 
 def build_http_opener(url):
+    redirect_handler = _PreserveHeadRedirectHandler()
     https_handler = urllib.request.HTTPSHandler(context=_build_ssl_context())
     if should_use_system_proxy(url):
-        return urllib.request.build_opener(urllib.request.ProxyHandler(), https_handler)
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}), https_handler)
+        return urllib.request.build_opener(urllib.request.ProxyHandler(), redirect_handler, https_handler)
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), redirect_handler, https_handler)
 
 
 def read_build_props(repo_root=REPO_ROOT):

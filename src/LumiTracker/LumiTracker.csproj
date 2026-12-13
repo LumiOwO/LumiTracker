@@ -42,7 +42,13 @@
   </ItemGroup>
 
   <Target Name="PublishOB" AfterTargets="Publish">
-    <MSBuild Projects="$(RepoRoot)src\LumiTracker.OB\LumiTracker.OB.csproj" Targets="Publish" RemoveProperties="PublishProfile" Properties="PublishDir=$(PublishDir);Configuration=$(Configuration);Platform=$(Platform);VersionNumber=$(VersionNumber);BetaNumber=$(BetaNumber);PatchNumber=$(PatchNumber)" />
+    <!-- Publish OB into an isolated folder first so its incremental PublishOutputs cleanup cannot delete Main-only DLLs (e.g. WebView2). -->
+    <PropertyGroup>
+      <_OBPublishDir>$([System.IO.Path]::GetFullPath('$(IntermediateOutputPath)ob-publish\'))</_OBPublishDir>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_OBPublishDir)" Condition="Exists('$(_OBPublishDir)')" />
+    <MSBuild Projects="$(RepoRoot)src\LumiTracker.OB\LumiTracker.OB.csproj" Targets="Publish" RemoveProperties="PublishProfile" Properties="PublishDir=$(_OBPublishDir);Configuration=$(Configuration);Platform=$(Platform);VersionNumber=$(VersionNumber);BetaNumber=$(BetaNumber);PatchNumber=$(PatchNumber)" />
+    <Exec Command="xcopy /E /I /Y &quot;$(_OBPublishDir)*&quot; &quot;$(PublishDir).&quot; &gt; nul" />
   </Target>
 
   <Target Name="CopyFiles" AfterTargets="PublishOB">

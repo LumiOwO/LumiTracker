@@ -165,6 +165,14 @@ namespace LumiTracker
                 return;
             }
             Configuration.Initialize(new AppEnvironment(new AppPaths(EAppFlavor.Main)));
+            RegisterGlobalExceptionHandlers();
+            Configuration.Logger.LogInformation(
+                "[App] Started {Version} (Flavor={Flavor}, OS={Os}, DotNet={Runtime}, AppDir={AppDir})",
+                Configuration.AppVersion.FullName,
+                EAppFlavor.Main,
+                Environment.OSVersion,
+                Environment.Version,
+                Configuration.AppDir);
 
             // Ensures guid is created
             Guid guid = Configuration.GetOrCreateGuid(out bool guidNewlyCreated);
@@ -284,7 +292,38 @@ namespace LumiTracker
                     Configuration.Logger.LogError("[Update] Failed to Restart app.");
                 }
             }
+            UnregisterGlobalExceptionHandlers();
             Configuration.Current.Dispose();
+        }
+
+        private void RegisterGlobalExceptionHandlers()
+        {
+            AppDomain.CurrentDomain.UnhandledException += OnDomainUnhandledException;
+            TaskScheduler.UnobservedTaskException += OnUnobservedTaskException;
+        }
+
+        private void UnregisterGlobalExceptionHandlers()
+        {
+            AppDomain.CurrentDomain.UnhandledException -= OnDomainUnhandledException;
+            TaskScheduler.UnobservedTaskException -= OnUnobservedTaskException;
+        }
+
+        private void OnDomainUnhandledException(object sender, UnhandledExceptionEventArgs e)
+        {
+            string detail = e.ExceptionObject is Exception ex
+                ? ex.ToString()
+                : e.ExceptionObject?.ToString() ?? "Unknown exception";
+            Configuration.Logger.LogError(
+                "[App] Unhandled domain exception (IsTerminating={IsTerminating}): {Detail}",
+                e.IsTerminating,
+                detail);
+        }
+
+        private void OnUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            Configuration.Logger.LogError(
+                "[App] Unobserved task exception: {Detail}",
+                e.Exception.ToString());
         }
 
         /// <summary>
@@ -300,7 +339,11 @@ namespace LumiTracker
             }
             // For more info see https://docs.microsoft.com/en-us/dotnet/api/system.windows.application.dispatcherunhandledexception?view=windowsdesktop-6.0
             Configuration.Logger.LogError($"[App] {e.Exception.ToString()}");
-            MessageBox.Show($"App error occurred: {e.Exception.Message}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
+            Exception root = e.Exception.GetBaseException();
+            string summary = ReferenceEquals(root, e.Exception)
+                ? e.Exception.Message
+                : $"{e.Exception.Message}\n{root.GetType().Name}: {root.Message}";
+            MessageBox.Show($"App error occurred: {summary}", "Error", MessageBoxButton.OK, MessageBoxImage.Error);
         }
 
         private async void RunResourceSmoke()

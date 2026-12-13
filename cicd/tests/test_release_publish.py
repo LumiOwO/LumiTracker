@@ -204,6 +204,14 @@ class ReleasePublishTests(unittest.TestCase):
         self.assertEqual(fake_proxies, gh_proxy_handlers[0].proxies)
         self.assertEqual([], gt_proxy_handlers)
 
+        # Verify HEAD method is preserved across 301/302/307/308 redirects (avoid downloading full ZIPs on HEAD check).
+        handler = publish._PreserveHeadRedirectHandler()
+        for code in (301, 302, 307, 308):
+            req = publish.urllib.request.Request("https://github.com/a.zip", method="HEAD")
+            nxt = handler.redirect_request(req, None, code, "Found", {}, "https://objects.githubusercontent.com/a.zip")
+            self.assertIsNotNone(nxt)
+            self.assertEqual("HEAD", nxt.get_method())
+
     def test_gitee_resume_idempotency_github_starter_cleanup_and_download_test_warning(self):
         with _temp_dir("rel-resume-") as tmp:
             root = Path(tmp)

@@ -370,6 +370,33 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("exit code 7", result.stderr)
         self.assertTrue((publish / "LumiTracker_v1.3.14-beta2.7z").is_file())
 
+    def test_protocol_gate_rejects_missing_deps_json_assemblies(self):
+        import json
+
+        publish, _, app = self.CreateCompleteStagedPublish("1.4.0-beta2")
+        deps = {
+            "targets": {
+                ".NETCoreApp,Version=v8.0": {
+                    "SamplePkg/1.0.0": {
+                        "runtime": {"lib/net8.0/SampleManaged.dll": {}},
+                        "runtimeTargets": {
+                            "runtimes/win-x64/native/SampleNative.dll": {"assetType": "native", "rid": "win-x64"}
+                        },
+                    }
+                }
+            }
+        }
+        (app / "LumiTrackerApp.deps.json").write_text(json.dumps(deps), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "SampleManaged.dll"):
+            PACKAGE.main(str(publish), skip_full=True, repo_root=ROOT, version="1.4.0-beta2")
+
+        # Once both declared managed and native assets exist, protocol gate passes.
+        (app / "SampleManaged.dll").write_bytes(b"managed")
+        native = app / "runtimes" / "win-x64" / "native" / "SampleNative.dll"
+        native.parent.mkdir(parents=True, exist_ok=True)
+        native.write_bytes(b"native")
+        PACKAGE.main(str(publish), skip_full=True, repo_root=ROOT, version="1.4.0-beta2")
+
 
 if __name__ == "__main__":
     unittest.main()

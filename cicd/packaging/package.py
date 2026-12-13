@@ -1,4 +1,5 @@
 import argparse
+import json
 import sys
 import py7zr
 import zipfile
@@ -129,6 +130,39 @@ def validate_staged_release(root_dir, app_dir, version, skip_full, python_files,
             low = entry.name.casefold()
             if entry.is_file() and (low.endswith(".tests.dll") or (low.startswith("xunit") and low.endswith(".dll"))):
                 errors.append(f"Forbidden test assembly present in staged output: {entry.name}")
+
+        # Verify every runtime/native/resource assembly declared in staged *.deps.json exists on disk.
+        for deps_file in sorted(app.glob("*.deps.json")):
+            try:
+                deps = json.loads(deps_file.read_text(encoding="utf-8"))
+            except Exception as exc:
+                errors.append(f"Invalid deps manifest {deps_file.name}: {exc}")
+                continue
+            missing_deps = []
+            for libs in (deps.get("targets") or {}).values():
+                if not isinstance(libs, dict):
+                    continue
+                for lib in libs.values():
+                    if not isinstance(lib, dict):
+                        continue
+                    for rel in (lib.get("runtime") or {}):
+                        fname = Path(rel).name
+                        if fname.lower().endswith(".dll") and not (app / fname).is_file():
+                            missing_deps.append(fname)
+                    for rel, meta in (lib.get("runtimeTargets") or {}).items():
+                        if isinstance(meta, dict) and meta.get("assetType") == "native":
+                            if not (app / rel).is_file():
+                                missing_deps.append(rel.replace("\\", "/"))
+                    for rel, meta in (lib.get("resources") or {}).items():
+                        locale = meta.get("locale") if isinstance(meta, dict) else None
+                        if locale and not (app / locale / Path(rel).name).is_file():
+                            missing_deps.append(f"{locale}/{Path(rel).name}")
+            if missing_deps:
+                unique_missing = sorted(set(missing_deps))
+                sample = ", ".join(unique_missing[:8])
+                errors.append(
+                    f"Missing {len(unique_missing)} assembly/native file(s) declared in {deps_file.name}: {sample}"
+                )
 
     # Guarantee pairwise disjoint extraction paths across Patch, Assets, and Python
     # because legacy v1.3.14 clients extract archives without overwriteFiles.
