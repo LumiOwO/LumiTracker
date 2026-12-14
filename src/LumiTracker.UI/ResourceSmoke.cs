@@ -6,6 +6,7 @@ using LumiTracker.Models;
 using LumiTracker.ViewModels.Windows;
 using Newtonsoft.Json.Linq;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Threading;
 using System.Collections.Specialized;
 using System.Windows.Media;
@@ -158,6 +159,118 @@ namespace LumiTracker.UI
             Assert(model.MyDiscardedList.IsExpanded && model.MyInDeckList.IsExpanded && !model.MyPlayedList.IsExpanded
                 && model.OpInDeckList.IsExpanded && model.OpPlayedList.IsExpanded,
                 "Zone expansion defaults were not restored.");
+
+            VerifyMarkdownPresentation();
+        }
+
+        private static void VerifyMarkdownPresentation()
+        {
+            string sample = "# \\[[v1.4.0](https://github.com/LumiOwO/LumiTracker)\\] Release\n"
+                + "- ${\\color{#ed8e06}{\\textbf{[传说]}}}$ **Bold *italic*** `code` ~~old~~\n"
+                + "  1. Nested step\n"
+                + "[Blocked](javascript:alert(1)) https://github.com/LumiOwO/LumiTracker。\n\n"
+                + "> Quoted note with `inline`\n\n"
+                + "---\n\n"
+                + "```json\n{\"fps\": 60}\n```\n\n"
+                + "| Col A | Col B |\n| :--- | ---: |\n| **Val** | 100% |\n";
+
+            var dialog = new LatestReleaseDialogContent();
+            MarkdownParser.ParseMarkdown(dialog.MainContent.Document, sample);
+            dialog.ApplyTemplate();
+            dialog.Measure(new Size(650, 350));
+            dialog.Arrange(new Rect(0, 0, 650, 350));
+            dialog.UpdateLayout();
+
+            FlowDocument doc = dialog.MainContent.Document;
+            Assert(doc.Blocks.OfType<List>().Any(), "Markdown renderer did not produce a WPF List.");
+            Assert(doc.Blocks.OfType<Section>().Count() >= 2, "Markdown renderer did not produce blockquote and code sections.");
+            Assert(doc.Blocks.OfType<Table>().Any(), "Markdown renderer did not produce a WPF Table.");
+
+            var links = EnumerateHyperlinks(doc).ToList();
+            Assert(links.Count == 2, $"Expected 2 safe hyperlinks, found {links.Count}.");
+            Assert(links.All(h => h.NavigateUri != null && h.NavigateUri.Scheme == Uri.UriSchemeHttps),
+                "Markdown renderer emitted an unsafe hyperlink.");
+        }
+
+        private static IEnumerable<Hyperlink> EnumerateHyperlinks(FlowDocument doc)
+        {
+            foreach (Block block in doc.Blocks)
+            {
+                foreach (Hyperlink link in EnumerateBlockHyperlinks(block))
+                {
+                    yield return link;
+                }
+            }
+        }
+
+        private static IEnumerable<Hyperlink> EnumerateBlockHyperlinks(Block block)
+        {
+            switch (block)
+            {
+                case Paragraph p:
+                    foreach (Hyperlink link in EnumerateInlineHyperlinks(p.Inlines))
+                    {
+                        yield return link;
+                    }
+                    break;
+                case Section s:
+                    foreach (Block child in s.Blocks)
+                    {
+                        foreach (Hyperlink link in EnumerateBlockHyperlinks(child))
+                        {
+                            yield return link;
+                        }
+                    }
+                    break;
+                case List l:
+                    foreach (ListItem item in l.ListItems)
+                    {
+                        foreach (Block child in item.Blocks)
+                        {
+                            foreach (Hyperlink link in EnumerateBlockHyperlinks(child))
+                            {
+                                yield return link;
+                            }
+                        }
+                    }
+                    break;
+                case Table t:
+                    foreach (TableRowGroup group in t.RowGroups)
+                    {
+                        foreach (TableRow row in group.Rows)
+                        {
+                            foreach (TableCell cell in row.Cells)
+                            {
+                                foreach (Block child in cell.Blocks)
+                                {
+                                    foreach (Hyperlink link in EnumerateBlockHyperlinks(child))
+                                    {
+                                        yield return link;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    break;
+            }
+        }
+
+        private static IEnumerable<Hyperlink> EnumerateInlineHyperlinks(InlineCollection inlines)
+        {
+            foreach (Inline inline in inlines)
+            {
+                if (inline is Hyperlink h)
+                {
+                    yield return h;
+                }
+                else if (inline is Span span)
+                {
+                    foreach (Hyperlink nested in EnumerateInlineHyperlinks(span.Inlines))
+                    {
+                        yield return nested;
+                    }
+                }
+            }
         }
 
         private static IEnumerable<T> VisualChildren<T>(DependencyObject parent) where T : DependencyObject

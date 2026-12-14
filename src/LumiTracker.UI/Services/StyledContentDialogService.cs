@@ -127,12 +127,10 @@ namespace LumiTracker.Services
             // Init
             var content = new LatestReleaseDialogContent();
             // Get update info of current language
-            string[] textMultiLangs = body.Split("----------");
-            if (textMultiLangs.Length == (int)ELanguage.NumELanguages - 1)
-            {
-                body = textMultiLangs[(int)Configuration.GetELanguage() - 1];
-                body = body.TrimStart();
-            }
+            body = LumiTracker.Core.Markdown.MarkdownAstParser.SelectLanguageSection(
+                body,
+                (int)Configuration.GetELanguage(),
+                (int)ELanguage.NumELanguages - 1);
             allWhiteSpace = string.IsNullOrWhiteSpace(body);
             MarkdownParser.ParseMarkdown(content.MainContent.Document, body);
 

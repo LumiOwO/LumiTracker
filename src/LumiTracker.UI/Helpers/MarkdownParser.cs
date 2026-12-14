@@ -1,185 +1,477 @@
+using System.Diagnostics;
+using System.Windows;
 using System.Windows.Documents;
-using System.Text.RegularExpressions;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Navigation;
 using LumiTracker.Config;
-using Wpf.Ui.Controls;
+using LumiTracker.Core.Markdown;
+using Microsoft.Extensions.Logging;
 
-public class MarkdownParser
+public static class MarkdownParser
 {
-    private static readonly Regex HeaderRegex
-        = new Regex(@"^(#+)\s*(.*)$", RegexOptions.Compiled);
-    private static readonly Regex BoldRegex
-        = new Regex(@"(\*\*)([^*]+)(\*\*)", RegexOptions.Compiled);
-    private static readonly Regex ItalicRegex
-        = new Regex(@"(\*)([^*]+)(\*)", RegexOptions.Compiled);
-    private static readonly Regex ColorRegex
-        = new Regex(@"\$\{\\color\{(?<color>#[0-9a-fA-F]{6})\}\{\\textbf\{(?<text>.*?)\}\}\}\$", RegexOptions.Compiled);
-    private static readonly Regex HyperlinkRegex
-        = new Regex(@"\[(?<text>[^]]+)\]\((?<url>[^)]+)\)", RegexOptions.Compiled);
+    private const double TextFontSize = 15.5;
+    private const double InlineCodeFontSize = 14.0;
+    private const double CodeBlockFontSize = 13.5;
+    private const double TableFontSize = 14.0;
 
-    private static readonly double TextFontSize = 16;
-    private static readonly double HeaderFontSize = 18;
+    private static readonly FontFamily CodeFontFamily = new("Cascadia Mono, Consolas, Courier New");
+
+    private static readonly Brush FallbackLinkBrush = CreateFrozenBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
+    private static readonly Brush FallbackAccentBrush = CreateFrozenBrush(Color.FromRgb(0x3B, 0x82, 0xF6));
+    private static readonly Brush FallbackCodeBgBrush = CreateFrozenBrush(Color.FromArgb(0x24, 0x80, 0x80, 0x80));
+    private static readonly Brush FallbackSubtleBgBrush = CreateFrozenBrush(Color.FromArgb(0x14, 0x80, 0x80, 0x80));
+    private static readonly Brush FallbackBorderBrush = CreateFrozenBrush(Color.FromArgb(0x45, 0x80, 0x80, 0x80));
+    private static readonly Brush FallbackMutedTextBrush = CreateFrozenBrush(Color.FromArgb(0xB0, 0x80, 0x80, 0x80));
 
     public static void ParseMarkdown(FlowDocument document, string markdown)
     {
         ELanguage lang = Configuration.GetELanguage();
+        TextAlignment defaultAlignment = lang == ELanguage.en_US ? TextAlignment.Justify : TextAlignment.Left;
 
         document.Blocks.Clear();
         document.PagePadding = new Thickness(0);
-        document.TextAlignment = (lang == ELanguage.en_US ? TextAlignment.Justify : TextAlignment.Left);
+        document.TextAlignment = defaultAlignment;
         document.FontSize = TextFontSize;
 
-        // Remove all '\r' characters
-        markdown = markdown.Replace("\r", string.Empty);
-        var lines = markdown.Split('\n');
-
-        bool newline = false;
-        foreach (var line in lines)
+        MarkdownDocument parsed = MarkdownAstParser.Parse(markdown);
+        bool isFirst = true;
+        foreach (MarkdownBlock block in parsed.Blocks)
         {
-            if (string.IsNullOrWhiteSpace(line))
-            {
-                newline = true;
-                continue;
-            }
-
-            if (newline)
-            {
-                document.Blocks.Add(new Paragraph
-                {
-                    Margin = new Thickness(0),
-                    Padding = new Thickness(0),
-                });
-                newline = false;
-            }
-
-            Paragraph paragraph = new Paragraph();
-            paragraph.Margin = new Thickness(0);
-            paragraph.Padding = new Thickness(0);
-
-            // Handle headers (one or more #)
-            var headerMatch = HeaderRegex.Match(line);
-            if (headerMatch.Success)
-            {
-                // Add header
-                string headerText = headerMatch.Groups[2].Value;
-                paragraph.Inlines.Add(new Run(headerText)
-                {
-                    FontWeight = FontWeights.Bold,
-                    FontSize = HeaderFontSize,
-                });
-
-                // Add some space before header if not at the beginning of the document
-                double top = document.Blocks.Count == 0 ? 0 : 15;
-                paragraph.Margin = new Thickness(0, top, 0, 5);
-                document.Blocks.Add(paragraph);
-                continue;
-            }
-
-            // Handle list items (-) with indentation
-            if (line.TrimStart().StartsWith("-"))
-            {
-                // Determine indentation level
-                var leadingSpaces = line.TakeWhile(c => c == ' ').Count();
-                var listItemText = line.TrimStart('-', ' ').Trim();
-
-                // Create list item and apply padding based on indentation level
-                paragraph.Inlines.Add(ProcessMarkdownText(listItemText));
-                var listItem = new ListItem(paragraph);
-                var list = new List { ListItems = { listItem } };
-
-                // Apply padding
-                var margin = new Thickness(leadingSpaces * 15, 2, 0, 2); // Adjust the multiplier as needed
-                list.Margin = margin;
-
-                document.Blocks.Add(list);
-                continue;
-            }
-
-            // Plain text
-            paragraph.Inlines.Add(ProcessMarkdownText(line));
-            document.Blocks.Add(paragraph);
+            document.Blocks.Add(RenderBlock(block, isFirst, listDepth: 0, defaultAlignment));
+            isFirst = false;
         }
 
-        // Add some space at the end of the document
-        document.Blocks.Add(new Paragraph());
+        // Keep comfortable bottom breathing room inside the scrollable dialog.
+        document.Blocks.Add(new Paragraph
+        {
+            Margin = new Thickness(0, 6, 0, 0),
+            Padding = new Thickness(0),
+            FontSize = 4,
+            LineHeight = 4,
+        });
     }
 
-    private static Inline ProcessMarkdownText(string text)
+    private static Block RenderBlock(MarkdownBlock block, bool isFirst, int listDepth, TextAlignment defaultAlignment)
     {
-        text = text.Replace("`", "**");
-
-        var result = new Span();
-        result.BaselineAlignment = BaselineAlignment.TextBottom;
-        int lastIndex = 0;
-
-        // Define regular expressions for bold and italic formatting
-        var formattingMatches = new List<Match>();
-        formattingMatches.AddRange(BoldRegex.Matches(text).Cast<Match>());
-        formattingMatches.AddRange(ItalicRegex.Matches(text).Cast<Match>());
-        formattingMatches.AddRange(ColorRegex.Matches(text).Cast<Match>());
-        formattingMatches.AddRange(HyperlinkRegex.Matches(text).Cast<Match>());
-
-        // Sort matches by index to process them in order
-        formattingMatches = formattingMatches.OrderBy(m => m.Index).ToList();
-
-        // Process each match in the sorted list
-        foreach (var match in formattingMatches)
+        return block switch
         {
-            // avoid overlap
-            if (match.Index < lastIndex)
+            MarkdownHeadingBlock heading => RenderHeading(heading, isFirst),
+            MarkdownParagraphBlock paragraph => RenderParagraph(paragraph, isFirst, defaultAlignment),
+            MarkdownListBlock list => RenderList(list, isFirst, listDepth, defaultAlignment),
+            MarkdownBlockquoteBlock quote => RenderBlockquote(quote, isFirst, defaultAlignment),
+            MarkdownCodeBlock code => RenderCodeBlock(code, isFirst),
+            MarkdownHorizontalRuleBlock => RenderHorizontalRule(isFirst),
+            MarkdownTableBlock table => RenderTable(table, isFirst),
+            _ => new Paragraph(),
+        };
+    }
+
+    private static Paragraph RenderHeading(MarkdownHeadingBlock heading, bool isFirst)
+    {
+        (double fontSize, double topMargin, double bottomMargin) = heading.Level switch
+        {
+            1 => (21.0, 16.0, 6.0),
+            2 => (19.0, 14.0, 5.0),
+            3 => (17.5, 12.0, 4.0),
+            _ => (16.0, 10.0, 3.0),
+        };
+
+        var paragraph = new Paragraph
+        {
+            FontSize = fontSize,
+            FontWeight = FontWeights.Bold,
+            TextAlignment = TextAlignment.Left,
+            Margin = new Thickness(0, isFirst ? 0 : topMargin, 0, bottomMargin),
+            Padding = new Thickness(0),
+        };
+        AppendInlines(paragraph.Inlines, heading.Inlines, fontSize);
+        return paragraph;
+    }
+
+    private static Paragraph RenderParagraph(MarkdownParagraphBlock block, bool isFirst, TextAlignment alignment)
+    {
+        var paragraph = new Paragraph
+        {
+            TextAlignment = alignment,
+            Margin = new Thickness(0, isFirst ? 0 : 4, 0, 6),
+            Padding = new Thickness(0),
+        };
+        AppendInlines(paragraph.Inlines, block.Inlines, TextFontSize);
+        return paragraph;
+    }
+
+    private static List RenderList(MarkdownListBlock listBlock, bool isFirst, int listDepth, TextAlignment defaultAlignment)
+    {
+        TextMarkerStyle marker = listBlock.Ordered
+            ? TextMarkerStyle.Decimal
+            : TextMarkerStyle.Disc;
+
+        double topMargin = listDepth == 0 ? (isFirst ? 0 : 3) : 2;
+        double bottomMargin = listDepth == 0 ? 6 : 2;
+
+        var list = new List
+        {
+            MarkerStyle = marker,
+            StartIndex = Math.Max(1, listBlock.StartNumber),
+            MarkerOffset = 6,
+            Padding = new Thickness(listDepth == 0 ? 20 : 18, 0, 0, 0),
+            Margin = new Thickness(0, topMargin, 0, bottomMargin),
+        };
+
+        foreach (MarkdownListItem item in listBlock.Items)
+        {
+            var listItem = new ListItem
             {
-                continue;
-            }
-            // Add any text between the last match and the current match
-            if (match.Index > lastIndex)
+                Margin = new Thickness(0, 1, 0, 2),
+                Padding = new Thickness(0),
+            };
+
+            bool itemFirst = true;
+            foreach (MarkdownBlock child in item.Blocks)
             {
-                result.Inlines.Add(new Run(text.Substring(lastIndex, match.Index - lastIndex)));
+                Block rendered = child is MarkdownParagraphBlock itemPara
+                    ? RenderListItemParagraph(itemPara, defaultAlignment)
+                    : RenderBlock(child, itemFirst, listDepth + 1, defaultAlignment);
+                listItem.Blocks.Add(rendered);
+                itemFirst = false;
             }
 
-            // Add the formatted text based on the type of match
-            if (match.Groups["url"].Success) // Hyperlink
+            list.ListItems.Add(listItem);
+        }
+
+        return list;
+    }
+
+    private static Paragraph RenderListItemParagraph(MarkdownParagraphBlock block, TextAlignment alignment)
+    {
+        var paragraph = new Paragraph
+        {
+            TextAlignment = alignment,
+            Margin = new Thickness(0, 1, 0, 1),
+            Padding = new Thickness(0),
+        };
+        AppendInlines(paragraph.Inlines, block.Inlines, TextFontSize);
+        return paragraph;
+    }
+
+    private static Section RenderBlockquote(MarkdownBlockquoteBlock quote, bool isFirst, TextAlignment defaultAlignment)
+    {
+        var section = new Section
+        {
+            BorderThickness = new Thickness(3, 0, 0, 0),
+            BorderBrush = ResolveBrush("AccentFillColorDefaultBrush", FallbackAccentBrush),
+            Background = ResolveBrush("SubtleFillColorSecondaryBrush", FallbackSubtleBgBrush),
+            Foreground = ResolveBrush("TextFillColorSecondaryBrush", FallbackMutedTextBrush),
+            Padding = new Thickness(12, 6, 10, 6),
+            Margin = new Thickness(0, isFirst ? 2 : 6, 0, 8),
+        };
+
+        bool innerFirst = true;
+        foreach (MarkdownBlock child in quote.Blocks)
+        {
+            Block rendered = RenderBlock(child, innerFirst, listDepth: 0, defaultAlignment);
+            if (innerFirst && rendered is Paragraph p)
             {
-                var hyperlink = new HyperlinkButton
+                p.Margin = new Thickness(0, 0, 0, 4);
+            }
+            section.Blocks.Add(rendered);
+            innerFirst = false;
+        }
+
+        if (section.Blocks.LastBlock is Paragraph lastPara)
+        {
+            lastPara.Margin = new Thickness(lastPara.Margin.Left, lastPara.Margin.Top, lastPara.Margin.Right, 0);
+        }
+
+        return section;
+    }
+
+    private static Section RenderCodeBlock(MarkdownCodeBlock code, bool isFirst)
+    {
+        var section = new Section
+        {
+            Background = ResolveBrush("ControlFillColorSecondaryBrush", FallbackCodeBgBrush),
+            BorderBrush = ResolveBrush("ControlElevationBorderBrush", FallbackBorderBrush),
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 8, 10, 8),
+            Margin = new Thickness(0, isFirst ? 2 : 6, 0, 8),
+        };
+
+        if (!string.IsNullOrWhiteSpace(code.Language))
+        {
+            section.Blocks.Add(new Paragraph(new Run(code.Language))
+            {
+                FontFamily = CodeFontFamily,
+                FontSize = 11.5,
+                Foreground = ResolveBrush("TextFillColorSecondaryBrush", FallbackMutedTextBrush),
+                TextAlignment = TextAlignment.Left,
+                Margin = new Thickness(0, 0, 0, 4),
+                Padding = new Thickness(0),
+            });
+        }
+
+        var codePara = new Paragraph
+        {
+            FontFamily = CodeFontFamily,
+            FontSize = CodeBlockFontSize,
+            TextAlignment = TextAlignment.Left,
+            Margin = new Thickness(0),
+            Padding = new Thickness(0),
+        };
+
+        string[] codeLines = code.Code.Split('\n');
+        for (int i = 0; i < codeLines.Length; i++)
+        {
+            if (i > 0)
+            {
+                codePara.Inlines.Add(new LineBreak());
+            }
+            codePara.Inlines.Add(new Run(codeLines[i]));
+        }
+
+        section.Blocks.Add(codePara);
+        return section;
+    }
+
+    private static Paragraph RenderHorizontalRule(bool isFirst)
+    {
+        return new Paragraph
+        {
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            BorderBrush = ResolveBrush("DividerStrokeColorDefaultBrush", FallbackBorderBrush),
+            FontSize = 2,
+            LineHeight = 2,
+            Margin = new Thickness(0, isFirst ? 4 : 8, 0, 10),
+            Padding = new Thickness(0),
+        };
+    }
+
+    private static Table RenderTable(MarkdownTableBlock tableBlock, bool isFirst)
+    {
+        Brush borderBrush = ResolveBrush("ControlElevationBorderBrush", FallbackBorderBrush);
+        Brush headerBg = ResolveBrush("ControlFillColorSecondaryBrush", FallbackCodeBgBrush);
+        Brush stripeBg = ResolveBrush("SubtleFillColorSecondaryBrush", FallbackSubtleBgBrush);
+
+        var table = new Table
+        {
+            CellSpacing = 0,
+            FontSize = TableFontSize,
+            TextAlignment = TextAlignment.Left,
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(1, 1, 0, 0),
+            Margin = new Thickness(0, isFirst ? 2 : 6, 0, 10),
+        };
+
+        for (int c = 0; c < tableBlock.Headers.Count; c++)
+        {
+            table.Columns.Add(new TableColumn { Width = GridLength.Auto });
+        }
+
+        var headerGroup = new TableRowGroup();
+        var headerRow = new TableRow
+        {
+            Background = headerBg,
+            FontWeight = FontWeights.SemiBold,
+        };
+        for (int c = 0; c < tableBlock.Headers.Count; c++)
+        {
+            TextAlignment align = ToTextAlignment(c < tableBlock.Alignments.Count ? tableBlock.Alignments[c] : EMarkdownTableAlignment.Left);
+            headerRow.Cells.Add(CreateTableCell(tableBlock.Headers[c], align, borderBrush));
+        }
+        headerGroup.Rows.Add(headerRow);
+        table.RowGroups.Add(headerGroup);
+
+        var bodyGroup = new TableRowGroup();
+        for (int r = 0; r < tableBlock.Rows.Count; r++)
+        {
+            var bodyRow = new TableRow();
+            if (r % 2 == 1)
+            {
+                bodyRow.Background = stripeBg;
+            }
+
+            IReadOnlyList<IReadOnlyList<MarkdownInline>> rowCells = tableBlock.Rows[r];
+            for (int c = 0; c < tableBlock.Headers.Count; c++)
+            {
+                TextAlignment align = ToTextAlignment(c < tableBlock.Alignments.Count ? tableBlock.Alignments[c] : EMarkdownTableAlignment.Left);
+                IReadOnlyList<MarkdownInline> cellInlines = c < rowCells.Count ? rowCells[c] : [];
+                bodyRow.Cells.Add(CreateTableCell(cellInlines, align, borderBrush));
+            }
+            bodyGroup.Rows.Add(bodyRow);
+        }
+        table.RowGroups.Add(bodyGroup);
+
+        return table;
+    }
+
+    private static TableCell CreateTableCell(IReadOnlyList<MarkdownInline> inlines, TextAlignment alignment, Brush borderBrush)
+    {
+        var para = new Paragraph
+        {
+            TextAlignment = alignment,
+            Margin = new Thickness(0),
+            Padding = new Thickness(0),
+        };
+        AppendInlines(para.Inlines, inlines, TableFontSize);
+
+        return new TableCell(para)
+        {
+            BorderBrush = borderBrush,
+            BorderThickness = new Thickness(0, 0, 1, 1),
+            Padding = new Thickness(8, 5, 8, 5),
+        };
+    }
+
+    private static TextAlignment ToTextAlignment(EMarkdownTableAlignment alignment)
+    {
+        return alignment switch
+        {
+            EMarkdownTableAlignment.Center => TextAlignment.Center,
+            EMarkdownTableAlignment.Right => TextAlignment.Right,
+            _ => TextAlignment.Left,
+        };
+    }
+
+    private static void AppendInlines(InlineCollection target, IReadOnlyList<MarkdownInline> inlines, double baseFontSize)
+    {
+        foreach (MarkdownInline node in inlines)
+        {
+            target.Add(RenderInline(node, baseFontSize));
+        }
+    }
+
+    private static Inline RenderInline(MarkdownInline node, double baseFontSize)
+    {
+        switch (node)
+        {
+            case MarkdownTextInline text:
+                return new Run(text.Text);
+
+            case MarkdownLineBreakInline:
+                return new LineBreak();
+
+            case MarkdownBoldInline bold:
+            {
+                var span = new Span { FontWeight = FontWeights.Bold };
+                AppendInlines(span.Inlines, bold.Children, baseFontSize);
+                return span;
+            }
+
+            case MarkdownItalicInline italic:
+            {
+                var span = new Span { FontStyle = FontStyles.Italic };
+                AppendInlines(span.Inlines, italic.Children, baseFontSize);
+                return span;
+            }
+
+            case MarkdownStrikethroughInline strike:
+            {
+                var span = new Span { TextDecorations = TextDecorations.Strikethrough };
+                AppendInlines(span.Inlines, strike.Children, baseFontSize);
+                return span;
+            }
+
+            case MarkdownCodeInline code:
+                return new Run(code.Code)
                 {
-                    Content = new TextBlock
-                    {
-                        Text = match.Groups["text"].Value,
-                        FontSize = TextFontSize,
-                        FontWeight = FontWeights.Bold,
-                    },
-                    NavigateUri = match.Groups["url"].Value,
-                    Padding = new Thickness(3, 0, 3, 0),
-                    Margin = new Thickness(0),
-                    VerticalAlignment = VerticalAlignment.Bottom,
+                    FontFamily = CodeFontFamily,
+                    FontSize = Math.Min(InlineCodeFontSize, baseFontSize),
+                    Background = ResolveBrush("ControlFillColorSecondaryBrush", FallbackCodeBgBrush),
                 };
-                result.Inlines.Add(hyperlink);
-            }
-            else if (match.Groups["color"].Success) // Colored text
+
+            case MarkdownColorInline colored:
             {
-                result.Inlines.Add(new Run(match.Groups["text"].Value)
+                var span = new Span
                 {
-                    FontWeight = FontWeights.Bold,
-                    Foreground = new SolidColorBrush((Color)ColorConverter.ConvertFromString(match.Groups["color"].Value)),
-                });
-            }
-            else if (match.Value.StartsWith("**")) // Bold
-            {
-                result.Inlines.Add(new Run(match.Groups[2].Value) { FontWeight = FontWeights.Bold });
-            }
-            else if (match.Value.StartsWith("*")) // Italic
-            {
-                result.Inlines.Add(new Run(match.Groups[2].Value) { FontStyle = FontStyles.Italic });
+                    Foreground = ParseHexBrush(colored.HexColor),
+                };
+                if (colored.IsBold)
+                {
+                    span.FontWeight = FontWeights.Bold;
+                }
+                AppendInlines(span.Inlines, colored.Children, baseFontSize);
+                return span;
             }
 
-            lastIndex = match.Index + match.Length;
+            case MarkdownLinkInline link:
+                return RenderHyperlink(link, baseFontSize);
+
+            default:
+                return new Run(string.Empty);
         }
+    }
 
-        // Add any remaining text after the last match
-        if (lastIndex < text.Length)
+    private static Inline RenderHyperlink(MarkdownLinkInline link, double baseFontSize)
+    {
+        if (!MarkdownAstParser.TryValidateSafeHttpUrl(link.Url, out string safeUrl))
         {
-            result.Inlines.Add(new Run(text.Substring(lastIndex)));
+            var fallbackSpan = new Span();
+            AppendInlines(fallbackSpan.Inlines, link.Label, baseFontSize);
+            return fallbackSpan;
         }
 
-        return result;
+        var hyperlink = new Hyperlink
+        {
+            NavigateUri = new Uri(safeUrl, UriKind.Absolute),
+            Foreground = ResolveBrush("AccentTextFillColorPrimaryBrush", FallbackLinkBrush),
+            Cursor = Cursors.Hand,
+            ToolTip = safeUrl,
+        };
+        hyperlink.RequestNavigate += OnHyperlinkRequestNavigate;
+        AppendInlines(hyperlink.Inlines, link.Label, baseFontSize);
+        return hyperlink;
+    }
+
+    private static void OnHyperlinkRequestNavigate(object sender, RequestNavigateEventArgs e)
+    {
+        e.Handled = true;
+        if (e.Uri == null || !MarkdownAstParser.TryValidateSafeHttpUrl(e.Uri.AbsoluteUri, out string safeUrl))
+        {
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(safeUrl) { UseShellExecute = true });
+        }
+        catch (Exception ex)
+        {
+            Configuration.Logger.LogError($"Failed to open link '{safeUrl}': {ex.Message}");
+        }
+    }
+
+    private static Brush ParseHexBrush(string hexColor)
+    {
+        try
+        {
+            object? converted = ColorConverter.ConvertFromString(hexColor);
+            if (converted is Color color)
+            {
+                return CreateFrozenBrush(color);
+            }
+        }
+        catch (FormatException)
+        {
+            // Fall through to theme foreground if a color literal is malformed.
+        }
+
+        return ResolveBrush("TextFillColorPrimaryBrush", Brushes.White);
+    }
+
+    private static Brush ResolveBrush(string resourceKey, Brush fallback)
+    {
+        if (Application.Current?.TryFindResource(resourceKey) is Brush brush)
+        {
+            return brush;
+        }
+        return fallback;
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
     }
 }
