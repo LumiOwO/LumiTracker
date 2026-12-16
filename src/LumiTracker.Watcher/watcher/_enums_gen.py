@@ -492,6 +492,10 @@ class EActionCard(enum.Enum):
     Zeitlind = enum.auto()
     ElementalTransfigurationBurningBlessing = enum.auto()
     StreamingSong = enum.auto()
+    MasterAdventurer = enum.auto()
+    TheEyeOfIbniBelum = enum.auto()
+    ElementalTransfigurationFrozenBlessing = enum.auto()
+    ToTheMoon = enum.auto()
     LightningStiletto = enum.auto()
     TaroumarusSavings = enum.auto()
     CalledInForCleanup = enum.auto()
@@ -561,9 +565,16 @@ class EActionCard(enum.Enum):
     PurrLoinedTreasureFlaskCryo = enum.auto()
     PurrLoinedTreasureFlaskPyro = enum.auto()
     PurrLoinedTreasureFlaskElectro = enum.auto()
+    FrozenBlessingChillwater = enum.auto()
+    FrozenBlessingFrostRupture = enum.auto()
+    LumiUnleashesAnImpressiveStrike = enum.auto()
+    LumiUnleashesASuperDuperImpressiveStrike = enum.auto()
+    SilverCapybara = enum.auto()
+    FriendlyCompanion = enum.auto()
+    FierceCompanion = enum.auto()
     
     NumActions = enum.auto()
-    NumSharables = 489
+    NumSharables = 493
     NumTokens = NumActions - NumSharables
     NumExtraGoldens = 0
     NumArcaneLegends = 15
@@ -717,6 +728,7 @@ class ECharacterCard(enum.Enum):
     Columbina = enum.auto()
     Illuga = enum.auto()
     Varka = enum.auto()
+    Linnea = enum.auto()
     
     NumCharacters = enum.auto()
 

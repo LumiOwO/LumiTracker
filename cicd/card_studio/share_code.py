@@ -3,7 +3,7 @@
 import base64
 import random
 
-from .rules import ACTION_TYPE_OPTIONS, is_unknown_placeholder
+from .rules import ACTION_TYPE_OPTIONS, is_unknown_placeholder, talent_character_yatta_id
 
 CODE_BYTE_LENGTH = 51
 PAYLOAD_BYTES = 50
@@ -405,9 +405,10 @@ def sync_talent_character_share_ids(characters, actions, old_char_sids):
         if cur_csid and cur_csid in old_to_new:
             action["character_share_id"] = old_to_new[cur_csid]
         elif not cur_csid:
-            yid = str(action.get("character_yatta_id") or "").strip()
+            yid = str(action.get("character_yatta_id") or "").strip() or talent_character_yatta_id(action.get("yatta_id"))
             if yid and yid in yatta_to_new:
                 action["character_share_id"] = yatta_to_new[yid]
+                action["character_yatta_id"] = yid
 
 
 def apply_share_code_analysis(batch, input_codes, analysis):

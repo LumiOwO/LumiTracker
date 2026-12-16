@@ -225,6 +225,8 @@ async function checks() {
     assert.equal(run("snapshotDefault({type:'Resonance', 'zh-HANS':'元素共鸣：交织之风'})"), 250);
     assert.equal(run("snapshotDefault({type:'Resonance', 'zh-HANS':'元素共鸣：迅捷之风'})"), 165);
     run("renderCardCropPreview(state.batch.actions[0], 'actions', 0)");
+    assert.equal(run("lumiRowBgPosition(150, false)"), "-3.52px -44.00px");
+    assert.equal(run("lumiRowBgPosition(150, true)"), "-3.04px -38.00px");
     assert.match(element("s2PreviewBody").innerHTML, /btnResetSnap[^>]+title="恢复默认"[^>]+aria-label="恢复默认"[^>]+disabled[^>]*>↺<\/button>/);
     assert.match(element("s2PreviewBody").innerHTML, /class="input-group"[\s\S]*id="previewSnapNum"/);
     assert.match(element("s2PreviewBody").innerHTML, /class="preset-seg"/);
@@ -1676,6 +1678,35 @@ function tokenOrderChecks() {
     assert.match(element("s2CenterActions").innerHTML, /id="btnMoveTokenUp"[^>]*disabled/);
     assert.match(element("s2CenterActions").innerHTML, /id="btnMoveTokenDown"[^>]*disabled/);
     assert.doesNotMatch(element("s2NavList").innerHTML, /token-draggable/);
+
+    // Overview renders included tokens below a divider in both undecoded and decoded modes (unified row style, deduped).
+    run(`state.batch.workflow_state.applied = false;
+        state.batch.actions = [{ 'zh-HANS': '行动甲', type: 'Event', element: 'Same', cost: '1', share_id: '639', snapshot_top: 250 }];
+        showOverview();`);
+    let ovPreview = element("s2PreviewBody").innerHTML;
+    assert.match(ovPreview, /action-slots-list[\s\S]*行动甲[\s\S]*overview-token-divider[\s\S]*衍生牌[\s\S]*overview-tokens-list/);
+    assert.match(ovPreview, /overview-action-tile overview-token-tile" data-token-idx="1"[\s\S]*#58[\s\S]*onclick="selectItem\('token_candidates',1\)"[\s\S]*烈风终坠/);
+    assert.match(ovPreview, /data-token-idx="2"[\s\S]*#59[\s\S]*月笼协奏[\s\S]*data-token-idx="3"[\s\S]*#60[\s\S]*愚人众·冰萤[\s\S]*data-token-idx="4"[\s\S]*#61[\s\S]*独立新衍生/);
+    assert.doesNotMatch(ovPreview, /藏品・膨膨兽|忽略测试/);
+    // Decoded deck + onlyNewCards still keeps included tokens visible below the divider.
+    run(`state.batch.share_codes = {
+            input_codes: ['code-tok'],
+            analysis: {
+                ordered_new_char_sids: [], ordered_new_action_sids: [639],
+                decoded_decks: [{
+                    index: 0, code: 'code-tok', characters: [],
+                    actions: [{ share_id: 639, kind: 'new' }, { share_id: 61, kind: 'known', known_name: '派蒙', count: 2, internal_id: 10, element: 'Same', cost: '3' }],
+                }],
+            },
+        };
+        state.onlyNewCards = true;
+        renderCardListOverview();`);
+    ovPreview = element("s2PreviewBody").innerHTML;
+    assert.doesNotMatch(ovPreview, /派蒙/);
+    assert.match(ovPreview, /data-slot-sid="639"[\s\S]*overview-token-divider[\s\S]*overview-tokens-list[\s\S]*烈风终坠/);
+    // When no tokens are included, no divider is rendered.
+    run("state.onlyNewCards = false; state.batch.token_candidates.forEach(c => { c.decision = 'ignore_non_hand'; }); renderCardListOverview();");
+    assert.doesNotMatch(element("s2PreviewBody").innerHTML, /overview-token-divider|overview-tokens-list/);
     run("scheduleAutoSave = () => {};");
 }
 

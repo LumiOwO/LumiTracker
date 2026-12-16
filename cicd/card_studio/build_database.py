@@ -28,7 +28,9 @@ import numpy as np
 
 from watcher.config import LoadConfig
 from watcher.enums import EActionCardType, ECostType, EElementType, ELanguage
-from watcher.cv.recognition import descriptor_metadata, extract_l1, extract_l2, safe_mask
+from watcher.cv.recognition import (
+    block_lab_means, descriptor_metadata, extract_l1, extract_l2, safe_mask, score_l2, score_patch,
+)
 from watcher.cv.feature import CropBox
 from watcher.cv.image_io import LoadImage
 from watcher.cv.text import ExtractDigitGlyph, ExtractControlStrip, ValidateControlTemplates, normalize
@@ -316,6 +318,39 @@ def mine_confusable_clusters(layer1, layer2):
             patches.append([int(x), int(y), int(x + patch_size), int(y + patch_size)])
         clusters[str(len(clusters))] = {"members": members, "patches": patches}
     return clusters
+
+
+def mine_tone_pairs(clusters, layer2):
+    valid_mask = safe_mask("action", (48, 72))
+    means_cache = {}
+    tone_pairs = []
+    for cluster in clusters.values():
+        members = [int(member) for member in cluster["members"]]
+        patches = cluster["patches"]
+        for left_index, a in enumerate(members):
+            for b in members[left_index + 1:]:
+                left, right = (a, b) if a < b else (b, a)
+                ta, tb = layer2[left], layer2[right]
+                patch_sim = float(np.mean([score_patch(ta, tb, patch, valid_mask) for patch in patches]))
+                if patch_sim < 0.94:
+                    continue
+                padded = cv2.copyMakeBorder(ta, 4, 4, 4, 4, cv2.BORDER_REPLICATE)
+                l2_sim, _, _ = score_l2(padded, tb, "action")
+                if l2_sim < 0.94:
+                    continue
+                for cid in (left, right):
+                    if cid not in means_cache:
+                        means_cache[cid] = block_lab_means(layer2[cid], valid_mask)
+                ma, counts = means_cache[left]
+                mb, _ = means_cache[right]
+                usable = counts >= 72.0
+                diff = np.linalg.norm(mb - ma, axis=1)
+                ref_blocks = [i for i in range(24) if usable[i] and diff[i] < 8.0]
+                act_blocks = [i for i in range(24) if usable[i] and diff[i] >= 12.0]
+                if len(ref_blocks) >= 4 and len(act_blocks) >= 6:
+                    tone_pairs.append({"pair": [left, right], "ref_blocks": ref_blocks, "act_blocks": act_blocks})
+    tone_pairs.sort(key=lambda item: (item["pair"][0], item["pair"][1]))
+    return tone_pairs
 
 
 class DatabaseUpdateContext:
@@ -683,8 +718,10 @@ class DatabaseBuilder:
         self._UpdateCharacters(ctx)
         self._UpdateExtraInfos(ctx)
         count = len(self.data["actions"])
-        self.data["cv_meta"]["confusable_clusters"] = mine_confusable_clusters(
+        clusters = mine_confusable_clusters(
             self.templates["action_l1"][:count], self.templates["action_l2"][:count])
+        self.data["cv_meta"]["confusable_clusters"] = clusters
+        self.data["cv_meta"]["tone_pairs"] = mine_tone_pairs(clusters, self.templates["action_l2"][:count])
         self._UpdateGeneratedEnums(ctx)
 
         write_template_archive(self.CheckWrite(Path(self.cfg.database_dir) / "templates.npz"), self.templates)

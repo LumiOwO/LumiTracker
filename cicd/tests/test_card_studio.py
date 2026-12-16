@@ -209,6 +209,91 @@ class RulesAndShareCodeTests(unittest.TestCase):
             decoded_all.update(share_code.decode_share_code(d["code"])[3:])
         self.assertTrue(set(range(200, 235)).issubset(decoded_all))
 
+    def test_talent_auto_binding_prefers_yatta_id_and_falls_back_to_icon(self):
+        self.assertEqual(rules.talent_character_yatta_id("216141"), "1614")
+        self.assertEqual(rules.talent_character_yatta_id("221012"), "2101")
+        self.assertEqual(rules.talent_character_yatta_id("321043"), "")
+        self.assertEqual(rules.talent_character_yatta_id("202"), "")
+
+        existing_shares = [
+            {"share_id": "10", "name": "凯亚", "is_character": "1", "internal_id": "1"},
+            {"share_id": "637", "name": "旧卡", "is_character": "0", "internal_id": "1"},
+        ]
+        chs_items = {
+            "1103": {
+                "name": "凯亚",
+                "type": "characterCard",
+                "icon": "UI_Gcg_CardFace_Char_Avatar_Kaeya",
+                "tags": {"GCG_TAG_ELEMENT_CRYO": "冰"},
+            },
+            "1614": {
+                "name": "莉奈娅",
+                "type": "characterCard",
+                "icon": "UI_Gcg_CardFace_Char_Avatar_Linnea",
+                "tags": {"GCG_TAG_ELEMENT_GEO": "岩"},
+            },
+        }
+        chars = [
+            {
+                "yatta_id": "1614",
+                "zh-HANS": "莉奈娅",
+                "element": "Geo",
+                "icon_name": "UI_Gcg_CardFace_Char_Avatar_Linnea",
+                "share_id": "",
+            },
+        ]
+        actions = [
+            # New batch char with mismatched talent icon suffix -> matched via yatta_id.
+            {
+                "yatta_id": "216141",
+                "zh-HANS": "大师级的冒险者",
+                "type": "Talent",
+                "element": "Geo",
+                "icon_name": "UI_Gcg_CardFace_Modify_Adventurer",
+                "share_id": "",
+                "character_share_id": "",
+            },
+            # Existing char with mismatched talent icon suffix -> matched via yatta_id.
+            {
+                "yatta_id": "211032",
+                "zh-HANS": "冷血之剑二式",
+                "type": "Talent",
+                "element": "Cryo",
+                "icon_name": "UI_Gcg_CardFace_Modify_Talent_Keaya",
+                "share_id": "",
+                "character_share_id": "",
+            },
+            # Non-6-digit synthetic ID -> falls back to icon suffix matching.
+            {
+                "yatta_id": "999",
+                "zh-HANS": "图标兜底天赋",
+                "type": "Talent",
+                "element": "Geo",
+                "icon_name": "UI_Gcg_CardFace_Modify_Talent_Linnea",
+                "share_id": "",
+                "character_share_id": "",
+            },
+        ]
+        batch_mod._auto_fill_share_and_talents(chars, actions, existing_shares, chs_items)
+        self.assertEqual(chars[0]["share_id"], "638")
+        self.assertEqual(actions[0]["character_share_id"], "638")
+        self.assertEqual(actions[0]["character_yatta_id"], "1614")
+        self.assertEqual(actions[1]["character_share_id"], "10")
+        self.assertEqual(actions[2]["character_share_id"], "638")
+        self.assertEqual(actions[2]["character_yatta_id"], "1614")
+
+        # sync_talent_character_share_ids also recovers unbound talent via 6-digit yatta_id.
+        unbound_actions = [
+            {"yatta_id": "216141", "zh-HANS": "大师级的冒险者", "type": "Talent", "character_share_id": ""},
+        ]
+        share_code.sync_talent_character_share_ids(
+            [{"yatta_id": "1614", "share_id": "645"}],
+            unbound_actions,
+            ["638"],
+        )
+        self.assertEqual(unbound_actions[0]["character_share_id"], "645")
+        self.assertEqual(unbound_actions[0]["character_yatta_id"], "1614")
+
 
 class SourceAdaptersTests(unittest.TestCase):
     def test_yatta_diff_and_character_detail_tokens(self):

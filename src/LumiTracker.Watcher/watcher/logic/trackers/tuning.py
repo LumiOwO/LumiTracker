@@ -25,13 +25,14 @@ class TuningTracker(LogicTracker):
         self._play_invalidated_dim = False
         self._eval_token = 0
         self._awaiting_dice = False
+        self._next_eval_t = 0.0
         self.observer_tune_filter.Reset()
 
     @staticmethod
     def _DiceStatsChanged(delta_frac, delta_mean, pre_count, post_count):
         return (delta_frac is not None and delta_mean is not None
                 and delta_frac >= 0.04 and delta_mean >= 3.5
-                and (pre_count < 0 or post_count < 0 or post_count >= pre_count))
+                and (pre_count < 0 or post_count < 0 or post_count == pre_count))
 
     @classmethod
     def _DiceChanged(cls, obs):
@@ -59,12 +60,14 @@ class TuningTracker(LogicTracker):
             self.in_tuning = False
             self.pending_confirm = None
             self._awaiting_dice = False
+            self._next_eval_t = 0.0
             self._play_invalidated_dim = obs.board_dimmed
             directive.clear_dice_baseline = True
         if not obs.board_calibrated or self.machine.turn != ETurn.My:
             self.in_tuning = False
             self.pending_confirm = None
             self._awaiting_dice = False
+            self._next_eval_t = 0.0
             directive.clear_tuning_state = True
             return
         if obs.board_dimmed:
@@ -79,6 +82,7 @@ class TuningTracker(LogicTracker):
                     directive.clear_dice_baseline = True
             self.pending_confirm = None
             self._awaiting_dice = False
+            self._next_eval_t = 0.0
             if self._play_invalidated_dim:
                 return
             if obs.tuning_chevron_score >= obs.tuning_chevron_threshold and not self.in_tuning:
@@ -91,18 +95,28 @@ class TuningTracker(LogicTracker):
         if self.in_tuning:
             self.in_tuning = False
             self.pending_confirm = (now, self.enter_t, self._entry_valid_after)
+            self._next_eval_t = now + 0.25
         if self.pending_confirm is not None:
             exit_t, enter_t, valid_after = self.pending_confirm
             if self._awaiting_dice:
+                self._awaiting_dice = False
+                count_changed = (obs.pre_dice_count >= 0 and obs.post_dice_count >= 0
+                                 and obs.post_dice_count != obs.pre_dice_count)
                 if self._DiceChanged(obs):
                     card = resolve_preview(valid_after, enter_t, lookback_s=1.80) if resolve_preview else -1
                     self.machine.EmitEvent(EGameEvent.MyDiscard, cards=[card], reason="tuned")
                     self._preview_valid_after = now
                     directive.invalidate_preview_before_t = now
-                self.pending_confirm = None
-                self._awaiting_dice = False
-                directive.clear_dice_baseline = True
-            elif now >= exit_t + 0.25:
+                    self.pending_confirm = None
+                    self._next_eval_t = 0.0
+                    directive.clear_dice_baseline = True
+                elif not obs.has_pre_dice or count_changed or now >= exit_t + 1.80:
+                    self.pending_confirm = None
+                    self._next_eval_t = 0.0
+                    directive.clear_dice_baseline = True
+                else:
+                    self._next_eval_t = now + 0.10
+            elif now >= max(exit_t + 0.25, self._next_eval_t):
                 self._RequestDice(directive)
 
     def _ObserverTuning(self, obs, raw_turn, op_signal, directive, owned):

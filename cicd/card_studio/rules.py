@@ -263,3 +263,11 @@ def extract_game_version_label(version_label):
     if re.fullmatch(r"[vV]\d+(?:\.\d+)*", text):
         return text[1:]
     return text
+
+
+def talent_character_yatta_id(talent_yatta_id):
+    """Derive 4-digit character Yatta ID from a 6-digit talent ID (2<char_id><slot>)."""
+    tid = str(talent_yatta_id or "").strip()
+    if len(tid) == 6 and tid.startswith("2") and tid.isdigit():
+        return tid[1:-1]
+    return ""

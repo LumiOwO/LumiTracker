@@ -220,6 +220,39 @@ def score_patch(aligned_lab, template_lab, patch, mask=None):
     return float(np.clip(0.60 * luminance + 0.40 * chroma, -1.0, 1.0))
 
 
+def block_lab_means(lab, mask=None):
+    mask = safe_mask("action", L2_SIZE) if mask is None else mask
+    valid = mask.reshape(6, 12, 4, 12).transpose(0, 2, 1, 3).reshape(24, 144).astype(np.float32)
+    counts = valid.sum(axis=1)
+    safe_counts = np.maximum(counts, 1.0)
+    blocks = lab.reshape(6, 12, 4, 12, 3).transpose(0, 2, 1, 3, 4).reshape(24, 144, 3).astype(np.float32)
+    means = (blocks * valid[:, :, None]).sum(axis=1) / safe_counts[:, None]
+    return means, counts
+
+
+def score_tone_pair(aligned_lab, mask, ref_idx, act_idx, ref_tpl, ma_act, mb_act, sep):
+    if aligned_lab is None:
+        return 0.0
+    qm, counts = block_lab_means(aligned_lab, mask)
+    ref_keep = counts[ref_idx] >= 48.0
+    act_keep = counts[act_idx] >= 48.0
+    if int(ref_keep.sum()) < 2 or int(act_keep.sum()) < 3:
+        return 0.0
+    # Estimate global illumination/white-balance shift from the tightest half of unchanged anchor blocks.
+    ref_deltas = qm[ref_idx[ref_keep]] - ref_tpl[ref_keep]
+    pdist = np.linalg.norm(ref_deltas[:, None, :] - ref_deltas[None, :, :], axis=2)
+    k_keep = max(2, len(ref_deltas) // 2)
+    center = int(np.argmin(np.sort(pdist, axis=1)[:, :k_keep].sum(axis=1)))
+    global_shift = np.median(ref_deltas[np.argsort(pdist[center])[:k_keep]], axis=0)
+    q_corr = qm[act_idx[act_keep]] - global_shift
+    da = np.linalg.norm(q_corr - ma_act[act_keep], axis=1)
+    db = np.linalg.norm(q_corr - mb_act[act_keep], axis=1)
+    # Trim localized shimmer outliers by keeping the best-fitting 60% of active blocks.
+    k_act = max(3, (len(da) * 3) // 5)
+    keep_act = np.argsort(np.minimum(da, db))[:k_act]
+    return float(np.clip(np.median(((db - da) / sep[act_keep])[keep_act]), -1.0, 1.0))
+
+
 @lru_cache(maxsize=None)
 def _alignment_mask(kind):
     mask = cv2.erode(safe_mask(kind).astype(np.uint8),
@@ -493,11 +526,27 @@ class CardRecognizer:
         self.char_ingame_margin = getattr(config, "cv_char_ingame_margin", 0.10)
         self.clusters = data.get("cv_meta", {}).get("confusable_clusters", {})
         self.member_clusters = {}
+        self.tone_pairs = {}
         self.scaled_templates = {}
         self.prepared_templates = {}
         for cluster in self.clusters.values():
             for member in cluster["members"]:
                 self.member_clusters[int(member)] = cluster
+        action_l2 = templates.get("action_l2")
+        if action_l2 is not None:
+            action_mask = safe_mask("action", L2_SIZE)
+            for entry in data.get("cv_meta", {}).get("tone_pairs", []):
+                a, b = int(entry["pair"][0]), int(entry["pair"][1])
+                if a > b:
+                    a, b = b, a
+                ref_idx = np.asarray(entry["ref_blocks"], dtype=np.intp)
+                act_idx = np.asarray(entry["act_blocks"], dtype=np.intp)
+                ma, _ = block_lab_means(action_l2[a], action_mask)
+                mb, _ = block_lab_means(action_l2[b], action_mask)
+                ref_tpl = 0.5 * (ma[ref_idx] + mb[ref_idx])
+                ma_act, mb_act = ma[act_idx], mb[act_idx]
+                sep = np.maximum(np.linalg.norm(mb_act - ma_act, axis=1), 1.0)
+                self.tone_pairs[(a, b)] = (ref_idx, act_idx, ref_tpl, ma_act, mb_act, sep)
 
     def _CanonicalId(self, index, kind, event):
         count = len(self.data["actions"])
@@ -689,6 +738,20 @@ class CardRecognizer:
                 item["final"] = 0.35 * item["l2"] + 0.65 * item["patch"]
             ranked = sorted((evaluated[int(member)] for member in cluster["members"]),
                             key=lambda item: (-item["final"], item["card_id"]))
+            if len(ranked) > 1 and scale == 1.0 and self.tone_pairs:
+                pair_key = tuple(sorted((ranked[0]["card_id"], ranked[1]["card_id"])))
+                tone_spec = self.tone_pairs.get(pair_key)
+                if tone_spec is not None and ranked[0]["aligned"] is not None:
+                    a, b = pair_key
+                    dx, dy = ranked[0]["offset"]
+                    tone_mask = safe_mask(kind) & _query_mask(kind, dx, dy)
+                    adv_a = score_tone_pair(ranked[0]["aligned"], tone_mask, *tone_spec)
+                    bonus = 0.06 * adv_a
+                    evaluated[a]["final"] += bonus
+                    evaluated[b]["final"] -= bonus
+                    evaluated[a]["tone_bonus"] = bonus
+                    evaluated[b]["tone_bonus"] = -bonus
+                    ranked.sort(key=lambda item: (-item["final"], item["card_id"]))
             if len(ranked) > 1 and ranked[0]["final"] - ranked[1]["final"] < 0.015:
                 costs = [self.data["actions"][item["card_id"]]["cost"][0] for item in ranked[:2]]
                 if costs[0] != costs[1]:

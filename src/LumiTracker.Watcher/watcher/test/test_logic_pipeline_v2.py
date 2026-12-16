@@ -1232,21 +1232,26 @@ class LogicPipelineV2Tests(unittest.TestCase):
 
 
     def TestTuningEpochsClearOnEveryInvalidationAndReset(self):
-        for invalidation in ("play", "turn", "redim", "uncalibrated", "null", "future_exit", "confirm"):
+        for invalidation in ("play", "turn", "redim", "uncalibrated", "null", "future_exit", "confirm", "timeout"):
             with self.subTest(invalidation=invalidation):
                 self.setUp()
                 task = self.Tuning()
                 engine = self.fm.logic
                 engine.trackers["Tuning"]._preview_valid_after = engine.trackers["Tuning"]._entry_valid_after = .5
                 engine.trackers["Tuning"].pending_confirm = (1, .7, .5)
-                task.pre_dice_lab = None if invalidation == "null" else task._DiceLab()
+                if invalidation == "null":
+                    task.pre_dice_lab = None
+                elif invalidation == "confirm":
+                    task.pre_dice_lab = np.zeros((96, 16, 3), np.float32)
+                else:
+                    task.pre_dice_lab = task._DiceLab()
                 if invalidation == "play": engine.trackers["Played"].my_played.card_id_signal = 1
                 if invalidation == "turn": engine.turn = ETurn.Op
                 if invalidation == "redim": self.fm.sensors.board_guard.is_dimmed = True
                 if invalidation == "uncalibrated": self.fm.sensors.board_guard.Reset()
                 if invalidation == "future_exit": engine._prev_t = 2
                 with patch("watcher.sensors.tuning.MatchTuningChevron", return_value=0):
-                    self.At(1.3)
+                    self.At(2.85 if invalidation == "timeout" else 1.3)
                     self.TuningTick(task)
                 self.assertIsNone(engine.trackers["Tuning"].pending_confirm)
                 self.assertFalse(engine.trackers["Tuning"]._awaiting_dice)
@@ -1888,6 +1893,83 @@ class SensorPipelineV22Tests(unittest.TestCase):
             self.assertTrue(hit)
             self.assertEqual(dist, 1.7)
             match_mock.assert_called_once()
+
+    def TestDownGlideRejectsStaticCorridorMatchAndPreservesMovingCard(self):
+        from watcher.sensors.cards import _extract_glide_corridor
+        manager, _, _ = self.Manager()
+        dep = manager.sensors.departure
+        center = manager.sensors.center
+        h, w = 720, 1280
+        box = CropBox(571, 241, 709, 477)
+        rng = np.random.default_rng(7)
+        thumb = cv2.resize(rng.integers(25, 235, (18, 12), dtype=np.uint8), (24, 36))
+        static_frame = np.full((h, w, 3), 45, dtype=np.uint8)
+        # Place a static background texture matching the card at scale 0.50 in the lower corridor.
+        sw, sh = box.width // 2, box.height // 2
+        patch = cv2.resize(thumb, (sw, sh))
+        static_frame[510:510 + sh, 640:640 + sw] = patch[:, :, None]
+        center.snapshots[11] = (box, thumb)
+        center.corridor_baselines[11] = _extract_glide_corridor(static_frame, box)
+        dep.SetFrameBuffer(static_frame)
+        self.assertEqual(dep._ProbeDeparture(11, box, thumb, False, True).down_glide, 0.0)
+        # Moving card appearing at a fresh location inside the corridor must still score high.
+        moving_frame = static_frame.copy()
+        gw, gh = round(box.width * 0.65), round(box.height * 0.65)
+        moving_frame[490:490 + gh, 470:470 + gw] = cv2.resize(thumb, (gw, gh))[:, :, None]
+        dep.SetFrameBuffer(moving_frame)
+        self.assertGreater(dep._ProbeDeparture(11, box, thumb, False, True).down_glide, 0.65)
+
+    def TestTuningGlowFilterAndDelayedConfirmWindow(self):
+        from watcher.sensors.tuning import _compare_dice
+        manager, _, _ = self.Manager(mode="self")
+        ts = manager.sensors.tuning
+        # Build realistic non-flat RightDice strips: dark borders + distinct bright die interiors.
+        clean = np.full((96, 16, 3), (74.0, 129.0, 134.0), dtype=np.float32)
+        for i in range(8):
+            clean[i * 12 + 2:i * 12 + 10, 4:12] = (145.0, 120.0, 110.0)
+        glow = clean.copy()
+        glow[:, :2, 0] += 65.0
+        glow[:, -2:, 0] += 65.0
+        glow[:, :2, 2] += 25.0
+        glow[:, -2:, 2] += 25.0
+        glow[:, 2:-2, 0] += 40.0
+        glow[:, 2:-2, 2] += 15.0
+        # Global sidebar glow mismatch must be rejected as (0.0, 0.0).
+        self.assertEqual(_compare_dice(glow, clean), (0.0, 0.0))
+        # Single die conversion (slot 6 turns bright/warm) must be strongly detected.
+        tuned = clean.copy()
+        tuned[74:82, 4:12] = (230.0, 135.0, 165.0)
+        frac, mean = _compare_dice(clean, tuned)
+        self.assertGreater(frac, 0.12)
+        self.assertGreater(mean, 6.0)
+        # Border EMA + glow detector must mark glowing drag frames and keep clean fallback.
+        ts._UpdateBorderBaseline(clean)
+        self.assertFalse(ts._IsSidebarGlow(clean))
+        self.assertTrue(ts._IsSidebarGlow(glow))
+        # Logic layer: delayed confirmation at exit_t + 1.0s succeeds; count increase is rejected.
+        engine = manager.logic
+        engine.state_name = "ActionPhase"
+        engine.turn = ETurn.My
+        self.assertFalse(engine.trackers["Tuning"]._DiceStatsChanged(0.20, 12.0, 8, 9))
+        self.assertTrue(engine.trackers["Tuning"]._DiceStatsChanged(0.20, 12.0, 8, 8))
+        resolve = lambda *args, **kwargs: 44
+        engine.Step(FrameObservation(1.0, board_calibrated=True, board_dimmed=True, tuning_chevron_score=0.9), resolve)
+        engine.Step(FrameObservation(1.2, board_calibrated=True), resolve)
+        # First check at +0.25s sees unchanged dice -> stays pending instead of giving up.
+        _, d = engine.Step(FrameObservation(1.46, board_calibrated=True), resolve)
+        self.assertIsNotNone(d.eval_dice_change_token)
+        events, _ = engine.Step(FrameObservation(1.48, board_calibrated=True, has_pre_dice=True,
+            dice_visible=True, dice_delta_frac=0.0, dice_delta_mean=2.0, pre_dice_count=8, post_dice_count=8), resolve)
+        self.assertEqual(events, [])
+        self.assertIsNotNone(engine.trackers["Tuning"].pending_confirm)
+        # Delayed conversion arrives at +0.9s -> confirms cleanly.
+        _, d2 = engine.Step(FrameObservation(2.10, board_calibrated=True), resolve)
+        self.assertIsNotNone(d2.eval_dice_change_token)
+        events2, _ = engine.Step(FrameObservation(2.12, board_calibrated=True, has_pre_dice=True,
+            dice_visible=True, dice_delta_frac=0.22, dice_delta_mean=15.0, pre_dice_count=8, post_dice_count=8), resolve)
+        self.assertEqual(len(events2), 1)
+        self.assertEqual(events2[0].payload, {"cards": [44], "reason": "tuned"})
+        self.assertIsNone(engine.trackers["Tuning"].pending_confirm)
 
 
 def load_tests(loader, tests, pattern):

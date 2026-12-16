@@ -28,11 +28,13 @@ def make_art(seed=1):
     return art
 
 
-def make_recognizer(images, clusters=None, extras=None, **config):
+def make_recognizer(images, clusters=None, extras=None, tone_pairs=None, **config):
     extras = [] if extras is None else extras
+    cv_meta = {"confusable_clusters": {} if clusters is None else clusters}
+    if tone_pairs is not None:
+        cv_meta["tone_pairs"] = tone_pairs
     data = {"actions": [{"cost": [index % 4]} for index in range(len(images) - len(extras))],
-            "characters": [], "extras": extras,
-            "cv_meta": {"confusable_clusters": {} if clusters is None else clusters}}
+            "characters": [], "extras": extras, "cv_meta": cv_meta}
     templates = {"action_l1": np.stack([extract_l1(image) for image in images]),
                  "action_l2": np.stack([extract_l2(image) for image in images])}
     return CardRecognizer(data, templates, SimpleNamespace(**config))
@@ -249,6 +251,39 @@ class CvEngineTests(unittest.TestCase):
         self.assertEqual(captured[0][1], ["action", "char_ingame"])
         self.assertEqual(len(observer_calls), 2)
         self.assertEqual([handler.quality for handler in handlers], [1.25, 0.0])
+
+    def TestSelfReferencedTonePairResolvesRecolorUnderIlluminationAndShimmer(self):
+        # Build two structurally identical cards differing only in middle-band luminance/saturation.
+        base = np.full((216, 144, 3), (120, 120, 120), dtype=np.uint8)
+        yy, xx = np.mgrid[:216, :144].astype(np.float32)
+        wave = (np.sin(xx / 7.0) * 18.0 + np.cos(yy / 9.0) * 18.0)
+        for c in range(3):
+            base[:, :, c] = np.clip(115 + wave, 30, 230).astype(np.uint8)
+        dark_blue = base.copy()
+        light_blue = base.copy()
+        dark_blue[52:144, 16:128] = np.clip(
+            np.stack((195 + wave[52:144, 16:128], 125 + wave[52:144, 16:128], 65 + wave[52:144, 16:128]), axis=2),
+            0, 255).astype(np.uint8)
+        light_blue[52:144, 16:128] = np.clip(
+            np.stack((235 + wave[52:144, 16:128], 195 + wave[52:144, 16:128], 145 + wave[52:144, 16:128]), axis=2),
+            0, 255).astype(np.uint8)
+        clusters = {"0": {"members": [0, 1], "patches": [[18, 24, 28, 34], [20, 38, 30, 48]]}}
+        tone_pairs = [{"pair": [0, 1],
+                       "ref_blocks": [1, 2, 16, 17, 18, 19, 20, 21, 22, 23],
+                       "act_blocks": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]}]
+        engine = make_recognizer([dark_blue, light_blue], clusters=clusters, tone_pairs=tone_pairs)
+        for expected, card in ((0, dark_blue), (1, light_blue)):
+            bright = np.clip(card.astype(np.float32) * 1.15 + 10, 0, 255).astype(np.uint8)
+            warm = card.astype(np.float32)
+            warm[:, :, 0] *= 0.85
+            warm[:, :, 2] = np.clip(warm[:, :, 2] * 1.06, 0, 255)
+            warm = np.clip(warm, 0, 255).astype(np.uint8)
+            shimmer = card.copy()
+            shimmer[70:100, 16:128] = np.clip(shimmer[70:100, 16:128].astype(np.float32) * 0.45 + np.array([150, 225, 255]) * 0.55, 0, 255).astype(np.uint8)
+            for probe in (card, bright, warm, shimmer):
+                res = engine.RecognizeBatch([probe], ["action"])[0]
+                self.assertEqual(res.card_id, expected)
+                self.assertGreater(res.details["margin"], 0.04)
 
 
 if __name__ == "__main__":

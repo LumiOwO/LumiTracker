@@ -305,6 +305,7 @@ class CenterLayoutSensor(VisualSensor):
         self._l1_sims_stale = False
         self._ClearSlotReuseCache()
         self.snapshots = {}
+        self.corridor_baselines = {}
         self._snapshot_sequence = 0
         self._handler_pool = [ActionCardHandler(ctx=self.ctx) for _ in range(10)]
 
@@ -315,6 +316,7 @@ class CenterLayoutSensor(VisualSensor):
         self._frame_labs = None
         self._active_layout_cache = None
         self._l1_sims_stale = False
+        self.corridor_baselines.clear()
         self._ClearSlotReuseCache()
 
     def _ClearSlotReuseCache(self):
@@ -821,6 +823,7 @@ class CenterLayoutSensor(VisualSensor):
                     compact = cv2.resize(crop, (24, 36), interpolation=cv2.INTER_AREA)
                     thumb = cv2.cvtColor(compact, cv2.COLOR_BGRA2GRAY if compact.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
                     self.snapshots[self._snapshot_sequence] = (box, thumb)
+                    self.corridor_baselines[self._snapshot_sequence] = _extract_glide_corridor(frame, box)
                     obs.center_snapshot_id = self._snapshot_sequence
 
 
@@ -917,6 +920,23 @@ class DeckFlowSensor(VisualSensor):
             obs.deck_dst_w = self.deck_dst_size[0]
 
 
+def _extract_glide_corridor(frame, box):
+    height, width = frame.shape[:2]
+    left, right = max(0, box.left - round(0.14 * width)), min(width, box.right + round(0.14 * width))
+    top, bottom = max(0, box.bottom - round(0.04 * height)), min(height, round(0.96 * height))
+    if right <= left or bottom <= top or box.width <= 0 or box.height <= 0:
+        return None
+    corridor = frame[top:bottom, left:right]
+    size = (round((right - left) * 24 / box.width), round((bottom - top) * 36 / box.height))
+    if size[0] < 24 or size[1] < 36:
+        return None
+    # Average a 4x4 grid of bilinear samples to avoid aliasing small card details.
+    compact = cv2.resize(corridor, (size[0] * 4, size[1] * 4), interpolation=cv2.INTER_LINEAR)
+    compact = cv2.resize(compact, (size[0] * 2, size[1] * 2), interpolation=cv2.INTER_LINEAR)
+    compact = cv2.resize(compact, size, interpolation=cv2.INTER_LINEAR)
+    return cv2.cvtColor(compact, cv2.COLOR_BGRA2GRAY if compact.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
+
+
 class DepartureProbeSensor(VisualSensor):
     ENTRY_SAMPLE_INTERVAL = 0.032
     ENTRY_THUMB_SIZE = (12, 18)
@@ -924,6 +944,7 @@ class DepartureProbeSensor(VisualSensor):
     def __init__(self, ctx):
         super().__init__(ctx)
         self._glide_templates = {}
+        self._glide_base_maps = {}
         self._probe_times = {}
         self._entry_ring = deque(maxlen=45)
         self._last_entry_t = float("-inf")
@@ -932,6 +953,7 @@ class DepartureProbeSensor(VisualSensor):
     def Reset(self, scope="all"):
         super().Reset(scope)
         self._glide_templates.clear()
+        self._glide_base_maps.clear()
         self._probe_times.clear()
         self._entry_ring.clear()
         self._last_entry_t = float("-inf")
@@ -1017,26 +1039,37 @@ class DepartureProbeSensor(VisualSensor):
                 op_flip = max(op_flip, score)
         if not need_glide or max(my_flip, op_flip) >= FLIP_THRESHOLD:
             return DepartureProbeObs(my_flip, op_flip, down_glide)
-        height, width = self.frame_buffer.shape[:2]
-        left, right = max(0, box.left - round(0.14*width)), min(width, box.right + round(0.14*width))
-        top, bottom = max(0, box.bottom - round(0.04*height)), min(height, round(0.96*height))
-        corridor = self.frame_buffer[top:bottom, left:right]
-        size = (round((right-left)*24/box.width), round((bottom-top)*36/box.height))
-        if size[0] < 24 or size[1] < 36:
+        gray = _extract_glide_corridor(self.frame_buffer, box)
+        if gray is None:
             return DepartureProbeObs(my_flip, op_flip, down_glide)
-        # Average a 4x4 grid of bilinear samples to avoid aliasing small card details.
-        compact = cv2.resize(corridor, (size[0] * 4, size[1] * 4), interpolation=cv2.INTER_LINEAR)
-        compact = cv2.resize(compact, (size[0] * 2, size[1] * 2), interpolation=cv2.INTER_LINEAR)
-        compact = cv2.resize(compact, size, interpolation=cv2.INTER_LINEAR)
-        gray = cv2.cvtColor(compact, cv2.COLOR_BGRA2GRAY if compact.shape[2] == 4 else cv2.COLOR_BGR2GRAY)
         templates = self._glide_templates.get(snapshot_id)
         if templates is None:
-            templates = [cv2.resize(thumb, (round(24*s), round(36*s)),
+            templates = [cv2.resize(thumb, (round(24 * s), round(36 * s)),
                                     interpolation=cv2.INTER_AREA) for s in (1.0, 0.80, 0.65, 0.50)]
             self._glide_templates[snapshot_id] = templates
-        score = -1.0
-        for template in templates:
-            score = max(score, cv2.minMaxLoc(cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED))[1])
+        center = getattr(self, "center", None)
+        base_corridor = center.corridor_baselines.get(snapshot_id) if center is not None else None
+        base_maps = None
+        cumsum_diff = None
+        if base_corridor is not None and base_corridor.shape == gray.shape:
+            base_maps = self._glide_base_maps.get(snapshot_id)
+            if base_maps is None:
+                base_maps = [cv2.matchTemplate(base_corridor, tm, cv2.TM_CCOEFF_NORMED) for tm in templates]
+                self._glide_base_maps[snapshot_id] = base_maps
+            diff = np.abs(gray.astype(np.float32) - base_corridor.astype(np.float32))
+            cumsum_diff = np.pad(diff, ((1, 0), (1, 0)), mode="constant").cumsum(axis=0).cumsum(axis=1)
+        score = 0.0
+        for index, template in enumerate(templates):
+            result = cv2.matchTemplate(gray, template, cv2.TM_CCOEFF_NORMED)
+            if base_maps is not None:
+                th, tw = template.shape
+                patch_mad = (cumsum_diff[th:, tw:] - cumsum_diff[:-th, tw:]
+                             - cumsum_diff[th:, :-tw] + cumsum_diff[:-th, :-tw]) / (tw * th)
+                moving = (patch_mad >= 12.0) & ((result - base_maps[index]) >= 0.12)
+                candidate = float(result[moving].max()) if np.any(moving) else 0.0
+            else:
+                candidate = float(cv2.minMaxLoc(result)[1])
+            score = max(score, candidate)
             if score >= 0.65:
                 break
         down_glide = max(down_glide, float(score))
@@ -1074,7 +1107,9 @@ class DepartureProbeSensor(VisualSensor):
         for key in list(self.center.snapshots):
             if key not in retained:
                 del self.center.snapshots[key]
+                self.center.corridor_baselines.pop(key, None)
                 self._glide_templates.pop(key, None)
+                self._glide_base_maps.pop(key, None)
                 self._probe_times.pop(key, None)
 
 

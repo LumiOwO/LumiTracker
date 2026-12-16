@@ -18,6 +18,7 @@ from .rules import (
     normalize_name,
     plan_artifacts_order,
     recommend_snapshot_top,
+    talent_character_yatta_id,
 )
 from .sources import cardsquare, miyoushe, obc, token_enrich, yatta
 from .sources.http_utils import download_png, fetch_json
@@ -227,32 +228,44 @@ def _auto_fill_share_and_talents(characters, actions, existing_share_rows, chs_i
             action["share_id"] = str(next_sid)
             next_sid += 1
 
+    char_by_yatta_id = {}
     char_candidates = {}
     for char in characters:
+        yid = str(char.get("yatta_id") or "").strip()
+        entry = (str(char["share_id"]), char.get("element", ""), yid)
+        if yid:
+            char_by_yatta_id[yid] = entry
         seg = _icon_last_segment(char.get("icon_name", ""))
         if seg:
-            char_candidates.setdefault(seg, []).append(
-                (str(char["share_id"]), char.get("element", ""), str(char.get("yatta_id") or ""))
-            )
-    for info in (chs_items or {}).values():
+            char_candidates.setdefault(seg, []).append(entry)
+    for cid, info in (chs_items or {}).items():
         if "character" not in str(info.get("type", "")).lower():
             continue
-        seg = _icon_last_segment(info.get("icon", ""))
         sid = existing_share_by_name.get(normalize_name(info.get("name", "")))
-        if not seg or not sid:
+        if not sid:
             continue
         element = next((ELEMENT_TAGS[t] for t in (info.get("tags") or {}) if t in ELEMENT_TAGS), "")
-        char_candidates.setdefault(seg, []).append((sid, element, ""))
+        cid_str = str(cid or "").strip()
+        if cid_str and cid_str not in char_by_yatta_id:
+            char_by_yatta_id[cid_str] = (sid, element, "")
+        seg = _icon_last_segment(info.get("icon", ""))
+        if seg:
+            char_candidates.setdefault(seg, []).append((sid, element, ""))
 
     for action in actions:
         if action.get("type") != "Talent" or str(action.get("character_share_id") or "").strip():
             continue
-        seg = _icon_last_segment(action.get("icon_name", ""))
-        candidates = char_candidates.get(seg, [])
-        if not candidates:
-            continue
-        matched = [c for c in candidates if c[1] == action.get("element")]
-        chosen = matched[0] if len(matched) == 1 else (candidates[0] if not matched and len(candidates) == 1 else None)
+        # Prefer exact 6-digit talent -> 4-digit character Yatta ID mapping; fall back to icon suffix.
+        chosen = None
+        char_yid = talent_character_yatta_id(action.get("yatta_id"))
+        if char_yid:
+            chosen = char_by_yatta_id.get(char_yid)
+        if chosen is None:
+            seg = _icon_last_segment(action.get("icon_name", ""))
+            candidates = char_candidates.get(seg, [])
+            if candidates:
+                matched = [c for c in candidates if c[1] == action.get("element")]
+                chosen = matched[0] if len(matched) == 1 else (candidates[0] if not matched and len(candidates) == 1 else None)
         if chosen is not None:
             action["character_share_id"] = chosen[0]
             if chosen[2]:

@@ -898,8 +898,7 @@ window.liveSnapChange = function(group, idx, rawVal, fullRedraw = false) {
     if (wrap) {
         const bgEl = !fullRedraw && typeof wrap.querySelector === "function" ? wrap.querySelector(".lumi-row-bg") : null;
         if (bgEl) {
-            const bgY = -Math.round(top * (196 / 420));
-            bgEl.style.backgroundPosition = `0px ${bgY}px`;
+            bgEl.style.backgroundPosition = lumiRowBgPosition(top, false);
         } else {
             wrap.innerHTML = renderLumiRowHtml(row);
         }

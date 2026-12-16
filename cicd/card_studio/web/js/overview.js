@@ -1,4 +1,10 @@
 // Stage 2: 3-pane App-style card overview, append-mode share-code verification, conflict guard, Reset and Clear
+function lumiRowBgPosition(top, compact = false) {
+    // Inner row height is 44px (standard) or 38px (compact), matching real 396x150 crop with left=12.
+    const scale = (compact ? 38 : 44) / 150;
+    return `${(-12 * scale).toFixed(2)}px ${(-top * scale).toFixed(2)}px`;
+}
+
 function renderLumiRowHtml(card, onClickAttr = "", opts = {}) {
     const {
         showSid = true,
@@ -13,9 +19,7 @@ function renderLumiRowHtml(card, onClickAttr = "", opts = {}) {
         bgHtml = `<div class="lumi-row-bg pre-cropped" style="background-image:url('${snapshotUrl}');"></div>`;
     } else if (card.icon_name && card.card_image_health?.ok !== false) {
         const top = Math.max(0, Math.min(570, parseInt(card.snapshot_top ?? 250, 10)));
-        const scaleW = compact ? 112 : 196;
-        const bgY = -Math.round(top * (scaleW / 420));
-        bgHtml = `<div class="lumi-row-bg${compact ? " compact" : ""}" style="background-image:url('${imgUrl(card.icon_name)}'); background-position: 0px ${bgY}px;"></div>`;
+        bgHtml = `<div class="lumi-row-bg${compact ? " compact" : ""}" style="background-image:url('${imgUrl(card.icon_name)}'); background-position: ${lumiRowBgPosition(top, compact)};"></div>`;
     }
     const showCost = !readOnly || (card.cost !== undefined && card.cost !== null && String(card.cost).trim() !== "");
     const costHtml = showCost
@@ -410,6 +414,59 @@ function renderRightDiagnostics(errors, conflicts, analysis, extras) {
     return html ? `<div class="overview-right-diag">${html}</div>` : "";
 }
 
+function renderOverviewTokensSection(batch) {
+    if (!batch) return "";
+    const preTokens = batch.tokens || [];
+    const cands = batch.token_candidates || [];
+    const tokenIds = typeof computeTokenPreviewIds === "function" ? computeTokenPreviewIds() : new Map();
+    const existingTokens = state.meta?.existing_cards?.token || [];
+    const applied = !!batch.workflow_state?.applied;
+    const appliedByName = new Map();
+    if (applied) {
+        for (const t of existingTokens) {
+            const k = normalizeTokenNameKey(t["zh-HANS"]);
+            if (k && t.id !== undefined && t.id !== null) appliedByName.set(k, Number(t.id));
+        }
+    }
+    const baseNext = Number.isInteger(state.meta?.existing_token_next_id)
+        ? state.meta.existing_token_next_id
+        : (existingTokens.length ? Math.max(...existingTokens.map(t => Number(t.id) || 0)) + 1 : 0);
+
+    const seen = new Set();
+    const rows = [];
+    preTokens.forEach((tok, idx) => {
+        const key = normalizeTokenNameKey(tok["zh-HANS"]);
+        if (key) seen.add(key);
+        const pid = applied
+            ? (key && appliedByName.has(key) ? appliedByName.get(key) : null)
+            : (baseNext + idx);
+        rows.push({ card: tok, pid, onClickAttr: "", dataAttr: "" });
+    });
+    cands.forEach((cand, idx) => {
+        if (cand.decision !== "include") return;
+        const key = normalizeTokenNameKey(cand["zh-HANS"]);
+        if (key && seen.has(key)) return;
+        if (key) seen.add(key);
+        const pid = tokenIds.has(idx) ? tokenIds.get(idx) : null;
+        rows.push({
+            card: cand,
+            pid,
+            onClickAttr: `onclick="selectItem('token_candidates',${idx})"`,
+            dataAttr: ` data-token-idx="${idx}"`,
+        });
+    });
+    if (!rows.length) return "";
+
+    const idTitle = applied ? "已入库衍生牌 ID" : "预计衍生牌 ID";
+    const itemsHtml = rows.map(({ card, pid, onClickAttr, dataAttr }) => `
+        <div class="overview-action-tile overview-token-tile"${dataAttr}>
+            <span class="pill ok share-slot-id" title="${idTitle}">#${pid !== null ? esc(String(pid)) : "?"}</span>
+            <div class="share-card">${renderLumiRowHtml(card, onClickAttr, { showSid: false, compact: true })}</div>
+        </div>`).join("");
+    return `<div class="overview-token-divider" role="separator"><span>衍生牌</span></div>
+        <div class="action-slots-list overview-tokens-list">${itemsHtml}</div>`;
+}
+
 function renderCardListOverview() {
     const b = state.batch;
     $("s2CenterTitle").textContent = "牌表总览";
@@ -442,13 +499,14 @@ function renderCardListOverview() {
             ${renderOverviewOpsCard(false, hasAnySid)}
         `;
         const diagHtml = renderRightDiagnostics(state.shareDecodeErrors, [], null, []);
+        const tokensHtml = renderOverviewTokensSection(b);
         $("s2PreviewBody").innerHTML = diagHtml + (actions.length
             ? `<div class="action-slots-list">${actions.map(({ r, i }) => `
                 <div class="overview-action-tile">
                     <span class="pill info share-slot-id">#${esc(r.share_id || "?")}</span>
                     <div class="share-card">${renderLumiRowHtml(r, `onclick="selectItem('actions',${i})"`, { showSid: false, compact: true })}</div>
                 </div>`).join("")}</div>`
-            : `<span class="muted">本批次无新行动卡</span>`);
+            : `<span class="muted">本批次无新行动卡</span>`) + tokensHtml;
         return;
     }
 
@@ -504,9 +562,10 @@ function renderCardListOverview() {
         ${deckListHtml}
     `;
 
+    const tokensHtml = renderOverviewTokensSection(b);
     $("s2PreviewBody").innerHTML = diagHtml + (actionHtml
         ? `<div class="action-slots-list">${actionHtml}</div>`
-        : `<span class="muted">当前套牌无可显示行动卡</span>`);
+        : `<span class="muted">当前套牌无可显示行动卡</span>`) + tokensHtml;
 }
 
 async function analyzeAndApplyShareCodes(codeList, targetDeckIdx = 0) {

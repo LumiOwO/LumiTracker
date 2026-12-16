@@ -59,6 +59,23 @@ class CardDatabase:
             for patch in cluster["patches"]:
                 if not isinstance(patch, list) or len(patch) != 4 or any(type(value) is not int for value in patch) or not (0 <= patch[0] < patch[2] <= 48 and 0 <= patch[1] < patch[3] <= 72):
                     raise ValueError("Invalid discriminative patch coordinates")
+        tone_pairs = data["cv_meta"].get("tone_pairs", [])
+        if not isinstance(tone_pairs, list):
+            raise ValueError("Invalid tone pair metadata")
+        for entry in tone_pairs:
+            if not isinstance(entry, dict):
+                raise ValueError("Invalid tone pair entry")
+            pair = entry.get("pair")
+            if (not isinstance(pair, list) or len(pair) != 2
+                    or any(type(member) is not int or member < 0 or member >= len(data["actions"]) for member in pair)
+                    or pair[0] >= pair[1]):
+                raise ValueError("Invalid tone pair members")
+            for key in ("ref_blocks", "act_blocks"):
+                blocks = entry.get(key)
+                if (not isinstance(blocks, list) or not blocks
+                        or any(type(index) is not int or not (0 <= index < 24) for index in blocks)
+                        or len(set(blocks)) != len(blocks)):
+                    raise ValueError("Invalid tone pair blocks: " + key)
         with np.load(self.database_dir / "templates.npz", allow_pickle=False) as archive:
             templates = {name: archive[name] for name in archive.files}
         expected = {

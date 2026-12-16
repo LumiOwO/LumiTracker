@@ -743,22 +743,19 @@ summary.nav-group-hdr .count-badge { margin-left: auto; }
   cursor: pointer; transition: border-color 0.12s, transform 0.1s;
 }
 .lumi-row:hover { border-color: var(--cyan); }
+/* Match real snapshot crop (396x150 from 420x720 with left=12) at 44px / 38px inner row heights. */
 .lumi-row-bg {
-  position: absolute; right: 0; top: 0; width: 196px; height: 100%;
-  background-size: 196px auto; background-repeat: no-repeat;
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, rgba(0,0,0,0.88) 42%, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0%, rgba(0,0,0,0.88) 42%, #000 100%);
+  position: absolute; right: 0; top: 0; width: 116.16px; height: 100%;
+  background-size: 123.2px auto; background-repeat: no-repeat;
+  -webkit-mask-image: linear-gradient(to right, transparent 0%, rgba(0,0,0,0.92) 28%, #000 100%);
+  mask-image: linear-gradient(to right, transparent 0%, rgba(0,0,0,0.92) 28%, #000 100%);
   pointer-events: none;
 }
 .lumi-row-bg.compact {
-  width: 112px; background-size: 112px auto;
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, rgba(0,0,0,0.92) 28%, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0%, rgba(0,0,0,0.92) 28%, #000 100%);
+  width: 100.32px; background-size: 106.4px auto;
 }
 .lumi-row-bg.pre-cropped {
-  width: 112px; background-size: cover; background-position: right center;
-  -webkit-mask-image: linear-gradient(to right, transparent 0%, rgba(0,0,0,0.92) 28%, #000 100%);
-  mask-image: linear-gradient(to right, transparent 0%, rgba(0,0,0,0.92) 28%, #000 100%);
+  width: 100.32px; background-size: 100% 100%; background-position: right center;
 }
 .lumi-row::after {
   content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
@@ -874,6 +871,15 @@ button.toggle-btn.active {
 .action-slot .lumi-row, .overview-action-tile .lumi-row { height: 40px; padding: 0 8px 0 7px; gap: 7px; }
 .action-slot:not(.readonly) .lumi-row { border-color: rgba(56, 189, 248, 0.36); }
 .action-slot:not(.readonly) .lumi-row:hover { border-color: var(--cyan); }
+.overview-token-divider {
+  display: flex; align-items: center; gap: 8px;
+  margin: 10px 4px 6px; color: var(--muted);
+  font-size: 0.78rem; font-weight: 600; letter-spacing: 0.3px;
+}
+.overview-token-divider::before,
+.overview-token-divider::after {
+  content: ""; flex: 1; height: 1px; background: var(--border-strong);
+}
 .share-slot.drag-over {
   border-color: var(--cyan); background: rgba(56, 189, 248, 0.14);
 }

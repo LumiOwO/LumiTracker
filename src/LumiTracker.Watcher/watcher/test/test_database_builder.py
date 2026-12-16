@@ -157,6 +157,31 @@ class DatabaseBuilderTests(unittest.TestCase):
         self.assertTrue(first[2] <= second[0] or second[2] <= first[0]
                         or first[3] <= second[1] or second[3] <= first[1])
 
+    def TestTonePairMiningSelectsOnlyStructuralRecolorTwins(self):
+        yy, xx = np.mgrid[:72, :48].astype(np.float32)
+        wave = (np.sin(xx / 3.0) * 18.0 + np.cos(yy / 4.0) * 18.0)
+        base = np.zeros((72, 48, 3), dtype=np.uint8)
+        base[:, :, 0] = np.clip(120 + wave, 20, 235).astype(np.uint8)
+        base[:, :, 1] = 124
+        base[:, :, 2] = 122
+        twin_a = base.copy()
+        twin_b = base.copy()
+        twin_a[12:48, :, 0] = np.clip(135 + wave[12:48, :], 20, 240).astype(np.uint8)
+        twin_a[12:48, :, 2] = 92
+        twin_b[12:48, :, 0] = np.clip(165 + wave[12:48, :], 20, 240).astype(np.uint8)
+        twin_b[12:48, :, 2] = 112
+        # Third member has distinct structure in the patch region and must NOT enter tone_pairs.
+        other = twin_a.copy()
+        other[20:44, 12:36, 0] = np.clip(135 - wave[20:44, 12:36], 20, 240).astype(np.uint8)
+        other[20:44, 12:36, 1] = 165
+        layer2 = np.stack([twin_a, twin_b, other])
+        clusters = {"0": {"members": [0, 1, 2], "patches": [[14, 24, 24, 34], [24, 34, 34, 44]]}}
+        tone_pairs = builder.mine_tone_pairs(clusters, layer2)
+        self.assertEqual(len(tone_pairs), 1)
+        self.assertEqual(tone_pairs[0]["pair"], [0, 1])
+        self.assertGreaterEqual(len(tone_pairs[0]["ref_blocks"]), 4)
+        self.assertGreaterEqual(len(tone_pairs[0]["act_blocks"]), 6)
+
     def AssertIndexedPng(self, encoded, size):
         self.assertEqual(encoded[:8], b'\x89PNG\r\n\x1a\n')
         chunks = {}
